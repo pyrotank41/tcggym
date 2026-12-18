@@ -4,7 +4,9 @@ import { icon } from './icons.mjs'
 import { gamesSection } from './games.mjs'
 import { latestVersion } from './release.mjs'
 
-export const getApp = `<a class="button" href="/download/">Download ${icon('arrow')}</a>`
+// Without JavaScript every Download button opens /download/. public/downloads.js
+// links it straight to the Mac or Windows file when it recognizes the computer.
+export const getApp = `<a class="button" href="/download/" data-download>${icon('download')}<span data-download-label>Download<span data-download-for></span></span>${icon('arrow')}</a>`
 const screenshot = `${rummyGame} in TCGgym. Three kings, two runs and two unmatched cards are grouped below the stock and discard piles.`
 const tools = [
   [`Build and tweak decks`, `Import a list, make a copy and swap a few cards. Your original stays as it was for the rematch.`],
@@ -35,6 +37,8 @@ export function home(report) {
         ${getApp}
         <a href="${source}">${icon('code')} View the code</a>
       </div>
+      <p class="download-note" data-download-note aria-live="polite"></p>
+      <p class="more-downloads"><a href="/download/">Other downloads and release notes</a></p>
       <p class="release"><strong>${latestVersion('')}</strong><br>${onlineStatus}<br>${statsStatus}</p>
       <figure class="product">
         <a href="/game-table.png" aria-label="View full size. ${screenshot}">

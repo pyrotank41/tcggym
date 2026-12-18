@@ -1,3 +1,5 @@
+import { installers, installerUrl, latestRelease } from './public/downloads.js'
+
 export const source = 'https://github.com/pyrotank41/tcggym'
 export const generalEmail = 'hello@tcggym.org'
 export const policyEmail = 'contact@tcggym.org'
@@ -33,16 +35,17 @@ export const hero = {
 
 // The pages carry no version number. /api/latest (functions/api/latest.js) reads
 // the latest published GitHub release, and public/latest.js shows its number.
-export const downloads = source + '/releases/latest'
+// File names live in public/downloads.js, which the Download buttons also use.
+export const downloads = latestRelease
 export const release = {
   latest: downloads,
   mac: {
-    asset: 'TCGgym-mac-universal.zip',
-    url: downloads + '/download/TCGgym-mac-universal.zip',
+    asset: installers.mac.asset,
+    url: installerUrl('mac'),
     signedAndNotarized: true,
   },
   windows: {
-    asset: 'TCGgym-windows-x64-setup.exe',
-    url: downloads + '/download/TCGgym-windows-x64-setup.exe',
+    asset: installers.windows.asset,
+    url: installerUrl('windows'),
   },
 }

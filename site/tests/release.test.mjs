@@ -58,7 +58,7 @@ test('both installers are checked before the release copy and links appear toget
   })
   assert.deepEqual(checked, [release.mac.url, release.windows.url])
   const pages = renderPages(null, verified)
-  assert.match(pages[''], /href="\/download\/">Download/)
+  assert.match(pages[''], /href="\/download\/" data-download>.*<span data-download-label>Download<span data-download-for><\/span><\/span>/)
   assert.match(pages.faq, /Download TCGgym for Mac or Windows/)
   assert.match(pages.download, /<title>Download TCGgym for Mac and Windows<\/title>/)
   assert.ok(pages.download.includes(`href="${source}/issues">Report a problem</a>`))

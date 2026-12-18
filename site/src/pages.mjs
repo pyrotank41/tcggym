@@ -47,7 +47,8 @@ function render(slug, body, metadata) {
   <link rel="icon" href="/tcggym.svg">
   <link rel="preload" href="/barlow-condensed.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
-  <script defer src="/ui.js"></script>${body.includes('data-latest') ? '\n  <script defer src="/latest.js"></script>' : ''}
+  <script defer src="/ui.js"></script>
+  <script type="module" src="/downloads.js"></script>${body.includes('data-latest') ? '\n  <script defer src="/latest.js"></script>' : ''}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>

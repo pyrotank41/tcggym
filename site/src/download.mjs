@@ -9,18 +9,21 @@ function installer(platform, file) {
   return `<a class="button" href="${url}">${label}</a>`
 }
 
+// public/downloads.js puts the visitor's card first and shows this tag.
+const match = '<span class="version" data-match hidden>Your computer</span>'
+
 export const download = release => `
   <h1>Download TCGgym</h1>
   <p class="lead">${latestVersion('.')}<br>Free and open source.</p>
   <div class="platforms">
-    <section class="panel">
-      <h2>Mac</h2>
+    <section class="panel" data-platform="mac">
+      <h2>Mac ${match}</h2>
       <p>One download for Apple Silicon and Intel.</p>
       ${release.mac.signedAndNotarized ? '<p class="fine">Signed and notarized for macOS.</p>' : ''}
       ${installer('Mac', release.mac)}
     </section>
-    <section class="panel">
-      <h2>Windows x64</h2>
+    <section class="panel" data-platform="windows">
+      <h2>Windows x64 ${match}</h2>
       <p>The Windows version is new and still being tested. <a href="${source}/issues">Report a problem</a> if something breaks.</p>
       ${installer('Windows', release.windows)}
     </section>

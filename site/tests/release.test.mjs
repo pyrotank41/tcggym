@@ -2,10 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { games, leaderGameFull, rulesRepo, rummyGame, source, release as launch } from '../config.mjs'
 import { renderPages } from '../src/pages.mjs'
-import { verifyRelease } from '../src/release.mjs'
+import { latestVersion, validateRelease, verifyRelease } from '../src/release.mjs'
 
 const release = {
-  version: '1.2.3',
   latest: 'https://example.invalid/latest',
   mac: { url: 'https://example.invalid/mac.zip' },
   windows: { url: 'https://example.invalid/windows.exe' },
@@ -13,15 +12,27 @@ const release = {
 const installer = () => new Response(null, { headers: { 'content-type': 'application/octet-stream' } })
 const plain = html => html.replaceAll('<br>', ' ').replaceAll(/<[^>]+>/g, '').replaceAll(/\s+/g, ' ')
 
-test('a release needs a version and both installer URLs', async () => {
-  for (const config of [null, {...release, version:null}, {...release, mac:{url:null}}, {...release, windows:{url:null}}]) {
+test('a release needs both installer URLs and no version number', async () => {
+  for (const config of [null, {...release, mac:{url:null}}, {...release, windows:{url:null}}]) {
     await assert.rejects(verifyRelease(config, () => assert.fail('Unexpected network request')), /both installer URLs/)
   }
+  assert.throws(() => validateRelease({...release, version:'1.2.3'}), /reads the version from GitHub/)
+  assert.ok(!('version' in launch))
+})
+
+test('home and download name no version and read naturally until the latest one arrives', () => {
+  const pages = renderPages(null, launch)
+  assert.ok(pages[''].includes(`<p class="release"><strong>${latestVersion('')}</strong><br>Online play is open to anyone who signs in.`))
+  assert.ok(pages.download.includes(`<p class="lead">${latestVersion('.')}<br>Free and open source.</p>`))
+  assert.match(latestVersion(''), /^<span class="latest" data-latest><span>The latest version for Mac and Windows<\/span><span>Version <span data-version><\/span> for Mac and Windows<\/span><\/span>$/)
+  for (const slug of ['', 'download']) assert.match(pages[slug], /<script defer src="\/latest\.js"><\/script>/)
+  for (const slug of ['statistics', 'faq', 'about', 'privacy', '404']) assert.doesNotMatch(pages[slug], /latest\.js|data-latest/)
+  assert.doesNotMatch(Object.values(pages).join(''), /(?:Version|TCGgym) \d+\.\d+\.\d+/)
 })
 
 test('launch pages distinguish available downloads, limited online play, sample results and future donations', () => {
   const pages = renderPages(null, launch)
-  assert.ok(plain(pages['']).includes(`Version ${launch.version} for Mac and Windows Online play is open to anyone who signs in. At busy times there may be a short queue. Community statistics appear once there are enough games.`))
+  assert.ok(plain(pages['']).includes(`for Mac and Windows Online play is open to anyone who signs in. At busy times there may be a short queue. Community statistics appear once there are enough games.`))
   assert.equal(launch.latest, source + '/releases/latest')
   assert.ok(pages.download.includes(`href="${launch.latest}"`))
   for (const file of [launch.mac, launch.windows]) {
@@ -47,7 +58,6 @@ test('both installers are checked before the release copy and links appear toget
   })
   assert.deepEqual(checked, [release.mac.url, release.windows.url])
   const pages = renderPages(null, verified)
-  assert.ok(plain(pages['']).includes('Version 1.2.3 for Mac and Windows'))
   assert.match(pages[''], /href="\/download\/">Download/)
   assert.match(pages.faq, /Download TCGgym for Mac or Windows/)
   assert.match(pages.download, /<title>Download TCGgym for Mac and Windows<\/title>/)
@@ -105,4 +115,8 @@ test('only the download page links to the rules repository, and ruling reports g
   } else {
     assert.doesNotMatch(Object.values(after).join(''), /View the .* rules on GitHub/)
   }
+})
+
+test('the installer URLs name the release assets', () => {
+  for (const file of [launch.mac, launch.windows]) assert.equal(file.url, launch.latest + '/download/' + file.asset)
 })

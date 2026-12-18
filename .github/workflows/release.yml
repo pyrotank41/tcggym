@@ -145,7 +145,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  publish:
+  draft:
     needs: package
     runs-on: ubuntu-24.04
     permissions:
@@ -174,19 +174,57 @@ jobs:
         run: |
           node_modules/.bin/tauri signer sign --app-version "${GITHUB_REF_NAME#v}" downloads/latest.json
           node scripts/release.mjs verify downloads "$GITHUB_REF_NAME"
-      - name: Publish completed release
+      # A draft is invisible to /releases/latest, so neither the website nor the
+      # app's updater (releases/latest/download/latest.json) can see it, and its
+      # files are not public. The owner publishes it after the launch tests pass.
+      - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd downloads && sha256sum * > ../SHA256SUMS)
+          (cd downloads && sha256sum -- * > ../SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "TCGgym ${GITHUB_REF_NAME#v}" --notes-file RELEASE_NOTES.md downloads/* SHA256SUMS
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
-      - name: Verify both live website downloads
-        working-directory: site
+
+  launch-test:
+    needs: draft
+    permissions:
+      contents: read
+    uses: ./.github/workflows/launch-test.yml
+    with:
+      tag: ${{ github.ref_name }}
+      from-artifacts: true
+
+  ready:
+    needs: launch-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Ready for owner approval
         run: |
-          # GitHub may need a moment to update the latest-release redirects.
-          for delay in 0 5 15 30; do
-            sleep "$delay"
-            if npm run check:release; then exit 0; fi
-          done
-          exit 1
+          {
+            echo "## Ready for owner approval"
+            echo
+            echo "The draft release ${GITHUB_REF_NAME} passed the Mac and Windows launch tests. It is still a draft: the website and the app's updater cannot see it."
+            echo
+            echo "1. Open ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases, download both files from the draft and try them."
+            echo "2. When the owner says OK, click **Publish release** with **Set as the latest release** ticked, or run \`gh release edit ${GITHUB_REF_NAME} --draft=false --latest\`."
+            echo "3. The website and the updater pick it up within about five minutes."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  not-ready:
+    needs: [draft, launch-test]
+    if: failure() && needs.draft.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 5
+    steps:
+      - name: Mark the draft so nobody publishes it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "TCGgym ${GITHUB_REF_NAME#v} (launch test failed, do not publish)"
+          {
+            echo "## Not ready: launch test failed"
+            echo
+            echo "Do not publish ${GITHUB_REF_NAME}. Read the failed job and its launch-test-mac or launch-test-windows files. Delete the draft (keep the tag), fix the problem and release a new version number."
+          } >> "$GITHUB_STEP_SUMMARY"

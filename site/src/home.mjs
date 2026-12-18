@@ -2,6 +2,7 @@ import { clocks } from '../public/clocks.js'
 import { games, hero, leaderRules, rummyGame, positioning, source, onlineStatus, statsStatus } from '../config.mjs'
 import { icon } from './icons.mjs'
 import { gamesSection } from './games.mjs'
+import { latestVersion } from './release.mjs'
 
 export const getApp = `<a class="button" href="/download/">Download ${icon('arrow')}</a>`
 const screenshot = `${rummyGame} in TCGgym. Three kings, two runs and two unmatched cards are grouped below the stock and discard piles.`
@@ -24,7 +25,7 @@ function preview(leaders) {
   </figure>`
 }
 
-export function home(report, release) {
+export function home(report) {
   return `<section class="hero">
     <div class="wrap">
       <p class="positioning">${positioning}</p>
@@ -34,7 +35,7 @@ export function home(report, release) {
         ${getApp}
         <a href="${source}">${icon('code')} View the code</a>
       </div>
-      <p class="release"><strong>Version ${release.version} for Mac and Windows</strong><br>${onlineStatus}<br>${statsStatus}</p>
+      <p class="release"><strong>${latestVersion('')}</strong><br>${onlineStatus}<br>${statsStatus}</p>
       <figure class="product">
         <a href="/game-table.png" aria-label="View full size. ${screenshot}">
           <img src="/game-table.png" alt="${screenshot}" fetchpriority="high" width="1600" height="1000">

@@ -16,9 +16,9 @@ const notFound = `
 const brand = `<a href="/" class="brand" aria-label="TCGgym home"><img src="/tcggym.svg" alt="" width="44" height="44">TCG<span>gym</span></a>`
 
 export function renderPages(report, release) {
-  const metadata = pageMetadata(release)
+  const metadata = pageMetadata()
   const pages = {
-    '': home(report, release), download: download(release), statistics, 'open-data': openData,
+    '': home(report), download: download(release), statistics, 'open-data': openData,
     support, about, faq, 'privacy-summary': privacySummary, privacy, terms, '404': notFound,
   }
   for (const [slug, body] of Object.entries(pages)) {
@@ -47,7 +47,7 @@ function render(slug, body, metadata) {
   <link rel="icon" href="/tcggym.svg">
   <link rel="preload" href="/barlow-condensed.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
-  <script defer src="/ui.js"></script>
+  <script defer src="/ui.js"></script>${body.includes('data-latest') ? '\n  <script defer src="/latest.js"></script>' : ''}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>

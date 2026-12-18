@@ -1,0 +1,52 @@
+name: Release published
+
+# After the owner publishes a draft, check that the downloads, the app's updater
+# manifest and the website all name the new version. Nothing is redeployed.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    if: github.repository == 'pyrotank41/tcggym' && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Both website downloads resolve on the latest release
+        working-directory: site
+        run: |
+          # GitHub may need a moment to update the latest-release redirects.
+          for delay in 0 5 15 30 60; do
+            sleep "$delay"
+            if npm run check:release; then exit 0; fi
+          done
+          exit 1
+      - name: The updater manifest and tcggym.org name the new version
+        run: |
+          set -euo pipefail
+          version=${TAG#v}
+          check() {
+            local name=$1 url=$2 seen=
+            # The website caches its answer for five minutes.
+            for _ in $(seq 40); do
+              seen=$(curl -fsSL --max-time 20 "$url" | jq -r .version) || seen=
+              if [[ "$seen" == "$version" ]]; then echo "$name: $seen"; return 0; fi
+              sleep 15
+            done
+            echo "::error::$name still says '$seen', expected $version"
+            return 1
+          }
+          check 'Updater manifest' "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"
+          check 'tcggym.org/api/latest' 'https://tcggym.org/api/latest'
+          echo "### ${TAG} is live: downloads, updater and website agree" >> "$GITHUB_STEP_SUMMARY"

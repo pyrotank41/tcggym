@@ -3,10 +3,10 @@ import { leaderGameFull, rummyGame, showGameNames } from '../config.mjs'
 const both = showGameNames ? `the ${leaderGameFull} and ${rummyGame}` : 'a leader battle game and a classic card game'
 
 // Navigation label, page title and description.
-export const pageMetadata = release => ({
+export const pageMetadata = () => ({
   '': ["Home","TCGgym · Free, open-source practice for trading card games",
     `Practice ${both} for free on Mac and Windows. Build a deck, play offline and review your turns. Online play is open to anyone who signs in.`],
-  'download': ["Download","Download TCGgym for Mac and Windows",`Get TCGgym ${release.version} for Apple Silicon and Intel Macs or Windows x64. Play ${both} offline for free, or sign in with Discord to play online.`],
+  'download': ["Download","Download TCGgym for Mac and Windows",`Get TCGgym for Apple Silicon and Intel Macs or Windows x64. Play ${both} offline for free, or sign in with Discord to play online.`],
   'statistics': ["Statistics","Community statistics · TCGgym","Each figure needs at least 50 games from 10 different players. Try sample charts for leader popularity, matchups and game length."],
   'open-data': ["Open data","Open data · TCGgym","What we'll publish under CC0, what we never publish and how to keep your games out. Download sample files with made-up games."],
   'support': ["Support","Support TCGgym","Report a problem or a rules mistake on GitHub. Donations to Solicia LLC are coming, voluntary and unlock nothing."],

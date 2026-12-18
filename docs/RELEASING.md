@@ -32,25 +32,46 @@ The desktop tag publishes neither the card list nor the pictures. Follow [One Pi
 - [ ] Before opening downloads, add pictures on a clean desktop, play and resume offline, then check a fresh online room. Verify **Remove pictures** keeps personal art, saves and the card list.
 - [ ] If picture access must stop, follow [withdrawal](CARD_DOWNLOAD.md#withdrawal) for every hosted copy. Verify both new grants and previously issued links fail. Withdrawal cannot erase installed copies.
 
+## How a version goes out
+
+If it's public on GitHub, it works. Every test happens while the release is still a draft. The website and the app's updater read the latest *published* release from GitHub, so publishing is the only step that makes a version live. The website is never redeployed for a new version.
+
+1. **Tag.** A release maintainer tags a reviewed commit on public main (commands below).
+2. **Draft.** The [release workflow](../.github/workflows/release.yml) builds, signs and notarizes both downloads, signs the updater files and creates the GitHub release as a **draft**. Drafts never count as "latest", so `releases/latest/download/...` links, `latest.json` (the updater) and [tcggym.org/api/latest](https://tcggym.org/api/latest) keep pointing at the previous version, and the draft's files are not public.
+3. **Automatic launch tests.** The [launch test](../.github/workflows/launch-test.yml) takes the exact files the draft holds. On a clean macOS runner it unpacks the universal zip, checks `codesign`, `spctl`, `stapler`, both architectures and the version, then opens the app with an empty home folder for 60 seconds and again for 20 seconds on the folder it created. On a clean Windows runner it installs the setup exe silently (`/S`) and does the same. A test fails if the app closes early, logs a panic or Windows records a crash. Logs and screenshots are kept as `launch-test-mac` and `launch-test-windows` on the run.
+4. **Ready for owner approval.** If every check passes, the run summary says "Ready for owner approval" and the release stays a draft. The owner opens [Releases](https://github.com/pyrotank41/tcggym/releases), downloads both files from the draft and tries them.
+5. **Publish.** When the owner says OK, the owner clicks **Publish release** with **Set as the latest release** ticked, or a maintainer runs `gh release edit vX.Y.Z --draft=false --latest`.
+6. **Live.** Download buttons and the updater switch at once. The website shows the new number within five minutes (edge cache). The [Release published](../.github/workflows/release-published.yml) workflow checks the downloads, `latest.json` and `tcggym.org/api/latest` and fails if any still names the old version.
+
+### If a test fails
+
+The workflow renames the draft "(launch test failed, do not publish)" and the summary says "Not ready". Nothing reached players.
+
+1. Read the failed job and its `launch-test-mac` or `launch-test-windows` files.
+2. Delete the draft on GitHub or with `gh release delete vX.Y.Z` (no `--cleanup-tag`). Keep the tag: never move or delete a release tag.
+3. Fix the problem on main and release a **new version number**.
+
+### Testing a published release
+
+Run **Launch test** from the Actions tab (or `gh workflow run launch-test.yml -R pyrotank41/tcggym -f tag=vX.Y.Z`) to repeat the Mac and Windows launch tests against the downloads of a published release. It checks the files against the release's `SHA256SUMS` first.
+
 ## Tag a reviewed commit
 
-Update the workspace, app and package versions, lockfiles, seat example and [release notes](../RELEASE_NOTES.md). Before tagging, build the app and open it with an empty profile, for example `HOME=$(mktemp -d) tcggym.app/Contents/MacOS/tcggym-desktop`. It must keep running for 30 seconds, then start again on the folder it created. CI runs the desktop crate tests, including the first-launch sequence, on macOS. Restrict tag creation to release maintainers. Run these commands from a clean **public** main checkout after approval.
+Update the workspace, app and package versions, lockfiles, seat example and [release notes](../RELEASE_NOTES.md). The website needs no change: it carries no version number. Before tagging, build the app and open it with an empty profile, for example `HOME=$(mktemp -d) tcggym.app/Contents/MacOS/tcggym-desktop`. It must keep running for 30 seconds, then start again on the folder it created. CI runs the desktop crate tests, including the first-launch sequence, on macOS. Restrict tag creation to release maintainers. Run these commands from a clean **public** main checkout after approval.
 
 ```sh
 git switch main
 git pull --ff-only
-node scripts/release.mjs check . v0.2.2
-git tag -a v0.2.2 -m "TCGgym 0.2.2"
-git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.2.2
+node scripts/release.mjs check . v0.2.3
+git tag -a v0.2.3 -m "TCGgym 0.2.3"
+git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.2.3
 ```
 
-Never move a release tag. Check the Actions run and [latest release](https://github.com/pyrotank41/tcggym/releases/latest). The Mac ZIP contains a signed, notarized universal app. Windows ships an x64 NSIS installer without Authenticode. Both updater payloads carry version-bound signatures. Tauri verifies the payload signatures in `latest.json`. The release also includes a detached signature for the manifest.
+Never move a release tag. Check the Actions run and the draft on [Releases](https://github.com/pyrotank41/tcggym/releases). The Mac ZIP contains a signed, notarized universal app. Windows ships an x64 NSIS installer without Authenticode. Both updater payloads carry version-bound signatures. Tauri verifies the payload signatures in `latest.json`. The release also includes a detached signature for the manifest.
 
-## Verify downloads
+## Verify downloads by hand
 
-After publishing, the workflow runs `npm run check:release` in `site/` against both public download links. If this step fails, the release is already public. Check the assets and latest-release redirects, then repeat the command before deploying the website.
-
-Download the seven assets and `SHA256SUMS` to a clean directory. Run the checksum command there. Keep only the seven assets in `downloads` when verifying the feed from the source checkout.
+Download the seven assets and `SHA256SUMS` from the draft to a clean directory (`gh release download vX.Y.Z` works on drafts for maintainers). Run the checksum command there. Keep only the seven assets in `downloads` when verifying the feed from the source checkout.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
@@ -61,4 +82,4 @@ spctl -a -vv -t execute tcggym.app
 xcrun stapler validate tcggym.app
 ```
 
-Run `node scripts/release.mjs verify downloads v0.2.2` from the checkout. Test a clean install and an update on both platforms before promoting download links.
+Run `node scripts/release.mjs verify downloads vX.Y.Z` from the checkout. After publishing, `npm run check:release` in `site/` checks that both download links resolve on the latest release.

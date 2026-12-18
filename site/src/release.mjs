@@ -1,7 +1,10 @@
+// The version is filled in the browser from /api/latest. Without it, the text still reads naturally.
+export const latestVersion = end => `<span class="latest" data-latest><span>The latest version for Mac and Windows${end}</span><span>Version <span data-version></span> for Mac and Windows${end}</span></span>`
+
 // Validate configuration offline so the site can be built alongside the installers.
 export function validateRelease(release) {
-  if (!release?.version || !release.mac?.url || !release.windows?.url) throw new Error('Set the version and both installer URLs')
-  if (!/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(release.version)) throw new Error('Invalid release version')
+  if (!release?.mac?.url || !release.windows?.url) throw new Error('Set both installer URLs')
+  if ('version' in release) throw new Error('The site reads the version from GitHub; remove it from the configuration')
   const { mac, windows } = release
   if (mac.url === windows.url) throw new Error('Mac and Windows need separate installers')
   for (const file of [mac, windows]) {

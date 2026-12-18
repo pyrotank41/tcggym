@@ -31,15 +31,18 @@ export const hero = {
   text: "Build your list, play it by the rules and step back through the turns that decided the game. TCGgym is free and open source. There's no paid version and nothing to unlock.",
 }
 
+// The pages carry no version number. /api/latest (functions/api/latest.js) reads
+// the latest published GitHub release, and public/latest.js shows its number.
 export const downloads = source + '/releases/latest'
 export const release = {
-  version: '0.2.2',
   latest: downloads,
   mac: {
+    asset: 'TCGgym-mac-universal.zip',
     url: downloads + '/download/TCGgym-mac-universal.zip',
     signedAndNotarized: true,
   },
   windows: {
+    asset: 'TCGgym-windows-x64-setup.exe',
     url: downloads + '/download/TCGgym-windows-x64-setup.exe',
   },
 }

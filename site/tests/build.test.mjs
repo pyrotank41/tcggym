@@ -47,7 +47,11 @@ test('all local links, fragments, assets, module imports and dataset requests re
   }
   for (const [,link] of read('/style.css').matchAll(/url\(([^)]+)\)/g)) check('/style.css',link)
   for (const script of readdirSync('dist').filter(name => name.endsWith('.js'))) {
-    for (const [,link] of read('/' + script).matchAll(/(?:fetch\(|from )'([^']+)'/g)) check('/' + script,link)
+    for (const [,link] of read('/' + script).matchAll(/(?:fetch\(|from )'([^']+)'/g)) {
+      // Pages Functions answer /api/ requests; they are not files in dist.
+      if (link.startsWith('/api/')) assert.ok(existsSync('functions' + link + '.js'), script + ' requests missing ' + link)
+      else check('/' + script,link)
+    }
   }
   assert.ok(existsSync('dist/share.png'))
 })
@@ -198,4 +202,15 @@ test('the security policy allows only the cookie-free Cloudflare Web Analytics b
   assert.ok(csp.includes("connect-src 'self' https://cloudflareinsights.com"))
   assert.equal(csp.filter(rule => rule.includes('https:')).length, 2)
   assert.match(read('/privacy/index.html'), /We count website visits with Cloudflare Web Analytics, which sets no cookies and does not track you across sites\./)
+})
+
+test('the build embeds no app version, and only /api/ runs a function', () => {
+  const { version } = JSON.parse(readFileSync('../package.json', 'utf8'))
+  for (const file of readdirSync('dist', {recursive:true, withFileTypes:true})) {
+    if (!file.isFile() || /\.(png|woff2)$/.test(file.name)) continue
+    const content = readFileSync(file.parentPath + '/' + file.name, 'utf8')
+    assert.ok(!content.includes(version), file.name + ' contains the app version')
+    assert.doesNotMatch(content, /(?:Version|TCGgym) \d+\.\d+\.\d+/)
+  }
+  assert.deepEqual(JSON.parse(read('/_routes.json')), { version: 1, include: ['/api/*'], exclude: [] })
 })

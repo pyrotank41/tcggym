@@ -95,6 +95,11 @@ header .button .icon { width: 18px }
 .hero .actions, .closing .actions { justify-content: center; margin-top: 30px }
 .hero .button,.closing .button { padding-inline: 25px; min-height: 52px; font-size: 1.07rem }
 .release { margin-top: 22px; font-size: .88rem; line-height: 1.75 }
+/* Both wordings share one grid cell, so showing the version moves nothing. */
+.latest { display: inline-grid }
+.latest > span { grid-area: 1 / 1 }
+.latest > span + span, .latest.known > span:first-child { visibility: hidden }
+.latest.known > span + span { visibility: visible }
 .product { margin: 44px auto 0; max-width: 1032px }
 .product a { display: block; padding: 8px; border: 1px solid light-dark(#d5caef,#604e86); background: light-dark(#ffffff88,#af95ff22); border-radius: 21px; box-shadow: 0 30px 80px -30px #3316774a,0 4px 14px #291a6012 }
 .product img { display: block; width: 100%; height: auto; border-radius: 13px }

@@ -11,7 +11,7 @@ npm run preview   # Python 3, http://127.0.0.1:4173
 
 For Cloudflare Pages, use `site` as the root directory, `npm run build` as the build command and `dist` as the output directory. The site builds on its own without game files.
 
-The live site is a direct-upload Pages project named `tcggym`: run `npm run build`, then `npx wrangler pages deploy dist --project-name tcggym --branch main`. `public/_headers` sets the security headers (a same-origin Content Security Policy, no framing). The pages use no inline scripts or styles; keep it that way or widen the policy.
+The live site is a direct-upload Pages project named `tcggym`: run `npm test`, then, from this directory so Wrangler finds `functions/`, `npx wrangler pages deploy dist --project-name tcggym --branch main`. `public/_headers` sets the security headers (a same-origin Content Security Policy, no framing). The pages use no inline scripts or styles; keep it that way or widen the policy.
 
 Edit `config.mjs` for the headline, policy effective date, mailing address, locale, maker link and email addresses (`generalEmail` for the footer and general questions, `policyEmail` for Privacy and Terms). Set `showGameNames` to false to hide game names and the rules repository link. Timer labels live in `public/clocks.js`. Rebuild after edits.
 
@@ -19,7 +19,9 @@ The home screenshot is `public/game-table.png`. The social preview is `public/sh
 
 ## Publishing a release
 
-Set the version and both asset names in `config.mjs` to match the GitHub release. The normal build validates the configuration offline. Once both assets are public, run `npm run check:release` to verify the downloads over HTTPS before publishing. This stops before replacing `dist` if either download is unavailable.
+A new app version needs no website change and no redeploy. The pages carry no version number. `functions/api/latest.js` is a Pages Function at `/api/latest`: it reads the latest published release from the GitHub API (falling back to the release's `latest.json` if the API refuses), caches the answer at the edge for five minutes and returns the version, publish date and asset names. `public/latest.js` fills the number in on the home and download pages. If the call fails, the text reads "The latest version for Mac and Windows". `public/_routes.json` limits the function to `/api/*`, so every other page is served as a static file. Drafts and pre-releases are never "latest", so a version appears only after it is published.
+
+The download buttons use `/releases/latest/download/<asset>`. Keep the asset names in `config.mjs` the same as the release workflow's. After a release is published, `npm run check:release` checks that both downloads resolve on the latest release. It stops before replacing `dist` if either is unavailable.
 
 The full Privacy Policy and Terms are at `/privacy/` and `/terms/`. Their public text lives in `src/legal.mjs`. The short version is at `/privacy-summary/`. Leave `mailingAddress` null to show the request-by-email message.
 

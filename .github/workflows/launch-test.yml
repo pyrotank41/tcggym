@@ -1,0 +1,214 @@
+name: Launch test
+
+# Installs the release downloads on clean Mac and Windows runners and keeps the app
+# open with an empty profile. The release workflow calls this with the files it
+# just built. Run it by hand to test the downloads of a published release.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag, for example v0.2.3
+        type: string
+        required: true
+      from-artifacts:
+        description: Test the desktop-* files of the calling run instead of the release downloads
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag, for example v0.2.2
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag }}
+  # Seconds the app must stay open on an empty profile, then again on the folder it created.
+  FIRST_RUN: 60
+  SECOND_RUN: 20
+
+jobs:
+  mac:
+    name: Mac (universal zip)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Get the build from this release run
+        if: inputs.from-artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-universal-apple-darwin
+          path: downloads
+      - name: Download the published release and check its checksum
+        if: ${{ !inputs.from-artifacts }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D downloads -p TCGgym-mac-universal.zip -p SHA256SUMS
+          cd downloads
+          grep -E '^[0-9a-f]{64}  TCGgym-mac-universal\.zip$' SHA256SUMS | shasum -a 256 -c -
+      - name: Check the signature, notarization, architectures and version
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/launch.XXXXXX")
+          echo "WORK=$work" >> "$GITHUB_ENV"
+          ditto -x -k downloads/TCGgym-mac-universal.zip "$work"
+          app="$work/tcggym.app"
+          for a in arm64 x86_64; do lipo "$app/Contents/MacOS/tcggym-desktop" -verify_arch "$a"; done
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl -a -vv -t execute "$app"
+          xcrun stapler validate "$app"
+          version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          [[ "v$version" == "$TAG" ]] || { echo "::error::The app says $version, expected $TAG"; exit 1; }
+          echo "Mac app $version: signature, Gatekeeper, notarization ticket and both architectures OK"
+      - name: Open on an empty profile, then again on the folder it created
+        run: |
+          set -euo pipefail
+          app="$WORK/tcggym.app"
+          home="$WORK/home"
+          mkdir "$home" "$WORK/evidence"
+          sw_vers
+          launch() {
+            local seconds=$1 name=$2 log="$WORK/evidence/$2.log" pid code i
+            HOME="$home" "$app/Contents/MacOS/tcggym-desktop" >"$log" 2>&1 &
+            pid=$!
+            for ((i = 1; i <= seconds; i++)); do
+              sleep 1
+              if ! kill -0 "$pid" 2>/dev/null; then
+                code=0; wait "$pid" || code=$?
+                cat "$log"
+                echo "::error::Mac $name launch closed after $i s (exit $code)"
+                exit 1
+              fi
+            done
+            screencapture -x "$WORK/evidence/$name.png" || true
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" || true
+            if grep -a -n -i 'panicked' "$log"; then
+              echo "::error::Mac $name launch logged a panic"
+              exit 1
+            fi
+            echo "Mac $name launch stayed open for $seconds s"
+          }
+          launch "$FIRST_RUN" first
+          data="$home/Library/Application Support/org.tcggym.desktop"
+          [[ -d "$data" ]] || { echo "::error::No profile folder at $data"; exit 1; }
+          find "$home" -maxdepth 5 | sed "s|$home|~|" | head -40 || true
+          launch "$SECOND_RUN" second
+          if grep -r -a -l -i 'panicked' "$home" 2>/dev/null; then
+            echo "::error::A log in the profile mentions a panic"
+            exit 1
+          fi
+          echo "### Mac: passed" >> "$GITHUB_STEP_SUMMARY"
+          echo "Opened ${TAG} for ${FIRST_RUN} s on an empty profile and ${SECOND_RUN} s on the folder it created. No panic logged." >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launch-test-mac
+          path: ${{ env.WORK }}/evidence/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows:
+    name: Windows x64 (setup exe)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Get the build from this release run
+        if: inputs.from-artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-x86_64-pc-windows-msvc
+          path: downloads
+      - name: Download the published release and check its checksum
+        if: ${{ !inputs.from-artifacts }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D downloads -p TCGgym-windows-x64-setup.exe -p SHA256SUMS
+          cd downloads
+          grep -E '^[0-9a-f]{64}  TCGgym-windows-x64-setup\.exe$' SHA256SUMS | sha256sum -c -
+      - name: Install silently, open on an empty profile, then again on the folder it created
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:RUNNER_TEMP 'evidence'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          [Environment]::OSVersion.VersionString
+          $webview = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
+          "WebView2 runtime: $($webview.pv)"
+          $profiles = "$env:APPDATA\org.tcggym.desktop", "$env:LOCALAPPDATA\org.tcggym.desktop"
+          foreach ($folder in $profiles) { if (Test-Path $folder) { throw "A profile already exists at $folder" } }
+
+          $dir = Join-Path $env:RUNNER_TEMP 'tcggym'
+          $setup = Start-Process -FilePath (Resolve-Path 'downloads\TCGgym-windows-x64-setup.exe') -ArgumentList '/S', "/D=$dir" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "The installer exited with code $($setup.ExitCode)" }
+          $exe = Get-ChildItem -Path $dir, "$env:LOCALAPPDATA\tcggym", "$env:LOCALAPPDATA\Programs\tcggym", "$env:ProgramFiles\tcggym" -Filter 'tcggym*.exe' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $exe) { throw 'The installer finished but the app was not found' }
+          "Installed: $($exe.FullName), file version $($exe.VersionInfo.FileVersion)"
+          if ("v$($exe.VersionInfo.ProductVersion)" -notlike "$env:TAG*") { throw "The app says $($exe.VersionInfo.ProductVersion), expected $env:TAG" }
+          Get-Process -Name $exe.BaseName -ErrorAction SilentlyContinue | Stop-Process -Force
+
+          function Save-Screen($path) {
+            try {
+              Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+              $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+              $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+              [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+              $bitmap.Save($path)
+            } catch { "Screenshot skipped: $_" }
+          }
+          function Test-Launch($seconds, $name) {
+            $out = Join-Path $evidence "$name.out.log"
+            $err = Join-Path $evidence "$name.err.log"
+            $started = Get-Date
+            $app = Start-Process -FilePath $exe.FullName -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            $null = $app.Handle
+            for ($i = 1; $i -le $seconds; $i++) {
+              Start-Sleep -Seconds 1
+              if ($app.HasExited) {
+                Get-Content $out, $err -ErrorAction SilentlyContinue
+                Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $started } -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Message -match 'tcggym' } | Format-List TimeCreated, ProviderName, Message
+                throw "Windows $name launch closed after $i s (exit $($app.ExitCode))"
+              }
+            }
+            $app.Refresh()
+            "Window title: '$($app.MainWindowTitle)'"
+            Save-Screen (Join-Path $evidence "$name.png")
+            Stop-Process -Id $app.Id -Force
+            $app.WaitForExit(10000) | Out-Null
+            $crashes = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $started } -ErrorAction SilentlyContinue |
+              Where-Object { ($_.ProviderName -in 'Application Error', 'Windows Error Reporting') -and ($_.Message -match 'tcggym') }
+            if ($crashes) { $crashes | Format-List TimeCreated, ProviderName, Message; throw "Windows $name launch recorded a crash" }
+            if (Select-String -Path $out, $err -Pattern 'panicked' -Quiet) { Get-Content $out, $err; throw "Windows $name launch logged a panic" }
+            "Windows $name launch stayed open for $seconds s"
+          }
+
+          Test-Launch ([int]$env:FIRST_RUN) 'first'
+          $created = $profiles | Where-Object { Test-Path $_ }
+          if (-not $created) { throw 'The app made no profile folder' }
+          Get-ChildItem $created -Depth 1 | Select-Object -First 40 FullName
+          Test-Launch ([int]$env:SECOND_RUN) 'second'
+          $logs = Get-ChildItem $created -Recurse -Include *.log -ErrorAction SilentlyContinue
+          if ($logs -and (Select-String -Path $logs.FullName -Pattern 'panicked' -Quiet)) { throw 'A log in the profile mentions a panic' }
+          "### Windows: passed" >> $env:GITHUB_STEP_SUMMARY
+          "Installed $env:TAG silently and opened it for $env:FIRST_RUN s on an empty profile and $env:SECOND_RUN s on the folder it created. No panic or crash logged." >> $env:GITHUB_STEP_SUMMARY
+      - name: Keep logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launch-test-windows
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: ignore
+          retention-days: 14

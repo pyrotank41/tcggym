@@ -1,6 +1,7 @@
 import { cardsRepo, leaderGame, onlineStatus, rulesRepo, rulingIssues, source } from '../config.mjs'
 import { icon } from './icons.mjs'
 import { openEngine, supported } from './games.mjs'
+import { latestVersion } from './release.mjs'
 
 function installer(platform, file) {
   const label = `${icon('download')} Download for ${platform}`
@@ -10,7 +11,7 @@ function installer(platform, file) {
 
 export const download = release => `
   <h1>Download TCGgym</h1>
-  <p class="lead">Version ${release.version} for Mac and Windows. Free and open source.</p>
+  <p class="lead">${latestVersion('.')}<br>Free and open source.</p>
   <div class="platforms">
     <section class="panel">
       <h2>Mac</h2>

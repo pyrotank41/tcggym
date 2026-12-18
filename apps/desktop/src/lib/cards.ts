@@ -23,15 +23,32 @@ export function infoOf(pack: PackInfo, id: string): CardInfo | undefined {
   return pack.cards.find((c) => c.id === id);
 }
 
-/** A stat's value with this card's temporary modifiers and attached cards added. */
-export function effectiveStat(info: CardInfo | undefined, view: CardView | undefined, stat: string, attach?: AttachInfo | null): number | undefined {
+const variantCache = new WeakMap<object, Map<string, number>>();
+
+/** A format's resource variants of the pack (cards with an attach bonus of their own, for example the Double DON!!): id → bonus. */
+export function variantBonuses(pack: Pick<PackInfo, "cards">): Map<string, number> {
+  let found = variantCache.get(pack.cards);
+  if (!found) {
+    found = new Map(pack.cards.flatMap((c) => (c.attach_bonus === undefined ? [] : [[c.id, c.attach_bonus] as [string, number]])));
+    variantCache.set(pack.cards, found);
+  }
+  return found;
+}
+
+/** What one attached card adds: its own attach bonus (a format's variant, for example the Double DON!!) or the attach action's. */
+export function attachBonus(attach: AttachInfo, card: Pick<CardView, "id">, pack?: Pick<PackInfo, "cards"> | null): number {
+  return (pack && variantBonuses(pack).get(card.id)) ?? attach.bonus;
+}
+
+/** A stat's value with this card's temporary modifiers and attached cards added (`pack` names each attached card's own bonus). */
+export function effectiveStat(info: CardInfo | undefined, view: CardView | undefined, stat: string, attach?: AttachInfo | null, pack?: Pick<PackInfo, "cards"> | null): number | undefined {
   const base = info?.stats[stat];
   if (base === undefined) return undefined;
   // A unit's view carries every stat as it is now, continuous effects included.
   const now = view?.effective?.find((m) => m.stat === stat);
   if (now) return now.amount;
   let delta = (view?.mods ?? []).filter((m) => m.stat === stat).reduce((a, m) => a + m.amount, 0);
-  if (attach && attach.stat === stat) delta += attach.bonus * (view?.attached?.length ?? 0);
+  if (attach && attach.stat === stat) delta += (view?.attached ?? []).reduce((a, card) => a + attachBonus(attach, card, pack), 0);
   return Math.max(0, base + delta);
 }
 

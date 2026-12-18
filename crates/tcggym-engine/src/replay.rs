@@ -575,6 +575,7 @@ impl State {
                     Purpose::ArrangeHand => 35,
                     Purpose::ReplacementOrder => 36,
                     Purpose::EndPhaseOrder => 37,
+                    Purpose::ResourcePick => 38,
                 });
                 w(p.auto as u64);
                 w(p.options.len() as u64);
@@ -614,6 +615,20 @@ impl State {
                             w(k as u64)
                         }
                     }
+                }
+            }
+        }
+        // open questions about which resource cards a rule used (only games with resource variants have them, so other
+        // games keep their hashes)
+        for pick in &self.resource_picks {
+            w(39);
+            w(pick.decider as u64);
+            w(pick.owner as u64);
+            w(pick.kind as u64);
+            for list in [&pick.candidates, &pick.taken, &pick.chosen] {
+                w(list.len() as u64);
+                for card in list {
+                    w(card.0 as u64);
                 }
             }
         }

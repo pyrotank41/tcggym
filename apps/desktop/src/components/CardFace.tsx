@@ -106,9 +106,12 @@ export function CardFace(props: FaceProps) {
 function DonFace(props: FaceProps) {
   const size = props.size ?? "md";
   const dims = size === "fill" ? { width: "100%", height: "100%" } : { width: DIMS[size].w, height: DIMS[size].h };
-  return <div className={["cf card-face don-print", props.view?.rested && "cf-rested", props.className].filter(Boolean).join(" ")}
-    data-face="resource" aria-label="DON!!" style={dims}>
-    <DonFront />
+  const info = props.info ?? (props.pack && props.id ? infoOf(props.pack, props.id) : undefined);
+  // A format's variant DON!! (its own attach bonus, for example the Double DON!!) looks different at a glance.
+  const variant = info?.attach_bonus !== undefined;
+  return <div className={["cf card-face don-print", variant && "don-variant", props.view?.rested && "cf-rested", props.className].filter(Boolean).join(" ")}
+    data-face="resource" data-variant={variant || undefined} aria-label={variant ? info!.name : "DON!!"} style={dims}>
+    <DonFront bonus={info?.attach_bonus ?? props.pack?.attach?.bonus} double={variant} />
   </div>;
 }
 
@@ -263,7 +266,7 @@ function GenericFace({ info, id, view, pack = null, size = "md", className = "",
   const { w, h } = DIMS[fill ? "md" : size];
   const art = useCardArt(pack, info?.id ?? id);
   const cost = effectiveStat(info, view, "cost");
-  const power = effectiveStat(info, view, "power", pack?.attach);
+  const power = effectiveStat(info, view, "power", pack?.attach, pack);
   const basePower = info?.stats["power"];
   const modded = power !== undefined && basePower !== undefined && power !== basePower;
   const kind = info?.kind ?? "";

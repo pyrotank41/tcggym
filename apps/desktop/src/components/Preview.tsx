@@ -104,7 +104,7 @@ export function PreviewPanel({ card, pack, stacked = false, compact = false, emp
   }
   const { info, id, view } = card;
   const rulesText = cardRules(info);
-  const power = effectiveStat(info, view, "power", pack.attach);
+  const power = effectiveStat(info, view, "power", pack.attach, pack);
   const cost = effectiveStat(info, view, "cost");
   if (stacked || compact) {
     // Shared play keeps the image and printed wording together. Touch uses a compact sheet.

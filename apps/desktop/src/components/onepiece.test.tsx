@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 import { PreviewContext } from "./Preview.tsx";
 import { Table } from "./Table.tsx";
 import { TurnLine } from "./Banner.tsx";
+import { PromptPanel } from "./PromptPanel.tsx";
+import { boardPromptChoices } from "../lib/reach.ts";
 import { renderApp, renderWith } from "../test/helpers.tsx";
 
 // A One Piece-shaped pack description (no engine needed: the interface only reads these names). No official card is named here.
@@ -210,6 +212,95 @@ describe("giving a ready DON to the Leader on a later turn", () => {
     position.players[1]!.zones.find(zone => zone.name === "cost-area")!.cards = null;
     renderWith(<Table view={position} pack={pack} />);
     expect(screen.getAllByText(/DON!! · .* active/)).toHaveLength(1);
+  });
+
+  describe("a format's Double DON!! (a variant DON!! card of an invented test format)", () => {
+    const plainDon = { ...FAKE_PACK.cards[0]!, id: "don", name: "DON!!", kind: "don", stats: {}, colors: [], traits: [], text: "A resource card." };
+    const double = { ...plainDon, id: "TX-DOUBLE", name: "Double DON!!", text: "Invented test variant.", attach_bonus: 2000, supplied_by: "double-test", resource_first: true };
+    const dpack: PackInfo = { ...pack, cards: [...pack.cards, plainDon, double] };
+    const giveDouble: Choice = { type: "attach", action: 0, card: 23, target: 1 };
+    const withDouble = (legal: Choice[]) => {
+      const position = view(legal);
+      const cost = position.players[0]!.zones.find(z => z.name === "cost-area")!;
+      Object.assign(cost, { count: 4, cards: [card(23, "TX-DOUBLE"), ...cost.cards!] });
+      return position;
+    };
+
+    it("has its own labelled spot in the cost area, kept out of the plain DON!! counts", () => {
+      const { container } = renderWith(<Table view={withDouble([])} pack={dpack} />);
+      const spot = container.querySelector('[data-zone-box="0:cost-area"] [data-double-spot]');
+      expect(spot).toHaveAttribute("data-double-spot", "active");
+      expect(spot).toHaveTextContent("Double DON!!");
+      expect(container.querySelector('[data-card-handle="23"] [data-don-double]')).toHaveTextContent("+2000");
+      expect(container.querySelector('[data-card-handle="20"] [data-don-double]')).toBeNull();
+      expect(container.querySelector('[data-card-handle="20"] [data-don-front]')).toHaveTextContent("+1000");
+      expect(screen.getByText(/^3 DON!! · 2 active/)).toHaveTextContent("3 DON!! · 2 active · Double active");
+      // The opponent (no Double anywhere in view) has no spot.
+      expect(container.querySelector('[data-zone-box="1:cost-area"] [data-double-spot]')).toBeNull();
+    });
+
+    it("shows an empty spot and a Double next tag while it is in the DON!! deck, and marks it where it is given", () => {
+      const position = view();
+      Object.assign(position.players[0]!.zones.find(z => z.name === "don-deck")!, { count: 2, cards: [card(28, "don"), card(29, "TX-DOUBLE")] });
+      const { container, unmount } = renderWith(<Table view={position} pack={dpack} />);
+      expect(container.querySelector('[data-zone-box="0:cost-area"] [data-double-spot]')).toHaveAttribute("data-double-spot", "empty");
+      expect(container.querySelector('[data-zone-box="0:don-deck"]')).toHaveTextContent("Double next");
+      unmount();
+      const given = view();
+      Object.assign(given.players[0]!.zones.find(z => z.name === "leader")!.cards![0]!, { attached: [card(24, "don"), card(25, "TX-DOUBLE")] });
+      const again = renderWith(<Table view={given} pack={dpack} />);
+      expect(again.container.querySelectorAll('[data-attached-under="1"]')).toHaveLength(2);
+      expect(again.container.querySelector('[data-double-attached="1"]')).toHaveTextContent("+2000");
+      expect(again.container.querySelector('[data-zone-box="0:cost-area"] [data-double-spot]')).toHaveAttribute("data-double-spot", "empty");
+    });
+
+    it("is never given by default: a plain DON!! click gives a plain DON!!, the Leader's button asks which", async () => {
+      const onChoose = vi.fn();
+      const { container } = renderWith(<Table view={withDouble([give, giveDouble, { type: "end-phase" }])} pack={dpack} onChoose={onChoose} />);
+      const mine = within(screen.getByRole("region", { name: "Your side" }));
+      await userEvent.click(container.querySelector('[data-card-handle="21"]')!);
+      const leader = mine.getAllByRole("button", { name: /Attach|Give|DON|Test Leader/ }).filter((b) => b.closest("[data-zone='leader']"));
+      await userEvent.click(leader[0]!);
+      expect(onChoose).toHaveBeenCalledWith(give);
+      onChoose.mockClear();
+      const plus = mine.getAllByRole("button").find((b) => b.closest("[data-unit-buttons='1']"))!;
+      expect(plus).toHaveTextContent("+ DON!!");
+      await userEvent.click(plus);
+      expect(onChoose).not.toHaveBeenCalled();
+      expect(screen.getByRole("menuitem", { name: /Attach DON!! to Test Leader \(\+1000 power\)/ })).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("menuitem", { name: /Attach Double DON!! to Test Leader \(\+2000 power\)/ }));
+      expect(onChoose).toHaveBeenCalledWith(giveDouble);
+    });
+
+    it("gives both cost areas the spot from the start when the game's format has the variant, and none when it has not", () => {
+      const formats = [{ id: "double-test", version: "t", banned: [], beta: true, resource_variants: [{ card: "TX-DOUBLE", kind: "don", copies: 1 }] },
+        { id: "plain-test", version: "t", banned: [] }];
+      const fpack: PackInfo = { ...dpack, formats };
+      const { container, unmount } = renderWith(<Table view={view()} pack={fpack} format="double-test" />);
+      for (const seat of [0, 1]) expect(container.querySelector(`[data-zone-box="${seat}:cost-area"] [data-double-spot]`)).toHaveAttribute("data-double-spot", "empty");
+      unmount();
+      const plain = renderWith(<Table view={withDouble([])} pack={fpack} format="plain-test" />);
+      expect(plain.container.querySelector("[data-double-spot]")).toBeNull();
+      plain.unmount();
+      // An unknown format falls back to what is in view.
+      const unknown = renderWith(<Table view={withDouble([])} pack={fpack} format="not-in-pack" />);
+      expect(unknown.container.querySelector('[data-zone-box="0:cost-area"] [data-double-spot]')).toHaveAttribute("data-double-spot", "active");
+      expect(unknown.container.querySelector('[data-zone-box="1:cost-area"] [data-double-spot]')).toBeNull();
+    });
+
+    it("asks a resource-pick question with each different DON!! face", async () => {
+      const position = withDouble([{ type: "select", card: 23 }, { type: "select", card: 20 }]);
+      position.prompt = { purpose: "resource-pick", resource_pick: { kind: "rest", owner: 0, left: 2 }, options: [
+        { kind: "card", card: 23, seat: 0, zone: "cost-area", id: "TX-DOUBLE" }, { kind: "card", card: 20, seat: 0, zone: "cost-area", id: "don" }] };
+      const onChoose = vi.fn();
+      renderWith(<PromptPanel view={position} pack={dpack} pending={[]} onChoose={onChoose} onTable={boardPromptChoices(position, dpack)} />);
+      expect(screen.getByRole("heading", { name: "Which DON!! is rested? (2 more)" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Choose DON!!" })).toBeInTheDocument();
+      const doubleButton = screen.getByRole("button", { name: "Choose Double DON!!" });
+      expect(doubleButton).toHaveTextContent("+2000");
+      await userEvent.click(doubleButton);
+      expect(onChoose).toHaveBeenCalledWith({ type: "select", card: 23 });
+    });
   });
 
   it("keeps the phase, program version and selection instruction in the right bar", async () => {

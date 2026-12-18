@@ -9,7 +9,8 @@ function megabytes(n: number) {
   return `${(n / 1_048_576).toFixed(1)} MB`;
 }
 
-/** "Preview cards (beta)": follow the beta rules, which add officially revealed cards that are not released yet. */
+/** "Beta rules (test formats)": follow the beta rules, which add test formats (for example event variants) and officially revealed
+ * cards that are not released yet. The stored choice is the same as before (the rules channel). */
 function PreviewCardsSetting() {
   const { platform, library } = useServices();
   const updater = platform.updater;
@@ -39,7 +40,7 @@ function PreviewCardsSetting() {
         if (found) setNote(found + ". It applies at your next game.");
       }
     } catch (e) {
-      setError(typeof e === "string" ? e : "Could not change Preview cards.");
+      setError(typeof e === "string" ? e : "Could not change Beta rules.");
     } finally {
       setBusy(false);
     }
@@ -47,10 +48,11 @@ function PreviewCardsSetting() {
   return <div className="flex flex-col gap-1">
     <label className="flex items-center gap-2">
       <input type="checkbox" disabled={!channel || busy} checked={!!channel?.beta} onChange={(e) => void toggle(e.target.checked)} />
-      Preview cards (beta)
+      Beta rules (test formats)
     </label>
+    <p className="text-sm text-muted">Adds test formats such as Red Bull Double DON!! (beta) to casual games. Never used for ranked.</p>
     <p className="text-sm text-muted">
-      Adds One Piece cards the publisher has officially revealed but not released yet, with a Preview format to play them.
+      Also adds One Piece cards the publisher has officially revealed but not released yet, with a Preview format to play them.
       Text and rules support may change. Preview cards are never legal in Standard or Extra Regulation.
       Turn it off to return new games to the latest official rules. Saved games and replays keep their own version.
     </p>

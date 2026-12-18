@@ -157,13 +157,14 @@ function ReplayBoard() {
             mode="replay" finalZones={finalZones}
             sharedPlaymat={shared}
             pending={frame.observation.pending}
+            format={info.downloaded?.manifest.format ?? undefined}
             turn={<TurnLine replay over={!!info.outcome && frame.step === info.total_steps} view={frame.observation.view} pack={pack} status={status} pending={frame.observation.pending} />}
             slots={{ log: <LogPanel key="log" log={frame.log} viewer={seat} pack={pack} collapsible={!shared} />, preview: <PreviewPanel key="preview" card={shared && previewed ? { info: previewed.info, id: previewed.id } : previewed} pack={pack} stacked emptyHint={shared ? "" : undefined} enlargeHint={shared} /> }}
           />
         </div>
       ) : (
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
-          <Table view={frame.observation.view} pack={pack} mode="replay" finalZones={finalZones} pending={frame.observation.pending} />
+          <Table view={frame.observation.view} pack={pack} mode="replay" finalZones={finalZones} pending={frame.observation.pending} format={info.downloaded?.manifest.format ?? undefined} />
           <div className="flex h-96 flex-col">
             <LogPanel log={frame.log} viewer={seat} />
           </div>

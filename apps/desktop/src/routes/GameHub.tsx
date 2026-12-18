@@ -1,5 +1,5 @@
 import { OnePieceCards } from "../components/OnePieceCards.tsx";
-import { useFormat, formatRules } from "../lib/formats.ts";
+import { useFormat, formatNotes, formatRules, isBetaFormat } from "../lib/formats.ts";
 import { previousMatchKey } from "../lib/localStorageUpgrade.ts";
 import { roundSetup, roundSettings } from "../lib/matchTimer.ts";
 import { OnlineRoom } from "./OnlineRoom.tsx";
@@ -19,6 +19,18 @@ import { SavedGames } from "./SavedGames.tsx";
 export const modeName = { program: "Play against a program", friend: "Play with a friend", ranked: "Ranked" };
 export const EMPTY_DECKS: LocalDeck[] = [];
 export const field = "hub-field";
+
+/** "About this format": the format's short notes for players (test formats mark readings still to be confirmed). */
+export function FormatNotes({ pack, format }: { pack: PackInfo; format?: string }) {
+  const notes = formatNotes(pack, format);
+  const beta = isBetaFormat(pack, format);
+  if (!notes.length && !beta) return null;
+  return <details className="mb-3 text-sm" data-testid="format-notes">
+    <summary>About this format</summary>
+    {beta && <p className="mt-1 text-muted">A test format from the beta rules. It is never used for ranked games.</p>}
+    {notes.length > 0 && <ul className="mt-1 list-disc pl-5 text-muted">{notes.map(note => <li key={note}>{note}</li>)}</ul>}
+  </details>;
+}
 
 export function useSelectedPack() {
   const { library, profile } = useServices();
@@ -165,7 +177,7 @@ function PlaySetup({ pack, mode, format }: { pack: PackInfo; mode: GameMode; for
 
 export function GameHub() {
   const pack = useSelectedPack();
-  const { choices, format: dated, choose } = useFormat(pack);
+  const { choices, format: picked, current, choose } = useFormat(pack);
   const loading = useLibrary((s) => s.loading);
   const error = useLibrary((s) => s.error);
   const active = useGame((s) => s.handover?.pack_id ?? (s.snapshot?.status !== "over" ? s.snapshot?.pack_id : undefined));
@@ -181,6 +193,8 @@ export function GameHub() {
   const bounty = useProfile((s) => pack ? currentBounty(s.matches, pack.game) : 1000);
   const [mode, setMode] = useState<GameMode>("program");
   const casual = useSettings(s => pack && s.casualFormats[pack.pack_id]);
+  // Ranked always plays the current Standard; a beta (test) format is only ever an explicit casual choice.
+  const dated = mode === "ranked" && isBetaFormat(pack, picked) ? current : picked;
   const format = dated ?? (mode !== "ranked" && pack?.formats?.some(f => f.id === casual) ? casual || undefined : undefined);
   const [connect, setConnect] = useState(false);
   const canConnect = mode === "program" && pack?.players === 2 && !pack.family && !!client.connectProgram;
@@ -204,6 +218,7 @@ export function GameHub() {
           {choices.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
         </select>
       </label>}
+      {mode !== "ranked" && <FormatNotes pack={pack} format={format} />}
       <div role="group" aria-label="Play mode" className="hub-modes">
         {(Object.keys(modeName) as GameMode[]).filter((key) => key !== "ranked" || (pack.players === 2 && !pack.family)).map((key) => <button type="button" key={key} className="hub-mode" aria-label={modeName[key]} aria-pressed={mode === key} onClick={() => { if (key === "ranked") choose(""); setMode(key); }}>
           <strong>{modeName[key]}</strong><span>{key === "program" ? "Practise at your pace" : key === "friend" ? "Share this device" : "Play for bounty"}</span>

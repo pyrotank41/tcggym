@@ -46,7 +46,7 @@ export function counterOutcome(view: View, pack: PackInfo, pending: PendingObs[]
   const idx = cardIndex(view);
   const power = (h: Handle | null) => {
     const l = h === null ? undefined : idx.get(h);
-    return l ? effectiveStat(infoOf(pack, l.card.id), l.card, "power", pack.attach) : undefined;
+    return l ? effectiveStat(infoOf(pack, l.card.id), l.card, "power", pack.attach, pack) : undefined;
   };
   const targetPower = battle.target.kind === "unit" ? power(battle.target.card) : undefined;
   const before = targetPower === undefined ? null : targetPower + (battle.bonus ?? 0);

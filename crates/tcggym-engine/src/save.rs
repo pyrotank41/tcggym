@@ -480,11 +480,47 @@ pub struct StateSave {
     pub cost_reveals: Vec<Handle>,
     pub players: Vec<PlayerSave>,
     pub stack: Vec<TaskSave>,
+    /// Open questions about which resource cards a rule used (left out when none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_picks: Vec<ResourcePickSave>,
     pub prompt: Option<PromptSave>,
     pub result: Option<GameResult>,
     pub history: Vec<Choice>,
     /// Fingerprint of the state (`State::state_hash`), checked on load.
     pub hash: String,
+}
+
+/// A `ResourcePick` in a save.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourcePickSave {
+    pub decider: usize,
+    pub owner: usize,
+    /// `rest`, `ready`, `give` or `return`.
+    pub kind: String,
+    pub candidates: Vec<Handle>,
+    pub taken: Vec<Handle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chosen: Vec<Handle>,
+}
+
+fn pick_kind_name(k: PickKind) -> &'static str {
+    match k {
+        PickKind::Rest => "rest",
+        PickKind::Ready => "ready",
+        PickKind::Give => "give",
+        PickKind::Return => "return",
+    }
+}
+
+fn pick_kind_of(name: &str) -> Option<PickKind> {
+    Some(match name {
+        "rest" => PickKind::Rest,
+        "ready" => PickKind::Ready,
+        "give" => PickKind::Give,
+        "return" => PickKind::Return,
+        _ => return None,
+    })
 }
 
 pub(crate) fn purpose_name(p: Purpose) -> &'static str {
@@ -527,6 +563,7 @@ pub(crate) fn purpose_name(p: Purpose) -> &'static str {
         Purpose::PlayFirst => "play-first",
         Purpose::ReplacementOrder => "replacement-order",
         Purpose::EndPhaseOrder => "end-phase-order",
+        Purpose::ResourcePick => "resource-pick",
     }
 }
 
@@ -534,6 +571,7 @@ pub(crate) fn purpose_of(name: &str) -> Option<Purpose> {
     Some(match name {
         "replacement-order" => Purpose::ReplacementOrder,
         "end-phase-order" => Purpose::EndPhaseOrder,
+        "resource-pick" => Purpose::ResourcePick,
         "pay-cost" => Purpose::PayCost,
         "discard" => Purpose::Discard,
         "target" => Purpose::Target,
@@ -670,6 +708,18 @@ fn build_card(
 }
 
 impl State {
+    /// The open `ResourcePick` questions as saved.
+    pub(crate) fn save_resource_picks(&self) -> Vec<ResourcePickSave> {
+        self.resource_picks.iter().map(|p| ResourcePickSave {
+            decider: p.decider,
+            owner: p.owner,
+            kind: pick_kind_name(p.kind).to_string(),
+            candidates: p.candidates.clone(),
+            taken: p.taken.clone(),
+            chosen: p.chosen.clone(),
+        }).collect()
+    }
+
     /// A complete, restorable copy of the state. Contains hidden information.
     pub fn save(&self) -> StateSave {
         let g = &self.game.0;
@@ -678,6 +728,7 @@ impl State {
             // A rules-family game is fully described by its seed, decks and recorded choices: the save keeps
             // those (the other fields hold neutral values) and loading plays the choices again.
             return StateSave {
+                resource_picks: Vec::new(),
                 format: SAVE_FORMAT,
                 ruleset_id: rs.id.clone(),
                 ruleset_version: rs.version.clone(),
@@ -868,6 +919,7 @@ impl State {
                     }
                 })
                 .collect(),
+            resource_picks: self.save_resource_picks(),
             prompt: self.prompt.as_ref().map(|p| PromptSave {
                 player: p.player,
                 purpose: purpose_name(p.purpose).to_string(),
@@ -1502,6 +1554,8 @@ impl State {
                     matches!(cost_step(&ctx, *player, *attacker, &cost, *cursor), CostStep::Ask(expected)
                         if expected == (Prompt { player: p.player, purpose, options: options.clone(), auto: p.auto }))
                 } else { match purpose {
+                    // checked against the open resource questions once the state is built
+                    Purpose::ResourcePick => true,
                     Purpose::PayCost => {
                         options == [Opt::Yes, Opt::No] && top_effect.is_some_and(|e| e.stage == 1 && e.player == p.player)
                     }
@@ -1881,7 +1935,27 @@ impl State {
             cost_reveals: s.cost_reveals.clone(),
             event_from: None,
             buffer_leaving: None,
+            resource_picks: Vec::new(),
         };
+        for p in &s.resource_picks {
+            let kind = pick_kind_of(&p.kind).ok_or_else(|| bad(format!("unknown resource question kind `{}`", p.kind)))?;
+            let distinct = |list: &[Handle]| list.iter().enumerate().all(|(i, h)| !list[..i].contains(h));
+            if p.decider >= n || p.owner >= n || p.candidates.len() > 1000 || !distinct(&p.candidates) || !distinct(&p.taken) || !distinct(&p.chosen)
+                || p.taken.is_empty() || p.taken.len() >= p.candidates.len() || p.chosen.len() > p.taken.len()
+                || !p.taken.iter().chain(&p.chosen).all(|h| p.candidates.contains(h))
+                || !p.candidates.iter().all(|&h| st.card_path(h).is_some_and(|(o, ..)| o == p.owner))
+            {
+                return Err(bad("impossible resource question".into()));
+            }
+            st.resource_picks.push(ResourcePick { decider: p.decider, owner: p.owner, kind, candidates: p.candidates.clone(), taken: p.taken.clone(), chosen: p.chosen.clone() });
+        }
+        if let Some(question) = st.prompt.as_ref().filter(|question| question.purpose == Purpose::ResourcePick) {
+            if st.resource_picks.first().is_none_or(|pick| pick.decider != question.player) || question.auto || st.resource_pick_options().as_ref() != Some(&question.options) {
+                return Err(bad("the resource question does not match the open resource choices".into()));
+            }
+        } else if !sampled && !st.resource_picks.is_empty() && st.prompt.is_none() && st.result.is_none() {
+            return Err(bad("open resource choices need their question".into()));
+        }
         if let Some(question) = st.prompt.as_ref().filter(|question| question.purpose == Purpose::ReplacementOrder) {
             if !st.replacement_order().is_some_and(|(player, order)| order.len() >= 2 && player == question.player
                 && !question.auto && question.options.iter().copied().eq((0..order.len()).map(Opt::Mode))) {

@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import type { DeckRulesInfo, PackInfo } from "@tcggym/engine-client";
+import type { DeckRulesInfo, FormatInfo, PackInfo } from "@tcggym/engine-client";
 
 export const today = () => new Date().toISOString().slice(0, 10);
 
 export function formatChoices(pack: PackInfo | null, day = today()) {
+  // A beta flag keeps a format out of the official families (the Preview format may carry it).
   const dated = (prefix: string) => (pack?.formats ?? [])
-    .filter(f => f.effective_on && f.id.startsWith(prefix))
+    .filter(f => (!f.beta || prefix === "preview-") && f.effective_on && f.id.startsWith(prefix))
     .sort((a, b) => b.effective_on!.localeCompare(a.effective_on!));
   const standard = dated("standard-");
   const active = standard.filter(f => f.effective_on! <= day);
@@ -13,6 +14,14 @@ export function formatChoices(pack: PackInfo | null, day = today()) {
   // Beta rules only: the current Standard plus preview cards.
   const preview = dated("preview-").find(f => f.allow_preview && f.effective_on! <= day);
   const label = (name: string | undefined, detail: string) => name ? name + " · " + detail : detail;
+  // Beta rules only: opt-in test formats (event variants), one per family (the id without its date): the newest in effect.
+  const family = (f: FormatInfo) => f.id.replace(/-\d{4}-\d{2}-\d{2}$/, "");
+  const beta = new Map<string, FormatInfo>();
+  for (const f of pack?.formats ?? []) {
+    if (!f.beta || f.id.startsWith("preview-") || (f.effective_on && f.effective_on > day)) continue;
+    const seen = beta.get(family(f));
+    if (!seen || (f.effective_on ?? "") > (seen.effective_on ?? "")) beta.set(family(f), f);
+  }
   return [
     ...active.slice(0, 2).map((f, i) => ({
       id: f.id, label: label(f.name, i ? "Previous ban list" : "Current"),
@@ -22,7 +31,18 @@ export function formatChoices(pack: PackInfo | null, day = today()) {
     })),
     ...(extra ? [{ id: extra.id, label: extra.name ?? "Extra Regulation" }] : []),
     ...(preview ? [{ id: preview.id, label: (preview.name ?? "Preview") + " · Standard with preview cards" }] : []),
+    ...[...beta.values()].map(f => ({ id: f.id, label: f.name ?? f.id })),
   ];
+}
+
+/** An opt-in test format: never a default, never ranked. */
+export function isBetaFormat(pack: PackInfo | null | undefined, id: string | undefined) {
+  return !!id && !!pack?.formats?.some(f => f.id === id && f.beta);
+}
+
+/** The format's short notes for players (for example provisional readings). */
+export function formatNotes(pack: PackInfo | null | undefined, id: string | undefined): string[] {
+  return (id && pack?.formats?.find(f => f.id === id)?.notes) || [];
 }
 
 export function useFormat(pack: PackInfo | null) {
@@ -33,10 +53,10 @@ export function useFormat(pack: PackInfo | null) {
     return () => clearInterval(timer);
   }, []);
   const choices = formatChoices(pack, day);
-  const current = choices.find(c => c.id.startsWith("standard-") &&
+  const current = choices.find(c => c.id.startsWith("standard-") && !isBetaFormat(pack, c.id) &&
     pack?.formats?.some(f => f.id === c.id && f.effective_on! <= day))?.id;
   const format = choices.find(c => c.id === selection)?.id ?? current;
-  return { choices, format, choose: (id: string) => choose(id === current ? "" : id) };
+  return { choices, format, current, choose: (id: string) => choose(id === current ? "" : id) };
 }
 
 export function formatRules(pack: PackInfo, rules: DeckRulesInfo, id?: string): DeckRulesInfo {

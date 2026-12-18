@@ -112,6 +112,14 @@ export interface PromptView {
   purpose: string;
   options: OptionView[];
   give_rested?: { target: Handle; cards: Handle[]; max?: number };
+  /** A `resource-pick` question: a rule rested (`rest`), set active (`ready`), gave (`give`) or returned (`return`) `left` more
+   *  resource cards of seat `owner`, and some of them differ; the options are one card of each kind. */
+  resource_pick?: ResourcePickView;
+}
+export interface ResourcePickView {
+  kind: "rest" | "ready" | "give" | "return";
+  owner: number;
+  left: number;
 }
 export type EndReason = { kind: "counter-loss"; counter: string } | { kind: "deck-out" } | { kind: "turn-limit" } | { kind: "damage-out" } | { kind: "loop" } | { kind: "effect" }
   /** A player reached the target score (or won the single scored hand) of a rules-family game. */
@@ -409,6 +417,12 @@ export interface CardInfo {
   continuous?: number;
   /** Officially revealed but not yet released (beta rules only): legal only in the Preview format. */
   preview?: boolean;
+  /** A format's resource variant only: the bonus it gives when attached (instead of the attach action's). */
+  attach_bonus?: number;
+  /** A format's resource variant only: the format that adds it to decks. Deck lists never name it. */
+  supplied_by?: string;
+  /** A format's resource variant only: always the next card taken from the resource deck. */
+  resource_first?: boolean;
 }
 /** How the cards of a zone are drawn in a board layout. */
 export type LayoutDraw = "fan" | "stack" | "row" | "pile";
@@ -491,7 +505,7 @@ export interface PackInfo {
   /** Where a unit goes when a played card replaces it on a full board. */
   replace_on_play?: string | null;
   /** Format files: dated ban lists. */
-  formats?: { name?: string; allow_preview?: boolean; block_errors?: Record<string, string>; effective_on?: string | null; rules_version?: string | null; restricted?: [string, number][]; id: string; version: string; banned: string[]; banned_pairs?: [string, string][] }[];
+  formats?: FormatInfo[];
   decks: DeckInfo[];
   cards: CardInfo[];
   /** The board layout, if the pack has one (absent: the generic board). */
@@ -504,6 +518,26 @@ export interface PackInfo {
   card_face?: CardFaceHints | null;
   /** Where the player may fetch card images from, if the pack names a source (never the address itself). */
   art_source?: ArtSourceInfo | null;
+}
+
+/** A format file: a dated ban list, or an opt-in test format (`beta`). */
+export interface FormatInfo {
+  name?: string;
+  allow_preview?: boolean;
+  block_errors?: Record<string, string>;
+  effective_on?: string | null;
+  rules_version?: string | null;
+  restricted?: [string, number][];
+  id: string;
+  version: string;
+  banned: string[];
+  banned_pairs?: [string, string][];
+  /** An opt-in test format (only with the beta rules): never a default, never ranked. */
+  beta?: boolean;
+  /** Short notes for players (for example readings still to be confirmed). */
+  notes?: string[];
+  /** Resource cards the format swaps into every deck. */
+  resource_variants?: { card: string; kind: string; copies: number }[];
 }
 
 /** `ruleset/art_source.json`, the part the interface may show. */

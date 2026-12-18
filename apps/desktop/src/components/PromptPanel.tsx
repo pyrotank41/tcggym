@@ -1,6 +1,6 @@
 import type { Choice, OptionView, PackInfo, PendingObs, View } from "@tcggym/engine-client";
-import { cardIndex, cardName, choiceKey, costLine, costText, describeChoice, optionChoice, purposeTitle, seatLabel, effectTriggerText, hasTakenEffect, takenTerms } from "../lib/choices.ts";
-import { cardRules, infoOf } from "../lib/cards.ts";
+import { cardIndex, cardName, choiceKey, costLine, costText, describeChoice, optionChoice, purposeTitle, resourcePickTitle, seatLabel, effectTriggerText, hasTakenEffect, takenTerms } from "../lib/choices.ts";
+import { cardRules, infoOf, variantBonuses } from "../lib/cards.ts";
 import { currentAbility } from "../lib/ability.ts";
 import { AbilityDecision } from "./AbilityDecision.tsx";
 import { CardSearch, isCardSearch } from "./CardSearch.tsx";
@@ -153,7 +153,9 @@ export function PromptPanel({ view, pack, pending, onChoose, extra = [], touch =
       </details>
     </section>;
   }
-  const title = taken && takenId ? `${taken.terms.Zone} card revealed: ${takenName}` : prompt.purpose === "respond" && stepName ? `Battle step: ${stepName}` : purposeTitle(prompt.purpose);
+  const resourcePick = prompt.purpose === "resource-pick";
+  const title = taken && takenId ? `${taken.terms.Zone} card revealed: ${takenName}` : prompt.purpose === "respond" && stepName ? `Battle step: ${stepName}`
+    : resourcePick ? resourcePickTitle(prompt.resource_pick, view.viewer) : purposeTitle(prompt.purpose);
   const noTriggerHint = taken ? `This card has ${taken.terms.none}` : "";
   return (
     <section aria-label="Question" className="prompt-box">
@@ -185,6 +187,7 @@ export function PromptPanel({ view, pack, pending, onChoose, extra = [], touch =
       {effectLine && <p className="text-xs text-muted">{effectLine}</p>}
       {pickLine && <p className="text-xs text-muted">{pickLine}</p>}
       {enterLine && <p className="text-xs text-muted">{enterLine}</p>}
+      {resourcePick && (prompt.resource_pick?.left ?? 0) > 1 && <p className="text-xs text-muted">Choosing a card of the larger group uses that kind for all the rest.</p>}
       {attackLine && <p className="text-xs text-muted">{attackLine}</p>}
       {counterLine && <p className="text-xs text-muted">{counterLine}</p>}
       {handHint && <p className="text-xs font-semibold" data-hand-hint="">{touch ? "Tap" : "Click"} a card in your hand.</p>}
@@ -223,7 +226,11 @@ export function PromptPanel({ view, pack, pending, onChoose, extra = [], touch =
           </button>
           );
         })}
-        {cards.map((e) => cardButton(e, `${prompt.purpose === "respond" ? "Play" : "Choose"} ${name(e.o)}`))}
+        {cards.map((e) => {
+          // Which DON!!: each different card with its own face; a variant (for example the Double DON!!) also names its bonus.
+          const bonus = resourcePick && e.o.kind === "card" && e.o.id ? variantBonuses(pack).get(e.o.id) : undefined;
+          return cardButton(e, `${prompt.purpose === "respond" ? "Play" : "Choose"} ${name(e.o)}`, bonus !== undefined ? `+${bonus}` : undefined);
+        })}
       </div>
       {blocks.length > 0 && (
         <div className="mt-3" role="group" aria-label="Block">

@@ -1,4 +1,5 @@
-import type { AttackTarget, CardView, Choice, CostInfo, CostKind, Handle, OptionView, PackInfo, View, ZoneView } from "@tcggym/engine-client";
+import type { AttackTarget, CardView, Choice, CostInfo, CostKind, Handle, OptionView, PackInfo, ResourcePickView, View, ZoneView } from "@tcggym/engine-client";
+import { attachBonus } from "./cards.ts";
 
 export interface Located {
   seat: number;
@@ -123,7 +124,7 @@ export function describeChoice(c: Choice, view: View, pack: PackInfo): string {
     case "attach": {
       const pool = idx.get(c.card);
       const unit = nameOf(c.target, "a unit");
-      const bonus = pack.attach ? ` (+${pack.attach.bonus} ${pack.attach.stat})` : "";
+      const bonus = pack.attach ? ` (+${pool ? attachBonus(pack.attach, pool.card, pack) : pack.attach.bonus} ${pack.attach.stat})` : "";
       return `Attach ${pool ? cardName(pack, pool.card.id) : "a resource"} to ${unit}${bonus}`;
     }
     case "redirect":
@@ -372,8 +373,26 @@ export function automaticExpiryChoice(view: View): Choice | undefined {
   return view.legal_choices.find((choice) => choice.type === "mode" && choice.index === first.index);
 }
 
+/**
+ * The heading of a `resource-pick` question: a rule rested, set active, gave or returned some DON!! cards (resource cards) without
+ * naming them, and they differ (for example the Double DON!! and plain DON!!): which ones? `left`: how many are still to choose.
+ */
+export function resourcePickTitle(pick: ResourcePickView | undefined, viewer: number): string {
+  if (!pick) return purposeTitle("resource-pick");
+  const theirs = pick.owner !== viewer;
+  const which = theirs ? "Which of your opponent's DON!!" : "Which DON!!";
+  // A rest may pay a cost or carry out an effect; the question does not say which.
+  const text = pick.kind === "rest" ? `${which} is rested?`
+    : pick.kind === "ready" ? `${which} is set active?`
+    : pick.kind === "give" ? `${which} is given?`
+    : `${which} returns to the DON!! deck?`;
+  return pick.left > 1 ? `${text} (${pick.left} more)` : text;
+}
+
 export function purposeTitle(p: string): string {
   switch (p) {
+    case "resource-pick":
+      return "Which DON!! card is used?";
     case "respond":
       return "Response window";
     case "pay-cost":

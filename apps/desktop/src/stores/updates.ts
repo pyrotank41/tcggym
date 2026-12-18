@@ -14,7 +14,7 @@ export type UpdateProgress = { event: "started"; total: number | null } | { even
 export interface Updater {
   appVersion(): Promise<string>;
   checkGames?(): Promise<string | null>;
-  /** "Preview cards (beta)": read it, or turn it on or off. A change waits for the current match or room. */
+  /** "Beta rules (test formats)" (formerly "Preview cards (beta)"): read it, or turn it on or off. A change waits for the current match or room. */
   previewCards?(beta?: boolean): Promise<PreviewChannel>;
   /** Open a pre-filled public report for a preview card that plays wrong. */
   reportPreviewCard?(card: string, version: string): Promise<void>;

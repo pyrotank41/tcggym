@@ -11,10 +11,10 @@ import { FilterBar } from "../components/deck/FilterBar.tsx";
 import { PreviewPanel } from "../components/Preview.tsx";
 import { Button, Card, ErrorNote, Page } from "../components/Ui.tsx";
 import {
-  DECK_NAME_MAX, DEFAULT_FILTERS, addBlockReason, deckNameProblem, deckProgress, deckWarnings, exportDeck, filterCards, isPlayable, parseDeck, setOf, shortDeckName, sortDeckEntries, swapLeader, withFixed,
+  DECK_NAME_MAX, DEFAULT_FILTERS, addBlockReason, deckCards, deckNameProblem, deckProgress, deckWarnings, exportDeck, filterCards, isPlayable, parseDeck, setOf, shortDeckName, sortDeckEntries, swapLeader, withFixed,
   type Filters,
 } from "../lib/decks.ts";
-import { EMPTY_DECKS, field, useDeckRules, useSelectedPack } from "./GameHub.tsx";
+import { EMPTY_DECKS, field, FormatNotes, useDeckRules, useSelectedPack } from "./GameHub.tsx";
 
 const BATCH = 60;
 const makeId = () => `local-${localId()}`;
@@ -117,7 +117,7 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [previewOpen]);
-  const visibleCards = useMemo(() => pack.cards.filter((card) => !fixed.has(card.id) && (leaderPicker ? card.kind === rules.leader_kind : card.kind !== rules.leader_kind)), [pack, fixed, leaderPicker, rules]);
+  const visibleCards = useMemo(() => deckCards(pack.cards).filter((card) => !fixed.has(card.id) && (leaderPicker ? card.kind === rules.leader_kind : card.kind !== rules.leader_kind)), [pack, fixed, leaderPicker, rules]);
   const results = useMemo(() => filterCards(visibleCards, deferred, rules), [visibleCards, deferred, rules]);
   const metadata = useMemo(() => ({
     colors: distinct(pack.cards.flatMap((card) => card.colors)),
@@ -402,6 +402,7 @@ export function DecksScreen() {
         {choices.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
       </select>
     </label>}
+    {pack && <FormatNotes pack={pack} format={format} />}
     {asking && <div className="deck-modal deck-confirm" onClick={() => setAsking(false)}>
       <section role="alertdialog" aria-modal="true" aria-label="Unsaved changes" className="deck-modal-inner" onClick={(e) => e.stopPropagation()}>
         <p className="mb-3 font-semibold">This deck has unsaved changes. Leave without saving?</p>

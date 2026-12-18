@@ -570,6 +570,36 @@ pub(crate) enum Purpose {
     ArrangeHand,
     ReplacementOrder,
     EndPhaseOrder,
+    /// Resource cards that differ (a format's resource variant among plain ones) were rested, readied, given or returned by a
+    /// rule that names only how many: which ones (`Opt::Card`, one card of each kind still open; see `ResourcePick`).
+    ResourcePick,
+}
+
+/// What a rule did to the resource cards a `ResourcePick` asks about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickKind {
+    /// Rested to pay a cost or by an effect.
+    Rest,
+    /// Readied by an effect.
+    Ready,
+    /// Given to a unit.
+    Give,
+    /// Returned to the resource deck.
+    Return,
+}
+
+/// A rule rested, readied, gave or returned `taken.len()` of the alike resource cards `candidates` of player `owner` without
+/// asking which: when the candidates are not all the same card, `decider` chooses (one card of each kind at a time; choosing a
+/// card of the largest kind takes as many of that kind as are still wanted). The rule already used the first cards; the
+/// choice swaps which cards those are. Cards are alike when they have no temporary status (so only their card differs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResourcePick {
+    pub decider: usize,
+    pub owner: usize,
+    pub kind: PickKind,
+    pub candidates: Vec<Handle>,
+    pub taken: Vec<Handle>,
+    pub chosen: Vec<Handle>,
 }
 
 const BLIND_SELECT: u32 = 65_536;
@@ -667,6 +697,8 @@ pub struct State {
     /// Task steps run by the action being applied (the loop guard; zero between calls, so not part of a save).
     pub(crate) steps: u32,
     pub(crate) shuffled: Option<Vec<Handle>>,
+    /// Questions about which resource cards a rule used, asked before anything else happens (see `ResourcePick`).
+    pub(crate) resource_picks: Vec<ResourcePick>,
     /// The cards an "up to N" bonus has picked so far in the selection under way (each card is picked at most once).
     pub(crate) picked: Vec<Handle>,
     /// What cards remember for the rest of the turn (`Block::Remember`): `(the effect's own card, the card it remembers)`.
@@ -698,7 +730,8 @@ pub(crate) fn core_stat_unclamped(rs: &Ruleset, cards: &[CardDef], inst: &CardIn
     if let Some(action_index) = rs.attach {
         if let ActionDef::Attach { stat: s, bonus, rules, .. } = &rs.actions[action_index] {
             if *s == stat && (owner_turn || !rules.owner_turn_only) {
-                total = combine(total, bonus.saturating_mul(inst.attached.len() as i64));
+                // each attached card adds the action's bonus, or its own (a format's resource variant)
+                total = inst.attached.iter().fold(total, |acc, a| combine(acc, cards[a.def].attach_bonus.unwrap_or(*bonus)));
             }
         }
     }
@@ -2189,6 +2222,7 @@ impl State {
             ending: false,
             steps: 0,
             shuffled: None,
+            resource_picks: Vec::new(),
             family: None,
         };
         // The setup steps run as the bottom task of the queue, so a question (first player,
@@ -2230,6 +2264,7 @@ impl State {
             ending: false,
             steps: 0,
             shuffled: None,
+            resource_picks: Vec::new(),
             picked: Vec::new(),
             memories: Vec::new(),
             revealed_buffer: Vec::new(),
@@ -2472,9 +2507,19 @@ impl State {
             }
             return false;
         }
-        let c = self.take_from(p, from, 0);
+        let at = self.resource_take_index(p, from);
+        let c = self.take_from(p, from, at);
         self.put_in(p, to, c);
         true
+    }
+
+    /// Where the next card taken from zone `zone` of `p` lies: the top, or in the resource deck the first card that is always
+    /// taken first (a format's resource variant).
+    fn resource_take_index(&self, p: usize, zone: usize) -> usize {
+        if Some(zone) != self.game.0.ruleset.roles.resource_deck {
+            return 0;
+        }
+        self.players[p].zones[zone].iter().position(|c| self.game.0.cards[c.def].resource_first).unwrap_or(0)
     }
 
     /// A card drawn by an effect (not by a turn step or the setup): `draw_one`, then the `on-draw` event of the player.
@@ -2732,6 +2777,8 @@ impl State {
                 self.set_counter(p, c, left);
             }
             Pay::Rest(z) => {
+                let pool = self.pool_zone() == Some(z);
+                let candidates: Vec<Handle> = if pool { self.players[p].zones[z].iter().filter(|c| !c.rested).map(|c| c.handle).collect() } else { Vec::new() };
                 let mut left = cost;
                 for c in self.players[p].zones[z].iter_mut() {
                     if left <= 0 {
@@ -2742,7 +2789,144 @@ impl State {
                         left -= 1;
                     }
                 }
+                if pool {
+                    let taken = candidates.iter().take(cost.max(0) as usize).copied().collect();
+                    self.note_resource_pick(p, p, PickKind::Rest, candidates, taken);
+                }
             }
+        }
+    }
+
+    /// The attach pool zone (the cost area), if the ruleset has an attach action.
+    pub(crate) fn pool_zone(&self) -> Option<usize> {
+        let rs = &self.game.0.ruleset;
+        rs.attach.and_then(|i| if let ActionDef::Attach { pool, .. } = &rs.actions[i] { Some(*pool) } else { None })
+    }
+
+    /// Where the card `h` is: (owner, zone, index in the zone, index among the cards attached to that card).
+    pub(crate) fn card_path(&self, h: Handle) -> Option<(usize, usize, usize, Option<usize>)> {
+        for (o, ps) in self.players.iter().enumerate() {
+            for (z, zone) in ps.zones.iter().enumerate() {
+                for (i, c) in zone.iter().enumerate() {
+                    if c.handle == h {
+                        return Some((o, z, i, None));
+                    }
+                    if let Some(k) = c.attached.iter().position(|a| a.handle == h) {
+                        return Some((o, z, i, Some(k)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn card_at_mut(&mut self, (o, z, i, k): (usize, usize, usize, Option<usize>)) -> &mut CardInst {
+        let c = &mut self.players[o].zones[z][i];
+        match k {
+            Some(k) => &mut c.attached[k],
+            None => c,
+        }
+    }
+
+    /// Note a `ResourcePick` after a rule used `taken` (the first of `candidates`) without asking which, if the choice matters:
+    /// the candidates are not all the same card and some were left.
+    pub(crate) fn note_resource_pick(&mut self, decider: usize, owner: usize, kind: PickKind, candidates: Vec<Handle>, taken: Vec<Handle>) {
+        if taken.is_empty() || taken.len() >= candidates.len() {
+            return;
+        }
+        let mut defs: Vec<usize> = Vec::new();
+        for &h in &candidates {
+            let Some(path) = self.card_path(h) else { return };
+            let c = self.card_at_mut(path);
+            if !(c.mods.is_empty() && c.battle_mods.is_empty() && c.grants.is_empty() && c.lasting_mods.is_empty() && c.lasting_grants.is_empty() && c.base_sets.is_empty()) {
+                return;
+            }
+            if !defs.contains(&c.def) {
+                defs.push(c.def);
+            }
+        }
+        if defs.len() < 2 {
+            return;
+        }
+        crate::cov::hit("resource-pick");
+        self.resource_picks.push(ResourcePick { decider, owner, kind, candidates, taken, chosen: Vec::new() });
+    }
+
+    /// The candidates of the first open `ResourcePick` not chosen yet, each with its card.
+    pub(crate) fn pick_remaining(&self) -> Vec<(Handle, usize)> {
+        let Some(pick) = self.resource_picks.first() else { return Vec::new() };
+        let ctx = self.ctx();
+        pick.candidates.iter().filter(|h| !pick.chosen.contains(h)).filter_map(|&h| {
+            let (o, z, i, k) = self.card_path(h)?;
+            let c = &ctx.players[o].zones[z][i];
+            Some((h, k.map_or(c.def, |k| c.attached[k].def)))
+        }).collect()
+    }
+
+    /// The question of the first open `ResourcePick`: one card of each kind still open, or `None` when the rest is forced.
+    pub(crate) fn resource_pick_options(&self) -> Option<Vec<Opt>> {
+        let pick = self.resource_picks.first()?;
+        let left = pick.taken.len().saturating_sub(pick.chosen.len());
+        let remaining = self.pick_remaining();
+        let mut reps: Vec<(Handle, usize)> = Vec::new();
+        for &(h, d) in &remaining {
+            if !reps.iter().any(|&(_, e)| e == d) {
+                reps.push((h, d));
+            }
+        }
+        if left == 0 || reps.len() < 2 || left >= remaining.len() {
+            return None;
+        }
+        Some(reps.into_iter().map(|(h, _)| Opt::Card(h)).collect())
+    }
+
+    /// Ask the open `ResourcePick` questions; settle the ones whose answer is forced. True when a question is open.
+    fn settle_resource_picks(&mut self) -> bool {
+        while !self.resource_picks.is_empty() {
+            if let Some(options) = self.resource_pick_options() {
+                let decider = self.resource_picks[0].decider;
+                self.prompt = Some(Prompt { player: decider, purpose: Purpose::ResourcePick, options, auto: false });
+                return true;
+            }
+            // the rest is forced: fill with the first open candidates, then swap the cards the rule used for the chosen ones
+            let remaining = self.pick_remaining();
+            let mut pick = self.resource_picks.remove(0);
+            let left = pick.taken.len().saturating_sub(pick.chosen.len());
+            pick.chosen.extend(remaining.iter().take(left).map(|&(h, _)| h));
+            let outs: Vec<Handle> = pick.taken.iter().filter(|h| !pick.chosen.contains(h)).copied().collect();
+            let ins: Vec<Handle> = pick.chosen.iter().filter(|h| !pick.taken.contains(h)).copied().collect();
+            for (out, inn) in outs.into_iter().zip(ins) {
+                let (Some(po), Some(pi)) = (self.card_path(out), self.card_path(inn)) else { continue };
+                let (dout, din) = (self.card_at_mut(po).def, self.card_at_mut(pi).def);
+                let at_out = self.card_at_mut(po);
+                at_out.def = din;
+                at_out.handle = inn;
+                let at_in = self.card_at_mut(pi);
+                at_in.def = dout;
+                at_in.handle = out;
+            }
+        }
+        false
+    }
+
+    /// The answer to a `ResourcePick` question: `h` is one of the cards the rule uses. A card of the largest open kind takes as
+    /// many cards of that kind as are still wanted.
+    fn answer_resource_pick(&mut self, h: Handle) {
+        let remaining = self.pick_remaining();
+        let Some(&(_, def)) = remaining.iter().find(|(x, _)| *x == h) else { return };
+        let count = |d: usize| remaining.iter().filter(|(_, e)| *e == d).count();
+        let mut largest: Option<(usize, usize)> = None;
+        for &(_, d) in &remaining {
+            if largest.is_none_or(|(_, n)| count(d) > n) {
+                largest = Some((d, count(d)));
+            }
+        }
+        let pick = &mut self.resource_picks[0];
+        let left = pick.taken.len().saturating_sub(pick.chosen.len());
+        if largest.is_some_and(|(d, _)| d == def) {
+            pick.chosen.extend(remaining.iter().filter(|(_, e)| *e == def).take(left).map(|&(x, _)| x));
+        } else {
+            pick.chosen.push(h);
         }
     }
 
@@ -3238,13 +3422,16 @@ impl State {
                 let rs = &self.game.0.ruleset;
                 let (Some(rz), Some(ActionDef::Attach { pool, .. })) = (rs.roles.resource_deck, rs.attach.map(|i| &rs.actions[i])) else { return };
                 let pool = *pool;
+                let candidates: Vec<Handle> = self.players[p].zones[pool].iter().filter(|c| !c.rested).map(|c| c.handle).collect();
                 let mut n = *amount;
                 let mut k = 0;
                 let mut first = None;
+                let mut taken = Vec::new();
                 while n > 0 && k < self.players[p].zones[pool].len() {
                     if !self.players[p].zones[pool][k].rested {
                         let c = self.players[p].zones[pool].remove(k);
                         first.get_or_insert((c.handle, c.def));
+                        taken.push(c.handle);
                         self.put_in(p, rz, c);
                         n -= 1;
                     } else {
@@ -3252,6 +3439,7 @@ impl State {
                     }
                 }
                 self.resources_returned(p, (*amount - n) as u32, first);
+                self.note_resource_pick(p, p, PickKind::Return, candidates, taken);
             }
             Cost::TurnBuffer { count, up } => {
                 crate::cov::hit(if *up { "cost-turn-life-up" } else { "cost-turn-life-down" });
@@ -3323,6 +3511,7 @@ impl State {
         let rs = &self.game.0.ruleset;
         let (Some(rz), Some(ActionDef::Attach { pool, .. })) = (rs.roles.resource_deck, rs.attach.map(|i| &rs.actions[i])) else { return };
         let pool = *pool;
+        let classes: Vec<Vec<Handle>> = [true, false].iter().map(|&r| self.players[p].zones[pool].iter().filter(|c| c.rested == r).map(|c| c.handle).collect()).collect();
         let mut back: Vec<CardInst> = Vec::new();
         for want_rested in [true, false] {
             let mut k = 0;
@@ -3345,11 +3534,16 @@ impl State {
         }
         let n = back.len() as u32;
         let first = back.first().map(|c| (c.handle, c.def));
+        let returned: Vec<Handle> = back.iter().map(|c| c.handle).collect();
         for mut c in back {
             c.rested = false;
             self.put_in(p, rz, c);
         }
         self.resources_returned(p, n, first);
+        for candidates in classes {
+            let taken = candidates.iter().filter(|h| returned.contains(h)).copied().collect();
+            self.note_resource_pick(p, p, PickKind::Return, candidates, taken);
+        }
     }
 
     /// `n` resource cards of `p` went back from the field to the resource deck (`first`: one of them): `on-resources-returned`.
@@ -3390,14 +3584,18 @@ impl State {
         let Some((o, z, i)) = self.locate(source) else { return };
         let host = &mut self.players[o].zones[z][i];
         let keep = host.attached.len().saturating_sub(count as usize);
+        // the latest given cards go first; the candidates are listed in that order
+        let candidates: Vec<Handle> = host.attached.iter().rev().map(|c| c.handle).collect();
         let back: Vec<CardInst> = host.attached.drain(keep..).collect();
         let n = back.len() as u32;
         let first = back.first().map(|c| (c.handle, c.def));
+        let taken: Vec<Handle> = back.iter().rev().map(|c| c.handle).collect();
         for mut c in back {
             c.rested = false;
             self.put_in(o, rz, c);
         }
         self.resources_returned(o, n, first);
+        self.note_resource_pick(o, o, PickKind::Return, candidates, taken);
     }
 
     // ------------------------------------------------------------ apply
@@ -5371,6 +5569,11 @@ impl State {
     pub(crate) fn run_tasks(&mut self) {
         loop {
             self.check_end();
+            if self.result.is_some() {
+                self.resource_picks.clear();
+            } else if self.prompt.is_none() && !self.resource_picks.is_empty() {
+                self.settle_resource_picks();
+            }
             if self.result.is_some() || self.prompt.is_some() {
                 self.queued.clear();
                 self.queued_taken.clear();
@@ -6407,6 +6610,8 @@ impl State {
         if owner != controller {
             crate::cov::hit("give-resource-to-opponent-unit");
         }
+        let matching: Vec<(Handle, bool)> = self.players[owner].zones[pool].iter().filter(|card| (!*rested_only || card.rested) && (!*active_only || !card.rested)).map(|c| (c.handle, c.rested)).collect();
+        let mut given_cards: Vec<Handle> = Vec::new();
         for given in 0..count as usize {
             if self.players[owner].zones[zone][pos].attached.len() >= max {
                 break;
@@ -6414,10 +6619,16 @@ impl State {
             let want_active = *any_state && given < active_first;
             let Some(index) = self.players[owner].zones[pool].iter().position(|card| (!*rested_only || card.rested) && (!*active_only || !card.rested) && (!*any_state || card.rested != want_active)) else { break };
             let mut card = self.players[owner].zones[pool].remove(index);
+            given_cards.push(card.handle);
             card.rested = false;
             card.clear_temp();
             self.players[owner].zones[zone][pos].attached.push(card);
             self.given(owner, handle);
+        }
+        for state in [false, true] {
+            let candidates: Vec<Handle> = matching.iter().filter(|(_, r)| *r == state).map(|(h, _)| *h).collect();
+            let taken = candidates.iter().filter(|h| given_cards.contains(h)).copied().collect();
+            self.note_resource_pick(controller, owner, PickKind::Give, candidates, taken);
         }
     }
 
@@ -7675,6 +7886,7 @@ impl State {
             crate::cov::hit("player-rule-no-ready-resources");
             return;
         }
+        let candidates: Vec<Handle> = self.players[p].zones[*pool].iter().filter(|c| c.rested != rested).map(|c| c.handle).collect();
         let mut left = count;
         for c in self.players[p].zones[*pool].iter_mut() {
             if left == 0 {
@@ -7685,6 +7897,8 @@ impl State {
                 left -= 1;
             }
         }
+        let taken = candidates.iter().take(count as usize).copied().collect();
+        self.note_resource_pick(t.player, p, if rested { PickKind::Rest } else { PickKind::Ready }, candidates, taken);
     }
 
     fn add_resources(&mut self, p: usize, n: u32, rested: bool) {
@@ -7697,7 +7911,8 @@ impl State {
             if self.players[p].zones[rz].is_empty() {
                 break;
             }
-            let c = self.take_from(p, rz, 0);
+            let at = self.resource_take_index(p, rz);
+            let c = self.take_from(p, rz, at);
             let h = c.handle;
             let went = self.put_at(p, pool, c, false);
             if let Some(c) = self.players[p].zones[went].iter_mut().find(|c| c.handle == h) {
@@ -7876,6 +8091,10 @@ impl State {
         let game = self.game.0.clone();
         let roles = game.ruleset.roles;
         let opt = prompt.options[index];
+        if let (Purpose::ResourcePick, Opt::Card(h)) = (prompt.purpose, opt) {
+            self.answer_resource_pick(h);
+            return;
+        }
         if self.answer_payment(prompt.purpose, opt) {
             return;
         }
@@ -9565,9 +9784,14 @@ pub(crate) fn return_options(ctx: &Ctx, p: usize, active_only: bool) -> Vec<Opt>
     let Some(ActionDef::Attach { pool, .. }) = rs.attach.map(|i| &rs.actions[i]) else { return Vec::new() };
     let mut out = Vec::new();
     let z = &ctx.players[p].zones[*pool];
+    // one card of each card in each state (a format's resource variant is told apart from the plain cards)
     for rested in [true, false] {
-        if let Some(c) = z.iter().find(|c| c.rested == rested && (!active_only || !rested)) {
-            out.push(Opt::Card(c.handle));
+        let mut seen: Vec<usize> = Vec::new();
+        for c in z.iter().filter(|c| c.rested == rested && (!active_only || !rested)) {
+            if !seen.contains(&c.def) {
+                seen.push(c.def);
+                out.push(Opt::Card(c.handle));
+            }
         }
     }
     for (zi, zone) in ctx.players[p].zones.iter().enumerate() {
@@ -9578,8 +9802,13 @@ pub(crate) fn return_options(ctx: &Ctx, p: usize, active_only: bool) -> Vec<Opt>
             continue;
         }
         for u in zone {
-            if let Some(c) = u.attached.last() {
-                out.push(Opt::Card(c.handle));
+            // the latest given card of each card
+            let mut seen: Vec<usize> = Vec::new();
+            for c in u.attached.iter().rev() {
+                if !seen.contains(&c.def) {
+                    seen.push(c.def);
+                    out.push(Opt::Card(c.handle));
+                }
             }
         }
     }

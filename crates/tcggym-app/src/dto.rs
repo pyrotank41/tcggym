@@ -162,6 +162,22 @@ pub struct FormatInfo {
     pub version: String,
     pub banned: Vec<String>,
     pub banned_pairs: Vec<[String; 2]>,
+    /// An opt-in test format: never a default, never ranked.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub beta: bool,
+    /// Short notes for players (for example readings still to be confirmed).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// Resource cards the format swaps into every deck: (variant card id, copies, kind).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resource_variants: Vec<ResourceVariantInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ResourceVariantInfo {
+    pub card: String,
+    pub kind: String,
+    pub copies: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -204,6 +220,15 @@ pub struct CardInfo {
     /// Officially revealed but not yet released (beta rules only): legal only in the Preview format.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub preview: bool,
+    /// A format's resource variant only: the bonus it gives when attached (instead of the attach action's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attach_bonus: Option<i64>,
+    /// A format's resource variant only: the format that adds it to decks. Deck lists never name it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supplied_by: Option<String>,
+    /// A format's resource variant only: always the next card taken from the resource deck.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resource_first: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

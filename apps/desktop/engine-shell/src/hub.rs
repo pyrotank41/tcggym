@@ -412,7 +412,8 @@ impl Hub {
                 .cards
                 .iter()
                 .filter(|c| {
-                    c.kind == limit.kind && c.needs.is_empty() && !banned.contains(c.id.as_str())
+                    // a format's resource variant (added by the format, never listed) is not a deck card
+                    c.kind == limit.kind && c.needs.is_empty() && c.supplied_by.is_none() && !banned.contains(c.id.as_str())
                 })
                 .collect::<Vec<_>>();
             if let [only] = candidates.as_slice() {

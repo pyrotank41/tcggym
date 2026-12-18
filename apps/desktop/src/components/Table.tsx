@@ -3,7 +3,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type C
 import type { CardView, FinalZones, Choice, Handle, LayoutPlacement, LayoutSection, MoveView, PackInfo, PendingObs, PlayerView, View, ZoneView } from "@tcggym/engine-client";
 import { useSettings } from "../app/context.tsx";
 import { cardIndex, choiceKey, describeChoice, effectCostText, sameAttackTarget } from "../lib/choices.ts";
-import { cardRules, infoOf, resourceDeck } from "../lib/cards.ts";
+import { cardRules, infoOf, resourceDeck, variantBonuses } from "../lib/cards.ts";
 import { PAD, RATIO, behindParts, computeHalf, donSlots, fit1D, pageGeometry, unitParts, visualRect, type Rect, type ZoneGeom } from "../lib/board.ts";
 import { SHARED_PLAYMAT, SHARED_HALF_PAD, SHARED_HAND_GAP, SHARED_HAND_LIFT, SHARED_MAT_GAP, sharedPlaymatGeometry, widenDonRow } from "../lib/shared-playmat.ts";
 import { counterBonuses, counterOutcome, handResponses } from "../lib/counters.ts";
@@ -44,6 +44,9 @@ interface Props {
   blindPick?: { view: View; index: number } | null;
   /** The observation's pending queue: while it holds a battle, an arrow shows who attacks what (cosmetic). */
   pending?: PendingObs[] | undefined;
+  /** The id of the format the game is played in, if known: a format with resource variants (the Double DON!!) gives every cost area
+   *  its variant spot from the start. Unknown: a spot appears once a seat's variant is in view. */
+  format?: string | undefined;
 }
 
 /** The page of a layout that lists no sidebars: nothing on the left, the usual parts on the right. */
@@ -232,7 +235,7 @@ function Picker({ anchor, choices, view, pack, onPick, onClose, below }: { ancho
   );
 }
 
-export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "live", onChoose, onGiveRested, onGiveMany, busy, turn, slots, moves, blindPick, pending }: Props) {
+export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "live", onChoose, onGiveRested, onGiveMany, busy, turn, slots, moves, blindPick, pending, format }: Props) {
   const final = mode !== "live" && finalZones?.length === 2 && view.players.length === 2 ? finalZones : undefined;
   const revealedHand = final?.[1 - view.viewer]?.hand;
   const [pile, setPile] = useState<PileSelection | null>(null);
@@ -417,6 +420,11 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   // (identical pool cards are interchangeable and only the first is listed, so a click on any of them uses that choice).
   const attachList = view.legal_choices.filter((c): c is Extract<Choice, { type: "attach" }> => c.type === "attach");
   const poolName = pack.attach?.pool;
+  // A format's variant DON!! (its own attach bonus, for example the Double DON!!). It has its own spot in the cost area, is marked
+  // where it is given, and the DON!! deck says when it is the next card out. All these zones are open to both players. It is never
+  // given by default: a plain DON!! comes first wherever several are given at once, and the Double is always a choice of its own.
+  const variants = variantBonuses(pack);
+  const isVariant = (id: string) => variants.has(id);
   const poolCards = view.players.find((p) => p.seat === view.viewer)?.zones.find((z) => z.name === poolName)?.cards ?? [];
   const poolRep = new Map<Handle, Handle>();
   for (const pc of poolCards) {
@@ -427,6 +435,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   // A chosen pool card that is no longer giveable (the board changed) is dropped.
   const picked = onChoose ? poolSel.filter((h) => poolRep.has(h)) : [];
   const giving = picked[0] ?? null;
+  const allIncludeDouble = poolCards.some((pc) => poolRep.has(pc.handle) && isVariant(pc.id));
   const selectAllPool = () => setPoolSel([...picked, ...poolCards.filter(pc => poolRep.has(pc.handle) && !picked.includes(pc.handle)).map(pc => pc.handle)]);
   const giveChoice = (from: Handle | null, target: Handle) => (from === null ? undefined : attachList.find((c) => c.card === poolRep.get(from) && c.target === target));
   // Your turn, nothing open, and every card of the attach pool is already used: say why none can be given.
@@ -498,7 +507,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   };
   /** From the unit's side: give `n` resources to unit `h`. */
   const giveUnit = (h: Handle, n: number) => {
-    const order = poolCards.filter((pc) => poolRep.has(pc.handle)).slice(0, n).map((pc) => pc.handle);
+    const order = poolCards.filter((pc) => poolRep.has(pc.handle) && !isVariant(pc.id)).slice(0, n).map((pc) => pc.handle);
     const first = (attaches.get(h) ?? []).find((c) => order[0] !== undefined && c.card === poolRep.get(order[0])) ?? (attaches.get(h) ?? [])[0];
     if (order.length > 1 && onGiveMany && live && first && legalKeys.has(choiceKey(first))) return fireMany(first, order);
     fire(first, order[0]);
@@ -509,7 +518,13 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
     if (!batch) return;
     const giveUp = setTimeout(() => setBatch(null), 6000);
     if (lastFired.current !== view && live) {
-      const next = view.legal_choices.find((c): c is Extract<Choice, { type: "attach" }> => c.type === "attach" && c.target === batch.target);
+      // The next card of the batch is the same kind of card as the one chosen (never a Double DON!! in place of a plain one).
+      const want = poolCards.find((x) => x.handle === batch.order[0]);
+      const next = view.legal_choices.find((c): c is Extract<Choice, { type: "attach" }> => {
+        if (c.type !== "attach" || c.target !== batch.target) return false;
+        const card = poolCards.find((x) => x.handle === c.card);
+        return want ? !!card && card.id === want.id && card.rested === want.rested : !card || !isVariant(card.id);
+      });
       if (view.prompt || view.decision_maker !== view.viewer || view.active !== view.viewer || !next) setBatch(null);
       else {
         fire(next, batch.order[0]);
@@ -541,6 +556,9 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
     stage: pack.roles.support_zone ?? pack.roles.stage,
   };
 
+  const cardId = (h: Handle) => idx.get(h)?.card.id ?? "";
+  /** Attach choices with plain resource cards first (a button labelled by its first choice never names the Double DON!!). */
+  const plainFirst = (cs: Extract<Choice, { type: "attach" }>[]) => [...cs].sort((a, b) => Number(isVariant(cardId(a.card))) - Number(isVariant(cardId(b.card))));
   const pickerFor = (anchor: string, below = false) =>
     picker && picker.anchor === anchor ? <Picker anchor={anchor} choices={picker.choices} view={view} pack={pack} below={below} onPick={fire} onClose={() => setPicker(null)} /> : null;
 
@@ -871,7 +889,14 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   // ----- the page and the board drawn from the pack's layout (ruleset/layout.json) -----
 
   /** What a card of a zone is: a card the viewer may see, or a face-down back. */
-  type Item = { key: string; card?: CardView; rested: boolean; backLabel?: string };
+  /** `double`: the Double DON!! spot of a cost area (a format's variant DON!!; no `card`: the spot is empty). */
+  type Item = { key: string; card?: CardView; rested: boolean; backLabel?: string; double?: boolean };
+
+  // The game's format decides (every seat has the spot from the start); without a known format, a seat's variant in view does.
+  const playedFormat = format === undefined ? undefined : pack.formats?.find((f) => f.id === format);
+  const hasVariant = (p: PlayerView) => pack.game === "onepiece" && (playedFormat
+    ? (playedFormat.resource_variants?.length ?? 0) > 0
+    : variants.size > 0 && p.zones.some((z) => z.cards?.some((c) => isVariant(c.id) || c.attached?.some((a) => isVariant(a.id)))));
 
   const itemsFor = (p: PlayerView, pl: LayoutPlacement): Item[] => {
     const z = p.zones.find((x) => x.name === pl.zone);
@@ -883,7 +908,13 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
       if (count === 0 && !top) return [];
       return top ? [{ key: `p${top.handle}`, card: top, rested: top.rested }] : [{ key: "pile", rested: false, backLabel: `${who} ${pl.zone} (face down)` }];
     }
-    if (visible) return visible.map((c) => ({ key: String(c.handle), card: c, rested: c.rested }));
+    if (visible) {
+      const items = visible.map((c) => ({ key: String(c.handle), card: c, rested: c.rested }));
+      if (pl.zone !== poolName || pl.draw !== "row" || !hasVariant(p)) return items;
+      // The Double DON!! spot comes first in the row, empty (an outline) while the Double is elsewhere.
+      const doubles = items.filter((it) => isVariant(it.card.id)).map((it) => ({ ...it, double: true }));
+      return [...(doubles.length ? doubles : [{ key: "double-spot", rested: false, double: true }]), ...items.filter((it) => !isVariant(it.card.id))];
+    }
     // Hidden contents: a face-down card for each, with face-up cards of the zone where they lie.
     const ups = new Map((z?.face_up ?? []).map((f) => [f.pos, f.card]));
     return Array.from({ length: Math.min(count, 40) }, (_, i) => {
@@ -944,7 +975,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   /** The small buttons under one of your units: give a resource, use an ability. Never over the card's face. */
   const unitButtons = (c: CardView, rect: Rect, behind = false) => {
     const info = infoOf(pack, c.id);
-    const give = behind ? [] : (attaches.get(c.handle) ?? []);
+    const give = behind ? [] : plainFirst(attaches.get(c.handle) ?? []);
     const acts = activates.get(c.handle) ?? [];
     // `behind`: giving a resource is click-the-resource-then-the-unit (or drag); only abilities get a button, and the pill is only as wide as it needs.
     if (!live || (give.length === 0 && acts.length === 0 && (behind || selected !== c.handle))) return null;
@@ -1009,6 +1040,18 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
     const rowSlots = donRow ? donSlots(g, items) : g.slots;
     rowSlots.forEach((slot, j) => {
       const it = items[j];
+      if (it?.double) {
+        // The Double DON!! spot: labelled and outlined, so it reads at a glance; dashed while the Double is not in the cost area.
+        const spot = it.card ? visualRect(slot, it.rested && s.rotates, s.rotates) : slot.box;
+        nodes.push(
+          <div key="double-frame" className={`don-double-spot ${it.card ? "is-filled" : "is-empty"}`} data-double-spot={it.card ? (it.card.rested ? "rested" : "active") : "empty"}
+            aria-hidden="true" title={it.card ? `Double DON!! (${it.card.rested ? "rested" : "active"})` : "Double DON!! spot (empty)"}
+            style={{ ...place({ x: spot.x - 3, y: spot.y - 3, w: spot.w + 6, h: spot.h + 6 }), zIndex: 1 }}>
+            <span className="don-double-label">Double DON!!</span>
+          </div>,
+        );
+        if (!it.card) return;
+      }
       if (!it) {
         // An empty slot of a row shows nothing, ever (no outlines, no highlight while dragging, giving a DON or attacking);
         // an empty pile shows only its name.
@@ -1030,19 +1073,28 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
       const k = it.card?.attached?.length ?? 0;
       const parts = isUnit && !s.behind ? unitParts(slot, rested, s.rotates, k, g.flip) : null;
       const bp = isUnit && s.behind && k > 0 ? behindParts(slot, g.flip) : null;
-      const first = it.card?.attached?.[0];
+      // Behind a unit, show the Double DON!! when it is one of the attached cards (the count still counts it as one card).
+      const first = it.card?.attached?.find((a) => isVariant(a.id)) ?? it.card?.attached?.[0];
+      const doubleBonus = it.card?.attached?.filter((a) => isVariant(a.id)).map((a) => variants.get(a.id)!) ?? [];
       const behindNodes = bp && first ? (
         <>
           <div className="z-behind" data-attached-under={it.card?.handle} aria-hidden="true" style={{ ...place(bp.card), zIndex: 1 }}>
             <CardFace info={infoOf(pack, first.id)} id={first.id} view={first} pack={pack} size="fill" />
           </div>
           <span className="z-badge" aria-label={`${k} attached`} style={{ ...place(bp.badge), zIndex: 4, fontSize: Math.round(bp.badge.h * 0.62) }}>{k}</span>
+          {doubleBonus.length > 0 && <span className="z-double-bonus" data-double-attached={it.card?.handle} aria-label={`Double DON!! attached (+${doubleBonus.join(", +")})`}
+            style={{ left: bp.badge.x + bp.badge.w / 2, top: bp.badge.y + bp.badge.h, zIndex: 4 }}>+{doubleBonus.join(" +")}</span>}
         </>
       ) : null;
       const strips = parts
-        ? parts.strips.map((r, i) => (
-            <div key={`${it.key}-a${i}`} className="z-attached" data-attached-under={it.card?.handle} style={{ ...place(r), zIndex: 1, filter: `brightness(${1 - i * 0.12})` }} title="Attached card" />
-          ))
+        ? parts.strips.map((r, i) => {
+            const a = it.card?.attached?.[i];
+            const bonus = a && variants.get(a.id);
+            return bonus !== undefined
+              ? <div key={`${it.key}-a${i}`} className="z-attached z-attached-double" data-attached-under={it.card?.handle} data-double-attached={it.card?.handle}
+                  style={{ ...place(r), zIndex: 1 }} title={`Double DON!! (+${bonus})`}><span className="z-double-bonus">+{bonus}</span></div>
+              : <div key={`${it.key}-a${i}`} className="z-attached" data-attached-under={it.card?.handle} style={{ ...place(r), zIndex: 1, filter: `brightness(${1 - i * 0.12})` }} title="Attached card" />;
+          })
         : null;
       const card = it.card;
       let body: ReactNode;
@@ -1128,9 +1180,14 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
         {pack.game === "onepiece" && !count && pl.zone === pack.roles.board && <span className="empty-row" aria-hidden="true">Characters</span>}
         {nodes}
         {tag}
+        {pack.game === "onepiece" && pl.zone === zoneName.resource_deck && z?.cards?.some((c) => isVariant(c.id) && infoOf(pack, c.id)?.resource_first) && (
+          <span className="don-double-next" data-double-next="">Double next</span>
+        )}
         {pack.game === "onepiece" && pl.zone === poolName && z?.cards?.length === count && (
           <span className="don-count" aria-live="polite">
-            {count} DON!! · {z.cards.filter(card => !card.rested).length} active
+            {/* The Double DON!! has its own spot: the plain DON!! counts leave it out. */}
+            {z.cards.filter(card => !isVariant(card.id)).length} DON!! · {z.cards.filter(card => !card.rested && !isVariant(card.id)).length} active
+            {z.cards.filter((card) => isVariant(card.id)).map((card) => <Fragment key={card.handle}> · Double {card.rested ? "rested" : "active"}</Fragment>)}
             {own && ((restedGift !== null && restedGift.max > 1) || picked.length > 0) && (
               <b className="don-selected"> · {restedGift !== null ? `${restedCards.length} of ${restedGift.max} selected` : `${picked.length} selected`}</b>
             )}
@@ -1254,7 +1311,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
             <div>
               {poolRep.size > 1 && <button type="button" disabled={picked.length === poolRep.size}
                 onClick={selectAllPool}>
-                Select all
+                {allIncludeDouble ? "Select all (with Double DON!!)" : "Select all"}
               </button>}
               <button type="button" onClick={() => setPool(null)}>Clear</button>
             </div>
@@ -1268,7 +1325,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
         )}
         {giving !== null && !sharedPlaymat && !touchOn && poolRep.size > 1 && (
           <button type="button" className="rounded-full border border-accent bg-surface px-2.5 text-xs font-semibold hover:bg-accent-soft" onClick={selectAllPool}>
-            Select all ({poolRep.size})
+            Select all ({poolRep.size}{allIncludeDouble ? ", with Double DON!!" : ""})
           </button>
         )}
         {poolSpent && giving === null && (
@@ -1492,11 +1549,14 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
       const all = poolCards.filter((pc) => poolRep.has(pc.handle)).map((pc) => pc.handle);
       const n = picked.length;
       const name = cardLabel(picked[0]!);
+      // The stepper adds more of the same card (a plain DON!! never brings the Double along); "Select all" says when it does.
+      const firstId = cardId(picked[0]!);
+      const same = all.filter((h) => cardId(h) === firstId || picked.includes(h));
       return (
         <div className="touch-card" data-touch-card="" data-pool-panel="">
           <div className="touch-card-actions">
-            {stepper("n", n, 1, all.length, (k) => setPoolSel(k > n ? [...picked, ...all.filter((h) => !picked.includes(h)).slice(0, k - n)] : picked.slice(0, k)), `${n} × ${name}`)}
-            {act("all", `Select all (${all.length})`, selectAllPool)}
+            {stepper("n", n, 1, same.length, (k) => setPoolSel(k > n ? [...picked, ...same.filter((h) => !picked.includes(h)).slice(0, k - n)] : picked.slice(0, k)), `${n} × ${name}`)}
+            {act("all", `Select all (${all.length}${allIncludeDouble ? ", with Double DON!!" : ""})`, selectAllPool)}
             {act("cancel", "Cancel", () => setPool(null))}
             {act("go", `Give ${n} ${name} to…`, () => setPoolMode(true), true)}
           </div>
@@ -1514,12 +1574,20 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
       const give = attaches.get(sel!) ?? [];
       if (own && give.length > 0) {
         const room = pack.attach && pack.attach.max_per_unit > 0 ? pack.attach.max_per_unit - (at.card.attached?.length ?? 0) : Infinity;
-        const most = Math.max(1, Math.min(poolRep.size, room));
-        const n = Math.min(Math.max(1, giveN), most);
-        const name = cardLabel(give[0]!.card);
-        const bonus = pack.attach?.bonus ? ` (+${pack.attach.bonus * n})` : "";
-        if (most > 1) buttons.push(stepper("gn", n, 1, most, setGiveN, `${n} × ${name}`));
-        buttons.push(act("give", `Give ${n > 1 ? `${n} ` : ""}${name}${bonus}`, () => giveUnit(sel!, n), true));
+        // Plain DON!! by count; a format's variant (the Double DON!!) only by a button of its own.
+        const plain = give.filter((c) => !isVariant(cardId(c.card)));
+        const plainCount = poolCards.filter((pc) => poolRep.has(pc.handle) && !isVariant(pc.id)).length;
+        if (plain.length > 0) {
+          const most = Math.max(1, Math.min(plainCount, room));
+          const n = Math.min(Math.max(1, giveN), most);
+          const name = cardLabel(plain[0]!.card);
+          const bonus = pack.attach?.bonus ? ` (+${pack.attach.bonus * n})` : "";
+          if (most > 1) buttons.push(stepper("gn", n, 1, most, setGiveN, `${n} × ${name}`));
+          buttons.push(act("give", `Give ${n > 1 ? `${n} ` : ""}${name}${bonus}`, () => giveUnit(sel!, n), true));
+        }
+        for (const c of give.filter((c) => isVariant(cardId(c.card)))) {
+          buttons.push(act(choiceKey(c), `Give ${cardLabel(c.card)} (+${variants.get(cardId(c.card))})`, () => fire(c), true));
+        }
       }
       for (const c of activates.get(sel!) ?? []) buttons.push(act(choiceKey(c), describeChoice(c, view, pack), () => fire(c), true));
       const selection = select.get(sel!);

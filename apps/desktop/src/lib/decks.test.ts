@@ -1,7 +1,7 @@
 import { FAKE_PACK, type CardInfo, type DeckRulesInfo, type LocalDeck } from "@tcggym/engine-client";
 import { formatRules } from "./formats.ts";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_FILTERS, addBlockReason, deckProgress, deckNameProblem, deckWarnings, exportDeck, filterCards, parseDeck, shortDeckName, sortDeckEntries, swapLeader, withFixed } from "./decks.ts";
+import { DEFAULT_FILTERS, addBlockReason, deckCards, deckProgress, deckNameProblem, deckWarnings, exportDeck, filterCards, parseDeck, shortDeckName, sortDeckEntries, swapLeader, withFixed } from "./decks.ts";
 
 const card = (id: string, patch: Partial<CardInfo> = {}): CardInfo => ({
   ...FAKE_PACK.cards[0]!, id, name: "Night Guide", kind: "character", text: "[Trigger] Draw a card.", colors: ["purple"],
@@ -168,4 +168,23 @@ it("distinguishes the printed Trigger line from mentions in an effect", () => {
   const mention = card("M-1", { text: "Choose a card with [Trigger].", effects: [] });
   const trigger = card("M-2", { text: "Draw a card.\n[Trigger] Draw a card.", effects: [] });
   expect(filterCards([mention, trigger], { ...DEFAULT_FILTERS, trigger: true })).toEqual([trigger]);
+});
+
+describe("a format's resource variant (for example a Double DON!! card)", () => {
+  const variant = card("TX-DOUBLE", { name: "Test Double", kind: "resource", colors: [], stats: {}, text: "Invented test variant.", attach_bonus: 2000, supplied_by: "double-test", resource_first: true });
+  const withVariant = { ...pack, cards: [...cards, variant] };
+  const deck = (list: [string, number][]): LocalDeck => ({ id: "d", name: "Deck", cards: list });
+
+  it("is never listed, parsed or added: the format adds it, a deck list never names it", () => {
+    expect(deckCards(withVariant.cards).map((c) => c.id)).not.toContain("TX-DOUBLE");
+    expect(deckCards(cards)).toBe(cards);
+    expect(() => parseDeck("1xTX-DOUBLE", withVariant.cards)).toThrow(/unknown card/);
+    expect(addBlockReason(withVariant, rules, deck([["A-1", 1], ["A-6", 1]]), variant)).toMatch(/added by its format/);
+    expect(deckWarnings(withVariant, rules, deck([["A-1", 1], ["A-6", 1], ["A-2", 2], ["TX-DOUBLE", 1]]))).toContain(
+      "Test Double is added by its format. Deck lists never include it.");
+  });
+
+  it("leaves the fixed resource cards of a new deck alone", () => {
+    expect(withFixed([["A-1", 1]], rules)).toEqual([["A-1", 1], ["A-6", 1]]);
+  });
 });

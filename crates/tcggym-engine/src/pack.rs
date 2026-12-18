@@ -1180,6 +1180,40 @@ struct RawFormat {
     /// SHA-256 of that rules document (hex), so the pinned text can be checked.
     #[serde(default)]
     rules_sha256: Option<String>,
+    /// An opt-in test format (an event variant still being checked): never a default, never ranked.
+    #[serde(default)]
+    beta: bool,
+    /// Short notes for players about the format.
+    #[serde(default)]
+    notes: Vec<String>,
+    /// Resource cards the format swaps into every deck.
+    #[serde(default)]
+    resource_variants: Vec<RawResourceVariant>,
+}
+
+/// A format's resource variant (see `ResourceVariant`): a card of its own, defined by the format.
+#[derive(Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct RawResourceVariant {
+    id: String,
+    name: String,
+    /// The resource kind it belongs to (a kind that starts in the resource deck).
+    kind: String,
+    /// How many plain resource cards of that kind it replaces in each deck.
+    #[serde(default = "one_copy")]
+    copies: u32,
+    /// The bonus it gives when attached, instead of the attach action's bonus.
+    #[serde(default)]
+    attach_bonus: Option<i64>,
+    /// While it is in the resource deck, it is always the next card taken from there (it also starts on top).
+    #[serde(default)]
+    first: bool,
+    #[serde(default)]
+    text: String,
+}
+
+fn one_copy() -> u32 {
+    1
 }
 
 fn is_format_date(date: &str) -> bool {
@@ -5777,6 +5811,9 @@ fn compile_card(file: &str, raw: RawCard, rs: &Ruleset) -> Result<CardDef, PackE
         text: raw.text,
         verified: raw.verified.map(|v| Verified { ruleset_version: v.ruleset_version, date: v.date, tests: v.tests }),
         needs,
+        attach_bonus: None,
+        resource_first: false,
+        supplied_by: None,
     })
 }
 
@@ -5883,6 +5920,8 @@ impl Game {
         }
         // Format files: dated ban and restriction lists, kept apart from the ruleset.
         let mut formats: Vec<FormatDef> = Vec::new();
+        // The resource variants the formats define (card index, definition), so a repeated definition is shared.
+        let mut variant_specs: Vec<(usize, RawResourceVariant)> = Vec::new();
         for (p, c) in sorted.iter().filter(|(p, _)| p.starts_with("formats/")) {
             let raw: RawFormat = parse_file(p, c)?;
             let stem = p.rsplit('/').next().unwrap_or(p).trim_end_matches(".json");
@@ -5962,7 +6001,72 @@ impl Game {
                     return Err(PackError::new(p, "rules_sha256", "must be 64 hexadecimal characters"));
                 }
             }
+            if raw.notes.iter().any(|note| note.trim().is_empty() || note.len() > 2000) || raw.notes.len() > 50 {
+                return Err(PackError::new(p, "notes", "notes are nonempty texts of at most 2000 bytes, at most 50 of them"));
+            }
+            let mut resource_variants = Vec::new();
+            for (index, v) in raw.resource_variants.iter().enumerate() {
+                let f = format!("resource_variants[{index}]");
+                let kind = ruleset.kinds.iter().position(|k| k.name == v.kind).ok_or_else(|| PackError::new(p, format!("{f}.kind"), format!("unknown card kind `{}`", v.kind)))?;
+                if ruleset.roles.resource_deck.is_none() || ruleset.kinds[kind].start_zone != ruleset.roles.resource_deck || ruleset.attach.is_none() {
+                    return Err(PackError::new(p, format!("{f}.kind"), "a resource variant needs a kind that starts in the resource deck and an attach action"));
+                }
+                let most = ruleset.deck_rules.kind_limits.iter().find(|l| l.kind == kind).map_or(MAX_DECK_COPIES, |l| l.max);
+                if v.copies == 0 || v.copies > most {
+                    return Err(PackError::new(p, format!("{f}.copies"), format!("must be between 1 and {most}")));
+                }
+                if v.id.trim().is_empty() || v.id.trim() != v.id || v.name.trim().is_empty() {
+                    return Err(PackError::new(p, format!("{f}.id"), "a resource variant needs a nonempty id and name"));
+                }
+                if let Some(b) = v.attach_bonus {
+                    bounded(p, format!("{f}.attach_bonus"), b)?;
+                }
+                if resource_variants.iter().any(|r: &ResourceVariant| r.kind == kind) {
+                    return Err(PackError::new(p, format!("{f}.kind"), "a format has at most one resource variant per kind"));
+                }
+                let card = match card_index.get(&v.id) {
+                    // the same variant may be declared by several formats (dated versions of an event), with the same definition
+                    Some(&ci) if variant_specs.iter().any(|(c, spec)| *c == ci && spec == v) => ci,
+                    Some(_) => return Err(PackError::new(p, format!("{f}.id"), format!("`{}` is already a card (or a different variant)", v.id))),
+                    None => {
+                        let ci = cards.len();
+                        cards.push(CardDef {
+                            preview: false,
+                            block: None,
+                            id: v.id.clone(),
+                            name: v.name.clone(),
+                            kind,
+                            stats: vec![0; ruleset.stats.len()],
+                            colors: Vec::new(),
+                            traits: Vec::new(),
+                            rarity: None,
+                            attribute: None,
+                            attributes: Vec::new(),
+                            effects: Vec::new(),
+                            continuous: Vec::new(),
+                            flags: Vec::new(),
+                            name_group: ci,
+                            alt_names: Vec::new(),
+                            any_copies: false,
+                            rules: CardRules::default(),
+                            text: v.text.clone(),
+                            verified: None,
+                            needs: Vec::new(),
+                            attach_bonus: v.attach_bonus,
+                            resource_first: v.first,
+                            supplied_by: Some(raw.id.clone()),
+                        });
+                        card_index.insert(v.id.clone(), ci);
+                        variant_specs.push((ci, v.clone()));
+                        ci
+                    }
+                };
+                resource_variants.push(ResourceVariant { card, kind, copies: v.copies });
+            }
             formats.push(FormatDef {
+                beta: raw.beta,
+                notes: raw.notes,
+                resource_variants,
                 allow_preview: raw.allow_preview,
                 name: raw.name,
                 legal_blocks,
@@ -6017,6 +6121,9 @@ impl Game {
                 let Some(&ci) = card_index.get(&entry.id) else {
                     return Err(PackError::new(p, format!("cards[{i}].id"), format!("unknown card `{}`", entry.id)));
                 };
+                if let Some(fid) = &cards[ci].supplied_by {
+                    return Err(PackError::new(p, format!("cards[{i}].id"), format!("`{}` is added by the format `{fid}`; list plain {} cards instead", entry.id, ruleset.kinds[cards[ci].kind].name)));
+                }
                 // a card whose text lifts the limit (rule 5-1-2-4) is bound only by the deck size
                 let copy_limit = if cards[ci].any_copies { MAX_DECK_COPIES } else { ruleset.deck_rules.copies_of(cards[ci].kind) };
                 if entry.count == 0 || entry.count > copy_limit {
@@ -6161,6 +6268,24 @@ impl Game {
                 let ci = card_index[&entry.id];
                 for _ in 0..entry.count {
                     list.push(ci);
+                }
+            }
+            // A format's resource variants take the place of plain resource cards, first in the deck list (the resource deck is
+            // dealt from the top, in list order).
+            if let Some(fmt) = resolved_format.as_ref().and_then(|fid| formats.iter().find(|f| &f.id == fid)) {
+                for v in &fmt.resource_variants {
+                    let mut swapped = 0;
+                    list.retain(|&ci| {
+                        if swapped < v.copies && cards[ci].kind == v.kind && cards[ci].supplied_by.is_none() {
+                            swapped += 1;
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    for _ in 0..swapped {
+                        list.insert(0, v.card);
+                    }
                 }
             }
             decks.push(Deck { id: raw.id, name: raw.name, cards: list, format: resolved_format });

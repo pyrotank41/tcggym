@@ -123,14 +123,14 @@ impl App {
             .filter(|(_, (g,_))| g.manifest.art != "own-faces" && game.is_none_or(|key| key == &g.manifest.game))
             .max_by_key(|(_, (g,_))| g.cards.len())?;
         Some((id.clone(), g.manifest.game.clone(), g.cards.iter()
-            .filter(|c| valid_art_id(&c.id) && !(g.manifest.game == "onepiece" && c.id == "DON"))
+            .filter(|c| valid_art_id(&c.id) && c.supplied_by.is_none() && !(g.manifest.game == "onepiece" && c.id == "DON"))
             .map(|c| c.id.clone()).collect()))
     }
 
     pub fn art_status(&self, pack_id: &str, folder: &str) -> Result<ArtStatus, String> {
         let (g, _) = self.packs.get(pack_id).ok_or("Choose a card pack first.")?;
         let dirs = self.art_dirs(pack_id, folder)?;
-        let cards = g.cards.iter().filter(|c| !(g.manifest.game == "onepiece" && c.id == "DON"));
+        let cards = g.cards.iter().filter(|c| c.supplied_by.is_none() && !(g.manifest.game == "onepiece" && c.id == "DON"));
         let total = cards.clone().count();
         let present = cards.filter(|c| image_path(&dirs, &c.id).is_some()).count();
         Ok(ArtStatus { total, present })

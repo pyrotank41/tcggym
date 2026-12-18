@@ -5,14 +5,15 @@ import type { RoomAdmission } from "@tcggym/engine-client";
 import { canPause } from "../lib/review.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import type { Choice, View, Handle, Outcome } from "@tcggym/engine-client";
+import type { Choice, View, Handle, Outcome, PackInfo } from "@tcggym/engine-client";
 import { useGame, useServices, useSettings } from "../app/context.tsx";
 import { Banner, TurnLine } from "../components/Banner.tsx";
 import { boardPromptChoices, boardRestedGift, unreachableChoices } from "../lib/reach.ts";
 import { ConfirmSkip } from "../components/AbilityDecision.tsx";
 import { LeaveConfirm } from "../components/LeaveConfirm.tsx";
 import { currentAbility, declineText } from "../lib/ability.ts";
-import { automaticExpiryChoice } from "../lib/choices.ts";
+import { automaticExpiryChoice, cardIndex } from "../lib/choices.ts";
+import { variantBonuses } from "../lib/cards.ts";
 import { useCoarsePointer } from "../lib/viewport.ts";
 import { FinalCards } from "../components/FinalCards.tsx";
 import { LogPanel } from "../components/LogPanel.tsx";
@@ -346,7 +347,9 @@ function VisibleGame() {
   const skipGift = restedGift && <Button disabled={!live} onClick={() => choose({ type: "mode", index: 0 })}>Skip DON!!</Button>;
   const giftHint = restedGift && (restedGift.max === 1
     ? `${touch ? "Tap" : "Click"} a rested DON!! to attach it.`
-    : `Pick up to ${restedGift.max} rested DON!!, then ${touch ? "tap" : "click"} the marked card.`);
+    : `Pick up to ${restedGift.max} rested DON!!, then ${touch ? "tap" : "click"} the marked card.`) +
+    // A format's variant (the Double DON!!) is one of them: it has its own spot and face, so say it is a choice too.
+    giftVariantNote(view, pack, restedGift.cards);
   const clearingExpiries = busy && !!automaticExpiryChoice(view);
   const onTable = boardPromptChoices(view, pack);
   const extra = mat ? unreachableChoices(view, pack) : [];
@@ -453,6 +456,7 @@ function VisibleGame() {
                 moves={review ? undefined : snapshot.moves}
                 blindPick={blindPick.current}
                 pending={snapshot.observation.pending}
+                format={snapshot.hub?.format}
                 turn={turn}
                 slots={{
                   log: <LogPanel key="log" log={log} viewer={view.viewer} pack={pack} collapsible={!shared} />,
@@ -481,7 +485,7 @@ function VisibleGame() {
         <div className="flex min-h-0 flex-col gap-2">
           {prompt}
           <div className="min-h-0 flex-1">
-            <Table view={view} pack={pack} mode={over ? "finished" : "live"} finalZones={over ? snapshot.final_zones : undefined} onChoose={!over && snapshot.status === "your-move" ? choose : undefined} busy={busy} pending={snapshot.observation.pending} />
+            <Table view={view} pack={pack} mode={over ? "finished" : "live"} finalZones={over ? snapshot.final_zones : undefined} onChoose={!over && snapshot.status === "your-move" ? choose : undefined} busy={busy} pending={snapshot.observation.pending} format={snapshot.hub?.format} />
           </div>
         </div>
         <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto">
@@ -497,4 +501,11 @@ function VisibleGame() {
     </div>
     </PreviewContext.Provider>
   );
+}
+
+/** A rested-gift question that offers a format's variant DON!! (for example the Double DON!!): say it is one of the choices. */
+function giftVariantNote(view: View, pack: PackInfo, cards: Handle[]): string {
+  const idx = cardIndex(view);
+  const id = cards.map((h) => idx.get(h)?.card.id).find((x) => x !== undefined && variantBonuses(pack).has(x));
+  return id ? ` The ${pack.cards.find((c) => c.id === id)?.name ?? id} (+${variantBonuses(pack).get(id)}, in its own spot) is one of them.` : "";
 }

@@ -68,7 +68,7 @@ export function faceLayout(info: CardInfo | undefined, view: CardView | undefine
     const stats = hints?.stats;
     return p === "life" ? stats?.alternate_badge ?? stats?.life : p === "counter" ? stats?.response_bonus ?? stats?.counter : stats?.[p];
   };
-  const stat = (name: string | undefined, attach?: boolean) => (name === undefined ? undefined : effectiveStat(info, view, name, attach ? pack?.attach : undefined));
+  const stat = (name: string | undefined, attach?: boolean) => (name === undefined ? undefined : effectiveStat(info, view, name, attach ? pack?.attach : undefined, pack));
   const powerName = part("power");
   const power = stat(powerName, true);
   const basePower = powerName === undefined ? undefined : info?.stats[powerName];

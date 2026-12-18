@@ -49,6 +49,38 @@ describe("game picker and hub", () => {
     await waitFor(() => expect(services.game.getState().snapshot?.hub?.format).toBe("standard-2020-04-01"));
   });
 
+  it("offers a beta test format only as an explicit casual choice, with its notes, never for ranked", async () => {
+    class Beta extends FakeClient {
+      override async loadPack(source: PackSource) {
+        const pack = await super.loadPack(source);
+        return { ...pack, players: 2, formats: [
+          { id: "standard-2021-04-01", name: "Standard Regulation", effective_on: "2021-04-01", version: "1", banned: [] },
+          { id: "event-double-2021-04-01", name: "Test Double (beta)", effective_on: "2021-04-01", version: "1", banned: [], beta: true,
+            notes: ["PROVISIONAL: an invented reading for this test."] },
+        ] };
+      }
+    }
+    const { services } = renderApp({ client: new Beta() });
+    await enterTestGame();
+    const select = screen.getByRole("combobox", { name: "Format" });
+    expect(select).toHaveDisplayValue("Standard Regulation · Current");
+    expect(screen.queryByText("About this format")).toBeNull();
+    await userEvent.selectOptions(select, "event-double-2021-04-01");
+    expect(select).toHaveDisplayValue("Test Double (beta)");
+    await userEvent.click(screen.getByText("About this format"));
+    expect(screen.getByText("PROVISIONAL: an invented reading for this test.")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Ranked" }));
+    expect(select).toHaveDisplayValue("Standard Regulation · Current");
+    expect(select).toBeDisabled();
+    expect(screen.queryByText("About this format")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Play against a program" }));
+    await userEvent.selectOptions(select, "event-double-2021-04-01");
+    const start = screen.getByRole("button", { name: "Start match" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await userEvent.click(start);
+    await waitFor(() => expect(services.game.getState().snapshot?.hub?.format).toBe("event-double-2021-04-01"));
+  });
+
   it("keeps independent clock defaults and undo settings for each mode", async () => {
     class Connected extends FakeClient {
       override async loadPack(source: PackSource) {

@@ -1187,6 +1187,8 @@ pub fn pack_info(g: &Game, bundled: bool) -> PackInfo {
             block_errors: g.cards.iter().filter_map(|c| f.block_error(c).map(|reason| (c.id.clone(), reason))).collect(),
             effective_on: f.effective_on.clone(), restricted: f.restricted.clone(), rules_version: f.rules_version.clone(),
             id: f.id.clone(), version: f.version.clone(), banned: f.banned.clone(), banned_pairs: f.banned_pairs.clone(),
+            beta: f.beta, notes: f.notes.clone(),
+            resource_variants: f.resource_variants.iter().map(|v| crate::dto::ResourceVariantInfo { card: g.cards[v.card].id.clone(), kind: rs.kinds[v.kind].name.clone(), copies: v.copies }).collect(),
         }).collect(),
         decks: g
             .decks
@@ -1241,6 +1243,9 @@ pub fn pack_info(g: &Game, bundled: bool) -> PackInfo {
                 flags: c.flags.iter().map(|&f| rs.flags[f].name.clone()).collect(),
                 continuous: c.continuous.len(),
                 preview: c.preview,
+                attach_bonus: c.attach_bonus,
+                supplied_by: c.supplied_by.clone(),
+                resource_first: c.resource_first,
             })
             .collect(),
     }

@@ -81,3 +81,5 @@ pub use view::{View, view};
 mod tests_f1;
 #[cfg(test)]
 mod tests_st31;
+#[cfg(test)]
+mod tests_double_don;

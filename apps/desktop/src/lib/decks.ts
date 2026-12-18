@@ -80,6 +80,7 @@ export function deckWarnings(pack: PackInfo, rules: DeckRulesInfo, deck: LocalDe
     const key = keyFor(card);
     if (!unlimited.has(card.id)) copies.set(key, (copies.get(key) ?? 0) + count);
     counts.set(card.kind, (counts.get(card.kind) ?? 0) + count);
+    if (card.supplied_by) warnings.push(SUPPLIED_NOTE(card));
     if (!isPlayable(card)) warnings.push(`${card.name} needs engine support.`);
     if (banned.has(card.id)) warnings.push(`${card.name} is banned.`);
     else if (rules.block_errors?.[card.id]) warnings.push(rules.block_errors[card.id]!);
@@ -177,6 +178,7 @@ export const colorMismatch = (card: CardInfo, leader: CardInfo | undefined, rule
  * deck built by clicking never reaches a warning state through the pool. Leaders are chosen, never "added".
  */
 export function addBlockReason(pack: PackInfo, rules: DeckRulesInfo, deck: LocalDeck, card: CardInfo, catalog?: Map<string, CardInfo>): string | null {
+  if (card.supplied_by) return SUPPLIED_NOTE(card);
   if (!isPlayable(card)) return `${card.name} needs engine support.`;
   if (rules.banned.includes(card.id)) return `${card.name} is banned in this format.`;
   if (rules.block_errors?.[card.id]) return rules.block_errors[card.id]!;
@@ -224,8 +226,16 @@ export function swapLeader(deck: LocalDeck, leader: CardInfo, rules: DeckRulesIn
   return { cards: [[leader.id, 1] as [string, number], ...kept], removed: [...new Set(removed)] };
 }
 
+/** A format's resource variant (for example a special DON!! card): the format adds it, so a deck list never names it. */
+export const SUPPLIED_NOTE = (card: CardInfo) => `${card.name} is added by its format. Deck lists never include it.`;
+
+/** The cards a deck list may name: every card except a format's resource variants. */
+export function deckCards(cards: CardInfo[]): CardInfo[] {
+  return cards.some((card) => card.supplied_by) ? cards.filter((card) => !card.supplied_by) : cards;
+}
+
 export function parseDeck(text: string, catalog: CardInfo[]): [string, number][] {
-  const ids = new Map(catalog.map((card) => [card.id.toUpperCase(), card.id]));
+  const ids = new Map(deckCards(catalog).map((card) => [card.id.toUpperCase(), card.id]));
   const result = new Map<string, number>();
   for (const [line, raw] of text.split(/\r?\n/).entries()) {
     if (!raw.trim()) continue;

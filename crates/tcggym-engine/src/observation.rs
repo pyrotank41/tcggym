@@ -245,6 +245,9 @@ pub struct Observation {
     pub revealed_buffer: Vec<Handle>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cost_reveals: Vec<Handle>,
+    /// Open questions about which resource cards a rule used (public: resource cards lie in open zones).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_picks: Vec<crate::save::ResourcePickSave>,
     /// The effect queue, bottom first. Non-empty exactly while a question or window is open.
     pub pending: Vec<PendingObs>,
     /// For every seat and zone the viewer may not see: the handles of the cards in it that the
@@ -313,6 +316,7 @@ impl State {
                 memories: Vec::new(),
                 revealed_buffer: Vec::new(),
                 cost_reveals: Vec::new(),
+                resource_picks: Vec::new(),
                 pending: Vec::new(),
                 exposed: vec![Vec::new(); self.deck_ids.len()],
                 known_order: Vec::new(),
@@ -590,6 +594,7 @@ impl State {
             memories: self.memories.clone(),
             revealed_buffer: self.revealed_buffer.clone(),
             cost_reveals: self.cost_reveals.clone(),
+            resource_picks: self.save_resource_picks(),
             pending,
             exposed,
             known_order,
@@ -1185,6 +1190,7 @@ impl Observation {
             memories: self.memories.clone(),
             revealed_buffer: self.revealed_buffer.clone(),
             cost_reveals: self.cost_reveals.clone(),
+            resource_picks: self.resource_picks.clone(),
             players,
             stack,
             prompt: None,
@@ -1194,7 +1200,7 @@ impl Observation {
         };
         let mut st = State::restore(game, save, true).map_err(|e| bad(e.to_string()))?;
         // Rebuild the open question (for any seat) from the queue.
-        if st.result.is_none() && (!st.stack.is_empty() || st.ending) {
+        if st.result.is_none() && (!st.stack.is_empty() || st.ending || !st.resource_picks.is_empty()) {
             st.reopen_question();
             if st.prompt.is_none() {
                 return Err(bad("the pending effects do not lead to a question".into()));

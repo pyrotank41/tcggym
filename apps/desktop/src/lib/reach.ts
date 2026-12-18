@@ -48,7 +48,8 @@ export function unreachableChoices(view: View, pack: PackInfo): Choice[] {
 /** Prompt choices that can be taken by clicking cards already shown on the table. */
 export function boardPromptChoices(view: View, pack: PackInfo): Set<string> {
   const choices = new Set<string>();
-  if (!pack.layout || !view.prompt) return choices;
+  // Which DON!! a rule used: the question shows the different cards (for example the Double DON!! and a plain DON!!) itself.
+  if (!pack.layout || !view.prompt || view.prompt.purpose === "resource-pick") return choices;
   const { drawn } = tableCards(view, pack.layout, pack.roles.hand);
   const legal = new Set(view.legal_choices.map(choiceKey));
   for (const option of view.prompt.options) {

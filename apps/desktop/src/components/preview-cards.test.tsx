@@ -52,7 +52,7 @@ describe("Preview cards", () => {
     });
     const checkGames = vi.fn(async () => "New One Piece rules 0.1.2-beta.2 (Preview cards beta) · Preview cards");
     renderApp({ path: "/settings", platform: { updater: updater({ previewCards, checkGames }) } });
-    const box = await screen.findByRole("checkbox", { name: "Preview cards (beta)" });
+    const box = await screen.findByRole("checkbox", { name: "Beta rules (test formats)" });
     await waitFor(() => expect(box).toBeEnabled());
     expect(box).not.toBeChecked();
     expect(screen.getByText("One Piece game version 0.1.1")).toBeVisible();
@@ -60,7 +60,7 @@ describe("Preview cards", () => {
     expect(previewCards).toHaveBeenLastCalledWith(true);
     expect(await screen.findByText("One Piece game version 0.1.2-beta.1")).toBeVisible();
     expect(await screen.findByText(/0.1.2-beta.2 \(Preview cards beta\).*next game/)).toBeVisible();
-    await userEvent.click(screen.getByRole("checkbox", { name: "Preview cards (beta)" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Beta rules (test formats)" }));
     expect(previewCards).toHaveBeenLastCalledWith(false);
     expect(await screen.findByText(/applies after the current match/)).toBeVisible();
   });
@@ -68,6 +68,6 @@ describe("Preview cards", () => {
   it("is absent where the app has no rules updates", async () => {
     renderApp({ path: "/settings", platform: { updater: updater() } });
     await screen.findByText("0.2.0");
-    expect(screen.queryByRole("checkbox", { name: "Preview cards (beta)" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Beta rules (test formats)" })).toBeNull();
   });
 });

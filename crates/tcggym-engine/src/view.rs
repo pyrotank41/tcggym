@@ -184,6 +184,19 @@ pub struct PromptView {
     pub options: Vec<OptionView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub give_rested: Option<GiveRestedView>,
+    /// For a `resource-pick` question: what the rule did and how many cards are still to choose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_pick: Option<ResourcePickView>,
+}
+
+/// A `resource-pick` question: a rule rested, readied, gave or returned `left` more of the DON!! cards (resource cards) of seat
+/// `owner`, and some of them differ; the options are one card of each kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourcePickView {
+    /// `rest`, `ready`, `give` or `return`.
+    pub kind: String,
+    pub owner: usize,
+    pub left: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,6 +421,16 @@ impl State {
                 let replacement_choices = (p.purpose == Purpose::ReplacementOrder).then(|| self.replacement_order()).flatten();
                 let end_choices = (p.purpose == Purpose::EndPhaseOrder).then(|| crate::state::ending_processes(&ctx)).flatten();
                 Some(PromptView {
+                resource_pick: (p.purpose == Purpose::ResourcePick).then(|| self.resource_picks.first()).flatten().map(|pick| ResourcePickView {
+                    kind: match pick.kind {
+                        crate::state::PickKind::Rest => "rest",
+                        crate::state::PickKind::Ready => "ready",
+                        crate::state::PickKind::Give => "give",
+                        crate::state::PickKind::Return => "return",
+                    }.into(),
+                    owner: pick.owner,
+                    left: pick.taken.len().saturating_sub(pick.chosen.len()),
+                }),
                 give_rested: (|| {
                     let Some(Task::Effect(task)) = self.stack.last() else { return None };
                     let block = game.cards[task.def].effects[task.effect].actions.get(task.action)?;
@@ -467,6 +490,7 @@ impl State {
                     Purpose::ReplaceMay => "replace-may",
                     Purpose::ReplacementOrder => "replacement-order",
                     Purpose::EndPhaseOrder => "end-phase-order",
+                    Purpose::ResourcePick => "resource-pick",
                     Purpose::HowMany => "how-many",
                     Purpose::BlindHand => "blind-hand",
                     Purpose::ArrangeHand => "arrange-hand",

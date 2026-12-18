@@ -1812,6 +1812,12 @@ pub struct CardDef {
     /// Names of building blocks / conditions the engine does not have. Non-empty means
     /// the card is `needs-block` and cannot be played.
     pub needs: Vec<String>,
+    /// A resource variant only: the stat bonus this card gives when attached, instead of the attach action's `bonus`.
+    pub attach_bonus: Option<i64>,
+    /// A resource variant only: while the card is in the resource deck it is always the next card taken from it.
+    pub resource_first: bool,
+    /// A resource variant only: the id of the format that puts it into decks. Deck lists never name such a card.
+    pub supplied_by: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1843,6 +1849,21 @@ pub struct FormatDef {
     pub rules_version: Option<String>,
     /// SHA-256 (hex) of that rules document, if the file says.
     pub rules_sha256: Option<String>,
+    /// An opt-in test format (an event variant still being checked): never a default, never ranked.
+    pub beta: bool,
+    /// Short notes for players about the format (for example readings still to be confirmed).
+    pub notes: Vec<String>,
+    /// Resource cards the format swaps into every deck (for example one stronger resource card in place of a plain one).
+    pub resource_variants: Vec<ResourceVariant>,
+}
+
+/// A format's resource variant: `copies` of the deck's plain resource cards of `kind` become this card in every deck played in
+/// the format. The variant is a card of its own (`card`, an index into `Game::cards`), so it is told apart wherever it goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceVariant {
+    pub card: usize,
+    pub kind: usize,
+    pub copies: u32,
 }
 
 impl FormatDef {

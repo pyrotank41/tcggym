@@ -215,7 +215,7 @@ pub async fn run(client: reqwest::Client, job: Job, cancel: Arc<AtomicBool>, pau
     let on_progress = Arc::new(on_progress);
     let sh = Arc::new(Shared { next: AtomicUsize::new(0), downloaded: AtomicUsize::new(0), skipped: AtomicUsize::new(0), failed: AtomicUsize::new(job.invalid.len()), errors: Mutex::new(Vec::new()) });
     for id in &job.invalid {
-        sh.errors.lock().unwrap().push((id.clone(), "the card id is not safe to use in an address".into()));
+        sh.errors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((id.clone(), "the card id is not safe to use in an address".into()));
     }
     let report = {
         let (sh, f) = (sh.clone(), on_progress.clone());
@@ -259,7 +259,7 @@ pub async fn run(client: reqwest::Client, job: Job, cancel: Arc<AtomicBool>, pau
                     }
                     Err(e) => {
                         sh.failed.fetch_add(1, Ordering::Relaxed);
-                        sh.errors.lock().unwrap().push((item.id.clone(), e));
+                        sh.errors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((item.id.clone(), e));
                     }
                 }
                 report();
@@ -268,7 +268,7 @@ pub async fn run(client: reqwest::Client, job: Job, cancel: Arc<AtomicBool>, pau
         });
     }
     while workers.join_next().await.is_some() {}
-    let errors = sh.errors.lock().unwrap().clone();
+    let errors = sh.errors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     Outcome {
         total,
         downloaded: sh.downloaded.load(Ordering::Relaxed),

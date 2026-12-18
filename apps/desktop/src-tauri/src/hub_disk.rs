@@ -102,45 +102,50 @@ impl DesktopApp {
     }
 
     pub fn install(&mut self, source: &PackSource) -> Result<Value, String> {
-        if matches!(source, PackSource::Onepiece) {
-            let newest = self.retain_versions()?;
-            return self.apply_included(newest);
-        }
-        let files = {
-            let dir = match source {
-                PackSource::Folder { path } => Access::new(&self.data).pack_folder(path)?,
-                PackSource::Private { name } => {
-                    if !hub::valid_id(name) {
-                        return Err("Invalid private pack name.".into());
-                    }
-                    let roots = std::env::var_os("TCGGYM_PRIVATE_PACKS")
-                        .filter(|p| !p.is_empty())
-                        .map(PathBuf::from)
-                        .into_iter()
-                        .chain(std::iter::once(self.data.join("private-packs")));
-                    let mut found = None;
-                    for dir in roots.map(|root| root.join(name)) {
-                        if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink()) {
-                            return Err(format!("Private pack `{name}` is a link."));
-                        }
-                        if dir.join("ruleset/ruleset.json").is_file() {
-                            found = Some(dir);
-                            break;
-                        }
-                    }
-                    found.ok_or_else(|| format!("No private pack `{name}` was found."))?
+        // Every source is named here, without a catch-all, so a new bundled game cannot reach an
+        // unhandled arm: a panic inside a webview command aborts the whole app.
+        let (files, bundled) = match source {
+            PackSource::Onepiece => {
+                let newest = self.retain_versions()?;
+                return self.apply_included(newest);
+            }
+            PackSource::GinRummy => (
+                hub::public_files(source).ok_or("This game is not included in this build.")?,
+                true,
+            ),
+            PackSource::Folder { path } => {
+                let dir = Access::new(&self.data).pack_folder(path)?;
+                (files::read_pack_files(&dir)?, false)
+            }
+            PackSource::Private { name } => {
+                if !hub::valid_id(name) {
+                    return Err("Invalid private pack name.".into());
                 }
-                _ => unreachable!(),
-            };
-            files::read_pack_files(&dir).map_err(|error| match source {
-                PackSource::Private { name } => error.replace(&dir.display().to_string(), name),
-                _ => error,
-            })?
+                let roots = std::env::var_os("TCGGYM_PRIVATE_PACKS")
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from)
+                    .into_iter()
+                    .chain(std::iter::once(self.data.join("private-packs")));
+                let mut found = None;
+                for dir in roots.map(|root| root.join(name)) {
+                    if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink()) {
+                        return Err(format!("Private pack `{name}` is a link."));
+                    }
+                    if dir.join("ruleset/ruleset.json").is_file() {
+                        found = Some(dir);
+                        break;
+                    }
+                }
+                let dir = found.ok_or_else(|| format!("No private pack `{name}` was found."))?;
+                let files = files::read_pack_files(&dir)
+                    .map_err(|error| error.replace(&dir.display().to_string(), name))?;
+                (files, false)
+            }
         };
-        if manifest_id(&files).as_deref() == Some(crate::game_updates::ID) {
+        if !bundled && manifest_id(&files).as_deref() == Some(crate::game_updates::ID) {
             return Err("This game ID is reserved for the verified copy of One Piece.".into());
         }
-        let info = self.app.load_pack_files(&files, false)?;
+        let info = self.app.load_pack_files(&files, bundled)?;
         let enriched = hub::decorate(crate::card_text::for_display(&self.data, info), &files);
         self.hub.install(files)?;
         Ok(enriched)
@@ -151,7 +156,7 @@ impl DesktopApp {
             return Ok(());
         }
         for source in [PackSource::Onepiece, PackSource::GinRummy] {
-            let files = hub::public_files(&source).expect("bundled pack");
+            let Some(files) = hub::public_files(&source) else { continue };
             if manifest_id(&files) == Some(pack_id.to_owned()) {
                 self.install(&source)?;
                 return Ok(());
@@ -261,7 +266,9 @@ impl DesktopApp {
         if snapshot.get("final_zones").is_some() {
             let id = snapshot["game_id"].as_u64().ok_or("Missing game ID.")? as u32;
             if self.hub.archive(id).and_then(|(archive, _)| self.check_no_save(&archive)).is_err() {
-                snapshot.as_object_mut().unwrap().remove("final_zones");
+                if let Some(fields) = snapshot.as_object_mut() {
+                    fields.remove("final_zones");
+                }
             }
         }
         Ok(snapshot)
@@ -457,6 +464,51 @@ mod tests {
         let mut shell = DesktopApp::new(data);
         shell.install(&PackSource::Onepiece).unwrap();
         shell
+    }
+
+    /// 0.2.1 crashed on every launch: the home screen installs Gin Rummy through this path, and
+    /// a bundled game other than One Piece reached `unreachable!()`.
+    #[test]
+    fn bundled_gin_rummy_installs_plays_and_reopens_after_restart() {
+        let data =
+            std::env::temp_dir().join(format!("tcggym-gin-install-{:016x}", tcggym_app::fresh_seed()));
+        let mut app = DesktopApp::new(data.clone());
+        let info = app.install(&PackSource::GinRummy).unwrap();
+        assert_eq!(info["pack_id"], "gin-rummy");
+        assert_eq!(info["bundled"], true);
+        assert!(info["rules_markdown"].as_str().is_some_and(|text| !text.is_empty()));
+        // Installing again (the home screen reloads its tiles) is harmless.
+        app.install(&PackSource::GinRummy).unwrap();
+        let start = app.hub.start(request(json!({
+            "pack_id":"gin-rummy", "decks":["standard","standard"], "human_seat":0,
+            "hub":{"match_id":"gin-disk", "mode":"program", "level":"regular", "custom_decks":[]}
+        })), || 3).unwrap();
+        let id = start["game_id"].as_u64().unwrap() as u32;
+        let saved = app.save(id).unwrap();
+        // A fresh start of the app finds the bundled game again when it opens the save.
+        let mut again = DesktopApp::new(data.clone());
+        assert!(again.load(&saved.id).is_ok());
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn no_pack_source_panics_on_a_fresh_profile() {
+        let data =
+            std::env::temp_dir().join(format!("tcggym-every-source-{:016x}", tcggym_app::fresh_seed()));
+        let mut app = DesktopApp::new(data.clone());
+        for source in [
+            PackSource::Onepiece,
+            PackSource::GinRummy,
+            PackSource::Folder { path: "/nowhere".into() },
+            PackSource::Private { name: "missing".into() },
+            PackSource::Private { name: "../escape".into() },
+        ] {
+            let _ = app.install(&source);
+        }
+        assert!(app.ensure_pack("gin-rummy").is_ok());
+        assert!(app.ensure_pack("onepiece-ruleset").is_ok());
+        assert!(app.ensure_pack("no-such-game").is_err());
+        let _ = fs::remove_dir_all(data);
     }
 
     #[test]

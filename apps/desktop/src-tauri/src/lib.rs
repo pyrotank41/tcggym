@@ -226,9 +226,12 @@ async fn pick_replay_save_path(app: tauri::AppHandle, s: State<'_, AppState>, de
     Ok(Some(path.display().to_string()))
 }
 
+pub fn do_install(s: &AppState, source: PackSource) -> Res<serde_json::Value> {
+    with_shell(s, |shell| shell.install(&source))
+}
 #[tauri::command]
 fn load_pack(s: State<AppState>, source: PackSource) -> Res<serde_json::Value> {
-    with_shell(&s, |shell| shell.install(&source))
+    do_install(&s, source)
 }
 
 #[tauri::command]
@@ -349,14 +352,17 @@ fn save_recovery(s: State<AppState>, game_id: u32) -> Res<SaveInfo> {
 fn save_game(s: State<AppState>, game_id: u32) -> Res<SaveInfo> {
     if game_id < hub::HUB_ID { do_save_game(&s, game_id) } else { with_shell(&s, |shell| shell.save(game_id)) }
 }
-#[tauri::command]
-fn list_saves(s: State<AppState>) -> Res<Vec<SaveInfo>> {
-    with_shell(&s, |shell| {
+pub fn do_all_saves(s: &AppState) -> Res<Vec<SaveInfo>> {
+    with_shell(s, |shell| {
         let mut all = shell.app.list_saves()?;
         all.extend(shell.scans());
         all.sort_by(|a, b| b.modified.cmp(&a.modified).then(b.id.cmp(&a.id)));
         Ok(all)
     })
+}
+#[tauri::command]
+fn list_saves(s: State<AppState>) -> Res<Vec<SaveInfo>> {
+    do_all_saves(&s)
 }
 #[tauri::command]
 fn delete_save(s: State<AppState>, save_id: String) -> Res<()> {
@@ -373,14 +379,17 @@ fn load_game(s: State<AppState>, save_id: String) -> Res<GameSnapshot> {
 fn export_replay(s: State<AppState>, game_id: u32, dest: Option<String>) -> Res<String> {
     if game_id < hub::HUB_ID { do_export_replay(&s, game_id, dest) } else { with_shell(&s, |shell| shell.export(game_id, dest.as_deref())) }
 }
-#[tauri::command]
-fn list_replays(s: State<AppState>) -> Res<Vec<ReplayListing>> {
-    with_shell(&s, |shell| {
+pub fn do_all_replays(s: &AppState) -> Res<Vec<ReplayListing>> {
+    with_shell(s, |shell| {
         let mut all = shell.app.list_replays()?;
         all.extend(shell.archives());
         all.sort_by(|a, b| b.modified.cmp(&a.modified).then(b.id.cmp(&a.id)));
         Ok(all)
     })
+}
+#[tauri::command]
+fn list_replays(s: State<AppState>) -> Res<Vec<ReplayListing>> {
+    do_all_replays(&s)
 }
 #[tauri::command]
 fn open_replay(s: State<AppState>, source: ReplaySource) -> Res<serde_json::Value> {
@@ -553,6 +562,44 @@ mod tests {
         let dest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/desktop-test-scratch/raw-paths/out.json").display().to_string();
         assert!(do_export_replay(&s, id, Some(dest.clone())).unwrap_err().contains("not chosen"));
         assert!(!std::path::Path::new(&dest).exists());
+    }
+
+    /// What the interface asks for on first launch, in order: private packs, then every bundled game
+    /// for the home screen tiles (`Home.tsx`), saved games, replays and the card list status. 0.2.1
+    /// aborted here on every Mac because installing bundled Gin Rummy hit `unreachable!()`.
+    fn first_launch(s: &AppState) {
+        let private = do_list_private_packs(s).unwrap();
+        let mut sources = vec![PackSource::Onepiece, PackSource::GinRummy];
+        sources.extend(private.into_iter().map(|p| PackSource::Private { name: p.name }));
+        for source in sources {
+            let bundled = matches!(source, PackSource::Onepiece | PackSource::GinRummy);
+            let result = do_install(s, source.clone());
+            assert!(!bundled || result.is_ok(), "{source:?}: {result:?}");
+        }
+        do_all_saves(s).unwrap();
+        do_all_replays(s).unwrap();
+        with_shell(s, |shell| Ok(card_data::status(shell))).unwrap();
+    }
+
+    #[test]
+    fn first_and_second_launch_with_an_empty_data_folder_load_every_bundled_game() {
+        let dir = std::env::temp_dir().join(format!("tcggym-first-launch-{:016x}", tcggym_app::fresh_seed()));
+        assert!(!dir.exists());
+        let s = AppState(Mutex::new(DesktopApp::new(dir.clone())));
+        first_launch(&s);
+        let tiles: Vec<String> = [PackSource::Onepiece, PackSource::GinRummy]
+            .into_iter()
+            .map(|source| do_install(&s, source).unwrap()["pack_id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(tiles, ["onepiece-ruleset", "gin-rummy"]);
+        drop(s);
+        // Second start on the folder the first one left behind.
+        first_launch(&AppState(Mutex::new(DesktopApp::new(dir.clone()))));
+        // An older profile layout: bundled game copies and a private pack folder already present.
+        std::fs::create_dir_all(dir.join("bundled-games/gin-rummy")).unwrap();
+        std::fs::create_dir_all(dir.join("private-packs/empty-pack")).unwrap();
+        first_launch(&AppState(Mutex::new(DesktopApp::new(dir.clone()))));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

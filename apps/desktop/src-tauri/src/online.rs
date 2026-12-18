@@ -362,12 +362,14 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             let game = Arc::new(Game::load(&files).map_err(|e| e.to_string())?);
             let (listener, seat) = LocalRoom::open(files.clone(), deck).await?;
             let mut reply = registry.register(seat, Arc::new(RoomCatalog { game, files }))?;
-            let id = reply["game_id"].as_u64().unwrap();
+            let id = reply["game_id"].as_u64().ok_or("Missing room ID.")?;
             reply["address"] = json!(listener.address());
             registry.local.insert(id, listener);
             return Ok(reply);
         }
-        Programs | Enter { .. } | History { .. } | Download { .. } => unreachable!(),
+        Programs | Enter { .. } | History { .. } | Download { .. } => {
+            return Err("This room request was already handled.".into())
+        }
         Rematch { id } => {
             let (seat, catalog) = registry.active.get(&id).ok_or("Room closed.")?;
             let catalog = catalog.clone();

@@ -34,14 +34,14 @@ The desktop tag publishes neither the card list nor the pictures. Follow [One Pi
 
 ## Tag a reviewed commit
 
-Update the workspace, app and package versions, lockfiles, seat example and [release notes](../RELEASE_NOTES.md). Restrict tag creation to release maintainers. Run these commands from a clean **public** main checkout after approval.
+Update the workspace, app and package versions, lockfiles, seat example and [release notes](../RELEASE_NOTES.md). Before tagging, build the app and open it with an empty profile, for example `HOME=$(mktemp -d) tcggym.app/Contents/MacOS/tcggym-desktop`. It must keep running for 30 seconds, then start again on the folder it created. CI runs the desktop crate tests, including the first-launch sequence, on macOS. Restrict tag creation to release maintainers. Run these commands from a clean **public** main checkout after approval.
 
 ```sh
 git switch main
 git pull --ff-only
-node scripts/release.mjs check . v0.2.1
-git tag -a v0.2.1 -m "TCGgym 0.2.1"
-git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.2.1
+node scripts/release.mjs check . v0.2.2
+git tag -a v0.2.2 -m "TCGgym 0.2.2"
+git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.2.2
 ```
 
 Never move a release tag. Check the Actions run and [latest release](https://github.com/pyrotank41/tcggym/releases/latest). The Mac ZIP contains a signed, notarized universal app. Windows ships an x64 NSIS installer without Authenticode. Both updater payloads carry version-bound signatures. Tauri verifies the payload signatures in `latest.json`. The release also includes a detached signature for the manifest.
@@ -61,4 +61,4 @@ spctl -a -vv -t execute tcggym.app
 xcrun stapler validate tcggym.app
 ```
 
-Run `node scripts/release.mjs verify downloads v0.2.1` from the checkout. Test a clean install and an update on both platforms before promoting download links.
+Run `node scripts/release.mjs verify downloads v0.2.2` from the checkout. Test a clean install and an update on both platforms before promoting download links.

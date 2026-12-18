@@ -4692,7 +4692,7 @@ dependencies = [
 
 [[package]]
 name = "tcggym-accounts"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "jsonwebtoken",
@@ -4707,7 +4707,7 @@ dependencies = [
 
 [[package]]
 name = "tcggym-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "minisign-verify 0.2.5",
@@ -4721,7 +4721,7 @@ dependencies = [
 
 [[package]]
 name = "tcggym-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde_json",
  "tcggym-engine",
@@ -4729,7 +4729,7 @@ dependencies = [
 
 [[package]]
 name = "tcggym-desktop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -4764,7 +4764,7 @@ dependencies = [
 
 [[package]]
 name = "tcggym-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "semver",
  "serde",
@@ -4774,7 +4774,7 @@ dependencies = [
 
 [[package]]
 name = "tcggym-op-import"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "regex",
  "serde",
@@ -4785,7 +4785,7 @@ dependencies = [
 
 [[package]]
 name = "tcggym-server"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "getrandom 0.4.3",
  "http-body-util",
@@ -4807,7 +4807,7 @@ dependencies = [
 
 [[package]]
 name = "tcggym-wasm"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",

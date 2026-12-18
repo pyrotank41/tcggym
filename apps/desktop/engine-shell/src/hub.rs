@@ -280,7 +280,7 @@ impl Pack {
         let (_, manifest) = files
             .iter_mut()
             .find(|(path, _)| path == "manifest.json")
-            .expect("validated pack manifest");
+            .ok_or("The pack has no manifest.")?;
         let mut m: Value = serde_json::from_str(manifest).map_err(|e| e.to_string())?;
         m["pack_id"] = json!(format!("hub-pack-{hash:016x}"));
         *manifest = m.to_string();
@@ -463,7 +463,7 @@ impl Hub {
         let files = self
             .pack(id)?
             .overlay(&[deck], format, &[], false)?
-            .expect("custom deck creates overlay");
+            .ok_or("Choose a deck from this pack.")?;
         Game::load(&files).map(|_| ()).map_err(|e| e.to_string())
     }
 

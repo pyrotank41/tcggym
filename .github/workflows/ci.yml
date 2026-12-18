@@ -31,6 +31,28 @@ jobs:
       - name: Engine core builds for WebAssembly
         run: ./scripts/check-wasm.sh
 
+  desktop-rust:
+    # The desktop crate's commands, including what the app does on first launch with an empty profile.
+    env:
+      TCGGYM_TEST_FIXTURE: "1"
+    name: Desktop Rust tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm ci
+      - name: Build the interface the app embeds
+        run: npm run build:ui
+      - name: Test
+        run: cargo test --locked -p tcggym-desktop
+
   desktop-ui:
     name: Desktop UI tests
     runs-on: ubuntu-latest

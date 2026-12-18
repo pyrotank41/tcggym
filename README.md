@@ -10,7 +10,7 @@ Made by FinnaTCG and [Karan Kochar](https://karankochar.dev). Published by Solic
 
 ## Get TCGgym
 
-**Version 0.2.1 · One Piece rules 0.1.1 · December 2026**
+**Version 0.2.2 · One Piece rules 0.1.1 · December 2026**
 
 Download the [latest release for Mac or Windows](https://github.com/pyrotank41/tcggym/releases/latest) from GitHub. It's free, with no ads, no paid version and nothing to unlock. We don't sell data.
 

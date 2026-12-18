@@ -468,7 +468,7 @@ impl Accounts {
                         |_| "Could not record the card notice. Check for updates and try again.",
                     )?;
             }
-            Action::Cancel => unreachable!(),
+            Action::Cancel => return Ok(None),
         }
         client.status(&mut session).await
     }

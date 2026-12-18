@@ -43,8 +43,8 @@ impl UpdateState {
     fn rollback(&self, version: &str) -> bool {
         let Ok(mut flow) = self.lock() else { return false };
         if flow.trial.as_ref().is_none_or(|trial| trial.download.update.version != version) { return false; }
-        let trial = flow.trial.take().unwrap();
-        *self.active.lock().unwrap() = trial.previous;
+        let Some(trial) = flow.trial.take() else { return false };
+        *self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = trial.previous;
         flow.failed = Some(version.into());
         true
     }
@@ -227,7 +227,7 @@ pub async fn update_apply(app: AppHandle, state: State<'_, UpdateState>, restart
             return Ok(false);
         };
         let version = download.update.version.clone();
-        let previous = state.active.lock().unwrap().replace(ui);
+        let previous = state.active.lock().map_err(|_| "The updater is unavailable.")?.replace(ui);
         flow.trial = Some(Trial { download, previous });
         version
     };

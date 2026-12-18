@@ -329,7 +329,7 @@ pub async fn card_data(
         Ok(shell.data.clone())
     })?;
     let tar = match action {
-        Action::Status => unreachable!(),
+        Action::Status => return with_shell(&s, |shell| Ok(status(shell))),
         Action::CommunityRemove => None,
         Action::CommunityLink { link } => Some(download_link(&link).await?),
         Action::CommunityFile => {

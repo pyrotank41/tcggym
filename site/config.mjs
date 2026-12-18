@@ -33,7 +33,7 @@ export const hero = {
 
 export const downloads = source + '/releases/latest'
 export const release = {
-  version: '0.2.1',
+  version: '0.2.2',
   latest: downloads,
   mac: {
     url: downloads + '/download/TCGgym-mac-universal.zip',

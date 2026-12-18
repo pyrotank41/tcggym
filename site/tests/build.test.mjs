@@ -190,3 +190,12 @@ test('sign-in is Discord only, cards are open to every signed-in player and the 
   if (trademark) assert.ok(terms.split('<footer>')[0].includes(`<p>${trademark}</p>`))
   for (const page of pages) assert.match(page, /Not affiliated with any card game publisher\./)
 })
+
+test('the security policy allows only the cookie-free Cloudflare Web Analytics beacon and the policy says so', () => {
+  const csp = read('/_headers').match(/Content-Security-Policy: (.+)/)[1].split('; ')
+  assert.ok(csp.includes("default-src 'self'"))
+  assert.ok(csp.includes("script-src 'self' https://static.cloudflareinsights.com"))
+  assert.ok(csp.includes("connect-src 'self' https://cloudflareinsights.com"))
+  assert.equal(csp.filter(rule => rule.includes('https:')).length, 2)
+  assert.match(read('/privacy/index.html'), /We count website visits with Cloudflare Web Analytics, which sets no cookies and does not track you across sites\./)
+})

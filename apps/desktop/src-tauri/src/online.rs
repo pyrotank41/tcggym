@@ -28,6 +28,42 @@ struct Registry {
     active: HashMap<u64, (Seat, Arc<RoomCatalog>)>,
     records: HashMap<u64, tcggym_server::RecordReplay>,
     clocks: HashMap<u64, Checkpoint>,
+    // Where each server's history goes on after a merged page, by the page's last code.
+    history: HashMap<String, [Page; 2]>,
+}
+
+/// One server's place in the merged online history.
+#[derive(Clone, Debug, PartialEq)]
+enum Page {
+    From(Option<String>),
+    Done,
+}
+
+const HISTORY_PAGE: usize = 50;
+
+/// The main server's and the beta server's history pages, newest first, as one page of at most
+/// `HISTORY_PAGE` games. Each server goes on from the last of its own games on this page.
+fn merge_history(pages: [Option<Vec<Value>>; 2], at: &[Page; 2]) -> (Vec<Value>, [Page; 2]) {
+    let mut all: Vec<(usize, Value)> = pages
+        .iter()
+        .enumerate()
+        .flat_map(|(i, page)| page.iter().flatten().map(move |row| (i, row.clone())))
+        .collect();
+    let key = |row: &Value| (row["finished_at"].as_str().map(str::to_owned), row["code"].as_str().map(str::to_owned));
+    all.sort_by(|a, b| key(&b.1).cmp(&key(&a.1)));
+    all.truncate(HISTORY_PAGE);
+    let next = std::array::from_fn(|i| {
+        let shown: Vec<&Value> = all.iter().filter(|(s, _)| *s == i).map(|(_, row)| row).collect();
+        match &pages[i] {
+            None => Page::Done,
+            Some(page) if shown.len() == page.len() && page.len() < HISTORY_PAGE => Page::Done,
+            Some(_) => match shown.last() {
+                Some(row) => Page::From(row["code"].as_str().map(str::to_owned)),
+                None => at[i].clone(),
+            },
+        }
+    });
+    (all.into_iter().map(|(_, row)| row).collect(), next)
 }
 
 // The board counts the clock between referee checkpoints, so an unchanged
@@ -362,14 +398,44 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             ));
         }
         History { before } => {
-            return Ok(Value::Array(
-                tcggym_server::download::history(endpoint(), access.ok_or(SIGN_IN)?, before)
-                    .await?,
-            ));
+            let access = access.ok_or(SIGN_IN)?;
+            let Some(beta) = beta_server(endpoint()) else {
+                return Ok(Value::Array(
+                    tcggym_server::download::history(endpoint(), access, before).await?,
+                ));
+            };
+            // Beta games are kept by the beta server: list both, newest first.
+            let at = match &before {
+                None => [Page::From(None), Page::From(None)],
+                Some(code) => rooms.0.lock().await.history.get(code).cloned().unwrap_or_else(|| {
+                    [Page::From(Some(code.clone())), Page::From(Some(code.clone()))]
+                }),
+            };
+            let page = |address: &'static str, at: Page| async move {
+                match at {
+                    Page::From(before) => Some(tcggym_server::download::history(address, access, before).await),
+                    Page::Done => None,
+                }
+            };
+            let (main, beta) = tokio::join!(page(endpoint(), at[0].clone()), page(beta, at[1].clone()));
+            // The main history decides; without the beta server, show the main games.
+            let main = main.transpose()?;
+            let (rows, next) = merge_history([main, beta.and_then(Result::ok)], &at);
+            if let Some(last) = rows.last().and_then(|row| row["code"].as_str()) {
+                rooms.0.lock().await.history.insert(last.to_owned(), next);
+            }
+            return Ok(Value::Array(rows));
         }
         Download { code, dest } => {
-            let bytes =
-                tcggym_server::download::fetch(endpoint(), access.ok_or(SIGN_IN)?, &code).await?;
+            let access = access.ok_or(SIGN_IN)?;
+            let bytes = match tcggym_server::download::fetch(endpoint(), access, &code).await {
+                Ok(bytes) => bytes,
+                // A beta game's replay is on the beta server.
+                Err(error) => match beta_server(endpoint()) {
+                    Some(beta) => tcggym_server::download::fetch(beta, access, &code).await.map_err(|_| error)?,
+                    None => return Err(error.into()),
+                },
+            };
             with_shell(s, |shell| shell.save_download(&dest, &bytes))?;
             return Ok(Value::Null);
         }
@@ -627,6 +693,33 @@ mod tests {
     use Action::*;
     use tcggym_app::dto::PackSource;
     use tcggym_server::host::Server;
+
+    #[test]
+    fn online_history_merges_beta_games_newest_first_and_pages_each_server() {
+        let rows = |prefix: &str, times: &[u32]| {
+            let row = |t: &u32| json!({"code": format!("{prefix}{t:03}"), "finished_at": format!("2027-01-01T00:{t:03}")});
+            times.iter().map(row).collect::<Vec<_>>()
+        };
+        let codes = |page: &[Value]| page.iter().map(|r| r["code"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let start = [Page::From(None), Page::From(None)];
+        // 50 of 60 main games and 3 beta games: the first page interleaves them by time.
+        let main: Vec<u32> = (10..60).rev().map(|t| t * 2).collect();
+        let (page, next) = merge_history([Some(rows("M", &main)), Some(rows("B", &[101, 51, 1]))], &start);
+        let shown = codes(&page);
+        assert_eq!(shown.len(), HISTORY_PAGE);
+        assert_eq!(shown[0], "M118");
+        assert!(shown.contains(&"B101".into()) && shown.contains(&"B051".into()));
+        assert!(!shown.contains(&"B001".into()));
+        let last_main = shown.iter().rev().find(|c| c.starts_with('M')).cloned();
+        assert_eq!(next, [Page::From(last_main), Page::From(Some("B051".into()))]);
+        // A server whose last games were all shown is done; no beta server leaves the main history.
+        let (page, next) = merge_history([Some(rows("M", &[4, 2])), Some(rows("B", &[3]))], &start);
+        assert_eq!(codes(&page), ["M004", "B003", "M002"]);
+        assert_eq!(next, [Page::Done, Page::Done]);
+        let (page, next) = merge_history([Some(rows("M", &[4])), None], &start);
+        assert_eq!(codes(&page), ["M004"]);
+        assert_eq!(next, [Page::Done, Page::Done]);
+    }
 
     #[test]
     fn room_and_replay_address_matches_the_build_switch() {

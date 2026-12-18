@@ -1,0 +1,73 @@
+/* The 0.3 play flow: Play tab modes, the three steps and the opponent panel. Shell styles stay in table-room.css. */
+.play-flow { display: flex; flex-direction: column; gap: 14px; }
+.play-flow-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.play-flow-head h2 { margin: 0; font-size: 1.25rem; font-weight: 700; }
+.play-back, .play-step-back { color: #d9c8ff; font-weight: 600; }
+.play-back:hover, .play-step-back:hover { color: #ff9fd2; }
+
+.play-trail { display: flex; align-items: center; gap: 12px; font-size: .9rem; color: #c6bfd8; }
+.play-trail ol { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.play-trail li { display: inline-flex; align-items: center; gap: 4px; }
+.play-trail li[aria-current] { color: #f1e9ff; font-weight: 600; }
+.play-trail-pick { color: #ff9fd2; text-decoration: underline; text-underline-offset: 3px; }
+
+.play-step { display: flex; flex-direction: column; gap: 10px; }
+.play-step-in { animation: play-slide-in .2s ease-out; }
+.play-step-in-back { animation: play-slide-back .2s ease-out; }
+@keyframes play-slide-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
+@keyframes play-slide-back { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .play-step-in, .play-step-in-back { animation: none; } }
+
+.play-formats { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.play-formats > .play-divider, .play-formats > details, .play-formats > [data-testid="format-notes"] { grid-column: 1 / -1; }
+.play-divider { display: flex; align-items: center; gap: 10px; margin-top: 6px; color: #c6bfd8; font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; }
+.play-divider::after { content: ""; flex: 1; height: 1px; background: #4a3f62; }
+
+.play-pick { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 12px 14px; text-align: left;
+  border: 1px solid #4a3f62; border-radius: 10px; background: rgba(42, 32, 64, .72); color: #f1e9ff; cursor: pointer; }
+.play-pick:hover { border-color: #b58cff; }
+.play-pick[aria-pressed="true"] { border-color: #ff9fd2; box-shadow: 0 0 0 2px rgba(255, 159, 210, .35); }
+.play-pick[aria-disabled="true"] { opacity: .45; cursor: not-allowed; filter: grayscale(.4); }
+.play-pick:focus-visible, .play-chip:focus-visible, .play-view:focus-visible { outline: 2px solid #ff9fd2; outline-offset: 2px; }
+.play-more { justify-self: start; color: #d9c8ff; text-decoration: underline; text-underline-offset: 3px; font-size: .9rem; }
+.play-blocked { font-size: .75rem; color: #ffb3c7; }
+
+.play-decklist { display: flex; flex-direction: column; gap: 8px; }
+.play-search { max-width: 360px; }
+.play-decklist ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.play-deck-row { position: relative; }
+.play-deck-row .play-pick { padding-right: 96px; }
+.play-view { position: absolute; top: 10px; right: 10px; font-size: .8rem; color: #ff9fd2; text-decoration: underline; text-underline-offset: 3px; }
+.play-note { padding: 8px 12px; border-radius: 8px; border: 1px solid #7a5a96; background: rgba(122, 90, 150, .18); font-size: .9rem; }
+
+.play-opponent { display: flex; flex-direction: column; gap: 12px; }
+.play-subhead { margin: 4px 0 0; font-size: 1rem; font-weight: 700; }
+.play-field { display: flex; flex-direction: column; gap: 4px; max-width: 320px; font-size: .9rem; }
+.play-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.play-chips-label { min-width: 72px; font-size: .9rem; color: #c6bfd8; }
+.play-chip { padding: 6px 12px; border: 1px solid #4a3f62; border-radius: 999px; background: rgba(42, 32, 64, .72); color: #f1e9ff; font-size: .875rem; }
+.play-chip[aria-checked="true"] { border-color: #ff9fd2; background: rgba(255, 159, 210, .16); }
+.play-bottom { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-top: 8px; padding-top: 12px; border-top: 1px solid #3a3150; }
+.play-main { min-width: 160px; }
+.play-advanced summary { cursor: pointer; color: #c6bfd8; font-size: .9rem; }
+
+.play-continue { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid #4a3f62; border-radius: 10px; background: rgba(42, 32, 64, .5); }
+.play-continue-item { padding: 6px 10px; border-radius: 8px; background: rgba(181, 140, 255, .16); color: #f1e9ff; font-size: .875rem; }
+.play-continue-item:disabled { opacity: .5; }
+.play-preview .coming-soon-body { display: flex; flex-direction: column; gap: 10px; }
+.play-bounty-strip { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 8px; background: rgba(42, 32, 64, .72); }
+.play-locked { padding: 12px; border: 1px dashed #5a4f72; border-radius: 10px; color: #c6bfd8; }
+
+/* Play tab: the mode grid and the apps panel. */
+.play-tab { display: flex; flex-direction: column; gap: 18px; }
+.play-modes { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.play-mode { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-height: 96px; padding: 16px; text-align: left;
+  border: 1px solid #4a3f62; border-radius: 12px; background: rgba(42, 32, 64, .72); color: #f1e9ff; }
+.play-mode:hover:not([aria-disabled="true"]) { border-color: #ff9fd2; }
+.play-mode[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.play-mode strong { font-size: 1.05rem; }
+.play-mode span { font-size: .85rem; color: #c6bfd8; }
+.play-apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.play-friend-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.play-classic { display: flex; align-items: center; gap: 10px; margin-top: 22px; color: #c6bfd8; font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; }
+.play-classic::after { content: ""; flex: 1; height: 1px; background: #4a3f62; }

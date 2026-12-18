@@ -1,0 +1,241 @@
+//! Web pages the app opens in the system browser, and the Apps list.
+//!
+//! The page names a full address. It opens only if it is one of the fixed pages below, a page on
+//! tcggym.org, or a link in the Apps list this app last loaded from tcggym.org. Everything else is
+//! refused, so a page script cannot open other sites, local files or other programs. The interface
+//! keeps the fixed pages in `src/lib/links.ts`.
+//!
+//! The Apps list is `https://tcggym.org/apps.json`, reviewed and published with the website, so
+//! listings change without a release and the makers' own words stay out of this source:
+//!
+//! ```json
+//! {"version": 1, "apps": [{"id": "example", "name": "Example", "maker": "Example Inc.",
+//!   "games": ["onepiece"], "description": "In the maker's words.",
+//!   "action": {"label": "Join the waitlist", "link": "https://example.com/"}}]}
+//! ```
+//!
+//! `games` holds game IDs (`onepiece`, `gin-rummy`) or `any`. An entry that breaks a rule is left out.
+use crate::Res;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, sync::Mutex};
+use url::Url;
+
+pub const ALLOWED: &[&str] = &[
+    "https://github.com/pyrotank41/tcggym/blob/main/docs/SEAT_API.md",
+    "https://github.com/pyrotank41/tcggym/blob/main/docs/PROGRAM_EXAMPLE.md",
+    "https://tcggym.org/",
+];
+/// Every page on the website may open.
+const SITE: &str = "tcggym.org";
+pub const DIRECTORY: &str = "https://tcggym.org/apps.json";
+const MAX_DIRECTORY_BYTES: usize = 64 * 1024;
+const MAX_APPS: usize = 50;
+
+const REFUSED: &str = "This link can't be opened from TCGgym.";
+const UNAVAILABLE: &str = "Couldn't load the apps list. Check your connection and try again.";
+
+/// Links in the Apps list last loaded. Only the native side fills it.
+static LISTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// A plain https address in normal form, with a dotted host and no user, password or port.
+fn https(link: &str) -> Option<Url> {
+    let url = Url::parse(link).ok()?;
+    (url.scheme() == "https"
+        && url.host_str().is_some_and(|h| h.contains('.'))
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.as_str() == link)
+        .then_some(url)
+}
+
+/// The address to open, if the app may open it.
+pub fn allowed(link: &str) -> Res<Url> {
+    let url = https(link).ok_or(REFUSED)?;
+    let listed = || LISTED.lock().is_ok_and(|set| set.contains(link));
+    if ALLOWED.contains(&link) || url.host_str() == Some(SITE) || listed() {
+        Ok(url)
+    } else {
+        Err(REFUSED.into())
+    }
+}
+
+#[tauri::command]
+pub async fn open_link(url: String) -> Res<()> {
+    let url = allowed(&url)?;
+    tokio::task::spawn_blocking(move || open::that(url.as_str()))
+        .await
+        .map_err(|_| "Could not open the link.")?
+        .map_err(|_| "Could not open the link.".into())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppAction {
+    pub label: String,
+    pub link: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppListing {
+    pub id: String,
+    pub name: String,
+    pub maker: String,
+    pub games: Vec<String>,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<AppAction>,
+}
+
+fn text_ok(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
+}
+
+fn tag_ok(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() <= 40 && tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+impl AppListing {
+    fn valid(&self) -> bool {
+        tag_ok(&self.id)
+            && text_ok(&self.name, 60)
+            && text_ok(&self.maker, 60)
+            && text_ok(&self.description, 400)
+            && !self.games.is_empty()
+            && self.games.len() <= 10
+            && self.games.iter().all(|g| tag_ok(g))
+            && self.action.as_ref().is_none_or(|a| text_ok(&a.label, 40) && https(&a.link).is_some())
+    }
+}
+
+/// Reads the Apps list. A wrong version or shape is an error; a single bad entry is left out.
+pub fn parse_directory(body: &[u8]) -> Res<Vec<AppListing>> {
+    #[derive(Deserialize)]
+    struct Directory {
+        version: u32,
+        apps: Vec<serde_json::Value>,
+    }
+    if body.len() > MAX_DIRECTORY_BYTES {
+        return Err(UNAVAILABLE.into());
+    }
+    let directory: Directory = serde_json::from_slice(body).map_err(|_| UNAVAILABLE)?;
+    if directory.version != 1 {
+        return Err(UNAVAILABLE.into());
+    }
+    let mut ids = BTreeSet::new();
+    Ok(directory
+        .apps
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value::<AppListing>(entry).ok())
+        .filter(|app| app.valid() && ids.insert(app.id.clone()))
+        .take(MAX_APPS)
+        .collect())
+}
+
+/// Remembers the list's links, so `open_link` opens them.
+fn remember(apps: &[AppListing]) {
+    if let Ok(mut set) = LISTED.lock() {
+        set.clear();
+        set.extend(apps.iter().filter_map(|a| a.action.as_ref()).map(|a| a.link.clone()));
+    }
+}
+
+/// The Apps list from tcggym.org. Offline or on any failure the page shows only what comes with the app.
+#[tauri::command]
+pub async fn apps_directory() -> Res<Vec<AppListing>> {
+    let client = crate::art::client_builder().https_only(true).build().map_err(|_| UNAVAILABLE)?;
+    let response = client.get(DIRECTORY).send().await.map_err(|_| UNAVAILABLE)?;
+    if !response.status().is_success()
+        || response.content_length().is_some_and(|n| n > MAX_DIRECTORY_BYTES as u64)
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    let body = response.bytes().await.map_err(|_| UNAVAILABLE)?;
+    let apps = parse_directory(&body)?;
+    remember(&apps);
+    Ok(apps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn opens_only_the_listed_https_pages_and_the_website() {
+        for link in ALLOWED.iter().copied().chain(["https://tcggym.org/download/", "https://tcggym.org/apps/x?y=1"]) {
+            assert_eq!(allowed(link).unwrap().as_str(), link);
+        }
+        for link in [
+            "",
+            "https://example.com/",
+            "http://tcggym.org/",
+            "https://tcggym.org",
+            "https://tcggym.org:8443/",
+            "https://user@tcggym.org/",
+            "https://tcggym.org.example.com/",
+            "https://evil-tcggym.org/",
+            "HTTPS://TCGGYM.ORG/",
+            " https://tcggym.org/",
+            "https://tcggym.org/ ",
+            "https://tcggym.org/a/../b",
+            "https://github.com/pyrotank41/tcggym/blob/main/docs/SEAT_API.md/../../../../evil",
+            "https://github.com/someone-else/tcggym/blob/main/docs/SEAT_API.md",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "tcggym://open",
+            "/Applications/Calculator.app",
+        ] {
+            assert!(allowed(link).is_err(), "{link}");
+        }
+    }
+
+    #[test]
+    fn every_fixed_page_is_https_with_a_host() {
+        for link in ALLOWED {
+            assert!(https(link).is_some(), "{link}");
+        }
+        assert!(https(DIRECTORY).is_some_and(|u| u.host_str() == Some(SITE)));
+    }
+
+    fn app(id: &str, link: &str) -> serde_json::Value {
+        json!({"id": id, "name": "Example", "maker": "Example Inc.", "games": ["onepiece"],
+            "description": "In the maker's words.", "action": {"label": "Join the waitlist", "link": link}})
+    }
+
+    #[test]
+    fn the_apps_list_keeps_good_entries_and_its_links_open() {
+        let body = json!({"version": 1, "apps": [
+            app("example", "https://example.com/waitlist/"),
+            app("example", "https://example.com/duplicate/"),
+            app("Bad ID", "https://example.com/"),
+            app("plain-link", "http://example.com/"),
+            app("odd-link", "https://example.com:9000/"),
+            {"id": "no-action", "name": "Quiet", "maker": "Me", "games": ["any"], "description": "No link."},
+            {"id": "no-games", "name": "X", "maker": "Me", "games": [], "description": "x"},
+            {"id": "long", "name": "x".repeat(61), "maker": "Me", "games": ["any"], "description": "x"},
+            {"id": "control", "name": "a\u{7}b", "maker": "Me", "games": ["any"], "description": "x"},
+            "not an object",
+        ]});
+        let apps = parse_directory(body.to_string().as_bytes()).unwrap();
+        assert_eq!(apps.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["example", "no-action"]);
+        assert!(allowed("https://example.com/waitlist/").is_err(), "not before the list is loaded");
+        remember(&apps);
+        assert!(allowed("https://example.com/waitlist/").is_ok());
+        assert!(allowed("https://example.com/duplicate/").is_err());
+        assert!(allowed("https://example.com/").is_err());
+        // A newer list replaces the old links.
+        remember(&[]);
+        assert!(allowed("https://example.com/waitlist/").is_err());
+    }
+
+    #[test]
+    fn a_wrong_apps_list_is_an_error() {
+        for body in ["", "[]", "{}", r#"{"version": 2, "apps": []}"#, r#"{"version": 1, "apps": {}}"#] {
+            assert!(parse_directory(body.as_bytes()).is_err(), "{body}");
+        }
+        let big = json!({"version": 1, "apps": [], "pad": "x".repeat(MAX_DIRECTORY_BYTES)});
+        assert!(parse_directory(big.to_string().as_bytes()).is_err());
+        let many = json!({"version": 1, "apps": (0..80).map(|i| app(&format!("app-{i}"), "https://example.com/")).collect::<Vec<_>>()});
+        assert_eq!(parse_directory(many.to_string().as_bytes()).unwrap().len(), MAX_APPS);
+    }
+}

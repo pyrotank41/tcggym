@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeClient } from "./fake.ts";
-import type { GameSnapshot } from "./types.ts";
+import type { GameSnapshot, HubRequest, HubUpdate } from "./types.ts";
 
 const req = { pack_id: "fake-pack", decks: ["ash", "moss"], human_seat: 0 };
 
@@ -92,5 +92,47 @@ describe("FakeClient follows the engine-client contract", () => {
     await expect(c.replayFrame(r.replay_id, r.total_steps + 1, 0)).rejects.toThrow();
     await c.deleteSave(info.id);
     expect(await c.listSaves()).toEqual([]);
+  });
+
+  const hubReq = (mode: HubRequest["hub"]["mode"], extra: Partial<HubRequest["hub"]> = {}): HubRequest =>
+    ({ ...req, hub: { match_id: `m-${mode}`, mode, level: "regular", custom_decks: [], format: "standard", ...extra } });
+  const isHandover = (u: HubUpdate) => "handover" in u;
+
+  it("solo never hands over: the view follows the deciding seat and no program moves", async () => {
+    const c = new FakeClient();
+    let u = await c.startHub(hubReq("solo"));
+    const seats = new Set<number>();
+    for (let n = 0; n < 400 && !isHandover(u) && u.status !== "over"; n++) {
+      expect(u.status).toBe("your-move");
+      expect(u.hub?.mode).toBe("solo");
+      seats.add(u.human_seat);
+      await expect(c.programMove(u.game_id)).rejects.toThrow();
+      const l = u.observation.view.legal_choices;
+      u = await c.chooseHub!(u.game_id, l[n % l.length]!);
+    }
+    expect(isHandover(u)).toBe(false);
+    expect(seats.size).toBe(2);
+  });
+
+  it("pass and play names the seats and the handover says who plays", async () => {
+    const c = new FakeClient();
+    const u = await c.startHub(hubReq("friend", { player_names: ["Fina", "Karan"] }));
+    expect(isHandover(u) && u.hub).toEqual({ match_id: "m-friend", mode: "friend", player_names: ["Fina", "Karan"] });
+    const s = await c.revealSeat(u.game_id);
+    expect(s.hub?.player_names).toEqual(["Fina", "Karan"]);
+    await expect(c.startHub(hubReq("friend", { match_id: "long", player_names: ["x".repeat(25)] }))).rejects.toThrow(/name/);
+  });
+
+  it("a save lists its mode, level, format and leaders, and Continue resumes the same mode", async () => {
+    const c = new FakeClient();
+    const first = await c.startHub(hubReq("solo"));
+    if (isHandover(first)) throw new Error("solo never hands over");
+    const info = await c.saveGame(first.game_id);
+    expect(info).toMatchObject({ mode: "solo", level: "regular", format: "standard", leaders: ["ash leader", "moss leader"] });
+    expect((await c.listSaves())[0]).toMatchObject({ mode: "solo" });
+    const back = await c.loadHub!(info.id);
+    expect(!isHandover(back) && back.hub?.mode).toBe("solo");
+    const plain = await c.startGame(req);
+    expect((await c.saveGame(plain.game_id)).mode).toBeUndefined();
   });
 });

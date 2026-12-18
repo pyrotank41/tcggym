@@ -9,8 +9,10 @@ primary_region = "ord"
 
 [env]
   TCGGYM_ROOM_HOSTED = "1"
-  # Game records off: no database. Rooms live in memory and end when the machine stops.
-  TCGGYM_ROOM_RECORDS = "off"
+  # Beta game records: the game_beta schema with its own login and writer lock, apart from
+  # the main records and never in statistics. TCGGYM_DATABASE_URL is a Fly secret.
+  TCGGYM_ROOM_RECORDS = "beta"
+  TCGGYM_DATABASE_CA_FILE = "/etc/tcggym-ca.crt"
   TCGGYM_CARD_RELEASES = "/srv/card-releases"
   # The beta rules release, unpacked (see context.sh).
   TCGGYM_ROOM_PACKS = "/srv/rules/beta"

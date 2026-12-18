@@ -222,7 +222,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
       const score = winner === null ? 0.5 : Number(winner === s.human_seat);
       profile?.getState().finish({
         id: s.hub.match_id, rulesVersion: s.hub.rules_version ?? pack.pack_version, format: s.hub.format, game: pack.game, packId: pack.pack_id, date: Date.now(), mode: s.hub.mode, level: s.hub.level,
-        leaders: s.leaders ?? [], score,
+        leaders: s.leaders ?? [], score, humanSeat: s.human_seat, firstSeat: s.observation.first_seat,
         result: winner === null ? "Draw" : s.hub.mode === "friend" ? `Player ${winner + 1} wins` : score === 1 ? "Win" : "Loss",
       });
       await persistReplay(s);
@@ -242,7 +242,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
       const title = winner === null ? "Draw" : s.hub?.mode === "friend" ? "Player " + (winner + 1) + " wins" : score ? "Win" : "Loss";
       if (s.hub) profile?.getState().finish({
         id: s.hub.match_id, rulesVersion: s.hub.rules_version ?? pack.pack_version, format: s.hub.format, game: pack.game, packId: pack.pack_id, date: Date.now(), mode: s.hub.mode,
-        level: s.hub.level, leaders: [], score, result: title,
+        level: s.hub.level, leaders: s.leaders ?? [], score, result: title, humanSeat: s.human_seat, firstSeat: s.observation.first_seat,
       });
       const slot = saveSlot;
       const recoveryId = recovery.stop();

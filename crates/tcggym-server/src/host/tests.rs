@@ -1120,7 +1120,7 @@ fn rooms_without_resource_variants_keep_the_engine_identity_the_hosted_referee_a
             catalog.game.ruleset.deck_rules.default_format
         );
     }
-    // An invented test format with a resource variant: its rooms name this app version.
+    // An invented test format with a resource variant: its rooms name the variant identity.
     let base = server.catalogs.iter().find(|c| c.original).unwrap();
     let mut files = (*base.files).clone();
     files.push((
@@ -1134,7 +1134,12 @@ fn rooms_without_resource_variants_keep_the_engine_identity_the_hosted_referee_a
     let game = Game::load(&for_format(&files, Some("variant-test")).unwrap()).unwrap();
     let manifest = Manifest::new(&game);
     assert_eq!(manifest.format_id(), Some("variant-test"));
-    assert_eq!(manifest.engine, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        manifest.engine,
+        wire_engine(env!("CARGO_PKG_VERSION"), true),
+        "the variant identity"
+    );
+    assert_eq!(manifest.engine, "0.2.3");
 }
 
 fn example_list() -> Deck {
@@ -1616,6 +1621,116 @@ async fn personal_downloads_are_private_complete_and_portable() {
             );
         }
     }
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn beta_records_stay_apart_from_the_main_records() {
+    let url = std::env::var("TCGGYM_TEST_BETA_DATABASE_URL").unwrap();
+    let ca = std::fs::read(std::env::var_os("TCGGYM_TEST_CA").unwrap()).unwrap();
+    let beta = || {
+        let mut server = Server::public_packs().unwrap();
+        server.gate = Gate::Fixture(players());
+        server
+    };
+    // Each referee only takes its own login.
+    assert!(beta().postgres(&url, Some(&ca)).await.is_err());
+    let main_url = std::env::var("TCGGYM_TEST_DATABASE_URL").unwrap();
+    assert!(
+        beta()
+            .postgres_records(&main_url, Some(&ca), Records::Beta)
+            .await
+            .is_err()
+    );
+    // Both writers run at once, each holding its own lock; a second beta writer is refused.
+    let main = account_server().await;
+    let server = beta()
+        .postgres_records(&url, Some(&ca), Records::Beta)
+        .await
+        .unwrap();
+    assert!(
+        beta()
+            .postgres_records(&url, Some(&ca), Records::Beta)
+            .await
+            .is_err()
+    );
+    let (address, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let a = Seat::enter_room(
+        &address,
+        game,
+        Deck::Registered("test-red".into()),
+        None,
+        None,
+        Some("fixture-0"),
+        RoomOptions::default(),
+    )
+    .await
+    .unwrap();
+    let code = a.code().to_owned();
+    let b = Seat::enter_as(
+        &address,
+        game,
+        "test-green".into(),
+        Some(code.clone()),
+        None,
+        Some("fixture-1"),
+    )
+    .await
+    .unwrap();
+    let generation = a.status().await.unwrap().generation;
+    a.ready(generation).await.unwrap();
+    b.ready(generation).await.unwrap();
+    a.concede(a.read().await.unwrap().unwrap().revision)
+        .await
+        .unwrap();
+    // Saved with history and a replay, like any game.
+    for viewer in [0, 1] {
+        let access = format!("fixture-{viewer}");
+        let history = download::history(&address, &access, None).await.unwrap();
+        assert!(history.iter().any(|h| h["code"] == code.as_str()));
+        let bytes = download::fetch(&address, &access, &code).await.unwrap();
+        assert_eq!(download::Replay::open(&bytes).unwrap().details.seat, viewer);
+    }
+    // Marked beta, and never in the main records.
+    let beta_db = &server.store.as_ref().unwrap().db;
+    let marked = beta_db
+        .query_one(
+            "select (select beta from game_beta.matches where id=$1),
+                    (select beta from game_beta.summaries where match_id=$1)",
+            &[&code],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (marked.get::<_, bool>(0), marked.get::<_, bool>(1)),
+        (true, true)
+    );
+    let main_db = &main.store.as_ref().unwrap().db;
+    let counted = main_db
+        .query_one(
+            "select (select count(*) from game.matches where id=$1)
+                  + (select count(*) from game.summaries where match_id=$1)",
+            &[&code],
+        )
+        .await
+        .unwrap();
+    assert_eq!(counted.get::<_, i64>(0), 0);
+    // Neither login can read the other's records.
+    assert!(
+        beta_db
+            .query("select 1 from game.matches", &[])
+            .await
+            .is_err()
+    );
+    assert!(
+        main_db
+            .query("select 1 from game_beta.matches", &[])
+            .await
+            .is_err()
+    );
     task.abort();
     let _ = task.await;
 }
@@ -3534,10 +3649,17 @@ async fn concurrent_rooms_commit_in_order_and_rebuild_exactly() {
 
 #[tokio::test]
 async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
-    let project = || tcggym_accounts::Project::new("localtest", "sb_publishable_localtest").unwrap();
+    let project =
+        || tcggym_accounts::Project::new("localtest", "sb_publishable_localtest").unwrap();
     // Records off needs account checks; a hosted referee needs records or records off.
     assert!(Server::public_packs().unwrap().without_records().is_err());
-    assert!(Server::public_packs().unwrap().verified(project()).hosted(10, 32).is_err());
+    assert!(
+        Server::public_packs()
+            .unwrap()
+            .verified(project())
+            .hosted(10, 32)
+            .is_err()
+    );
     let server = Server::public_packs()
         .unwrap()
         .verified(project())
@@ -3546,7 +3668,9 @@ async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
         .hosted(10, 32)
         .unwrap();
     let (addr, _) = listen(&server, 0).await;
-    let health = reqwest::get(format!("http://{addr}/healthz")).await.unwrap();
+    let health = reqwest::get(format!("http://{addr}/healthz"))
+        .await
+        .unwrap();
     assert_eq!(health.status(), Status::OK);
     assert_eq!(health.text().await.unwrap(), "true");
     let game = server.game("onepiece-ruleset").unwrap().clone();
@@ -3561,7 +3685,12 @@ async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
         program: None,
     };
     let admit = |bytes: Vec<u8>| serde_json::from_slice::<Admission>(&bytes).unwrap();
-    let host = admit(server.handle(enter(None), Some("one".into())).await.unwrap());
+    let host = admit(
+        server
+            .handle(enter(None), Some("one".into()))
+            .await
+            .unwrap(),
+    );
     let guest = admit(
         server
             .handle(enter(Some(host.key.code.clone())), Some("two".into()))
@@ -3572,7 +3701,12 @@ async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
     for (seat, owner) in seats {
         let status: RoomStatus = serde_json::from_slice(
             &server
-                .handle(Request::Status { key: seat.key.clone() }, Some(owner.into()))
+                .handle(
+                    Request::Status {
+                        key: seat.key.clone(),
+                    },
+                    Some(owner.into()),
+                )
                 .await
                 .unwrap(),
         )
@@ -3591,13 +3725,17 @@ async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
             .unwrap();
     }
     let read = |seat: &Admission, owner: &str| {
-        let request = Request::Read { key: seat.key.clone() };
+        let request = Request::Read {
+            key: seat.key.clone(),
+        };
         let owner = Some(owner.to_owned());
         let server = server.clone();
         async move {
-            serde_json::from_slice::<Option<Position>>(&server.handle(request, owner).await.unwrap())
-                .unwrap()
-                .unwrap()
+            serde_json::from_slice::<Option<Position>>(
+                &server.handle(request, owner).await.unwrap(),
+            )
+            .unwrap()
+            .unwrap()
         }
     };
     // More moves than a hosted room with records keeps in memory.
@@ -3607,50 +3745,97 @@ async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
             let position = read(seat, owner).await;
             if let Some(&choice) = position.observation.view.legal_choices.first() {
                 id += 1;
-                let command = Command { id, revision: position.revision, decision: Decision::Choose(choice) };
+                let command = Command {
+                    id,
+                    revision: position.revision,
+                    decision: Decision::Choose(choice),
+                };
                 server
-                    .handle(Request::Play { key: seat.key.clone(), command }, Some(owner.into()))
+                    .handle(
+                        Request::Play {
+                            key: seat.key.clone(),
+                            command,
+                        },
+                        Some(owner.into()),
+                    )
                     .await
                     .unwrap();
             }
         }
     }
     let last = read(&host, "one").await;
-    let command = Command { id: id + 1, revision: last.revision, decision: Decision::Concede };
+    let command = Command {
+        id: id + 1,
+        revision: last.revision,
+        decision: Decision::Concede,
+    };
     server
-        .handle(Request::Play { key: host.key.clone(), command }, Some("one".into()))
+        .handle(
+            Request::Play {
+                key: host.key.clone(),
+                command,
+            },
+            Some("one".into()),
+        )
         .await
         .unwrap();
     // The whole game stays reviewable, but nothing is recorded.
     let first: Position = serde_json::from_slice(
         &server
-            .handle(Request::Frame { key: host.key.clone(), revision: 0 }, Some("one".into()))
+            .handle(
+                Request::Frame {
+                    key: host.key.clone(),
+                    revision: 0,
+                },
+                Some("one".into()),
+            )
             .await
             .unwrap(),
     )
     .unwrap();
     assert_eq!(first.revision, 0);
     for request in [
-        Request::PostGameRecord { code: host.key.code.clone(), key: Some(host.key.clone()) },
+        Request::PostGameRecord {
+            code: host.key.code.clone(),
+            key: Some(host.key.clone()),
+        },
         Request::History { before: None },
-        Request::Download { code: host.key.code.clone(), offset: 0 },
+        Request::Download {
+            code: host.key.code.clone(),
+            offset: 0,
+        },
     ] {
-        assert_eq!(server.handle(request, Some("one".into())).await, Err(Status::NOT_FOUND));
+        assert_eq!(
+            server.handle(request, Some("one".into())).await,
+            Err(Status::NOT_FOUND)
+        );
     }
 }
 
 #[test]
 fn a_beta_only_referee_keeps_just_the_beta_formats() {
     let mut files = one_piece_test_files().unwrap();
-    let standard = files.iter().find(|(p, _)| p == "formats/standard-2026-11-27.json").unwrap().1.clone();
+    let standard = files
+        .iter()
+        .find(|(p, _)| p == "formats/standard-2026-11-27.json")
+        .unwrap()
+        .1
+        .clone();
     let mut beta: serde_json::Value = serde_json::from_str(&standard).unwrap();
     beta["id"] = "double-test-2026-11-27".into();
     beta["beta"] = true.into();
-    files.push(("formats/double-test-2026-11-27.json".into(), beta.to_string()));
+    files.push((
+        "formats/double-test-2026-11-27.json".into(),
+        beta.to_string(),
+    ));
     let all = Server::from_catalogs_where([files.clone()], false).unwrap();
     assert!(all.catalogs.len() > 1);
     let only = Server::from_catalogs_where([files], true).unwrap();
-    let formats: Vec<_> = only.catalogs.iter().map(|c| Manifest::new(&c.game).format).collect();
+    let formats: Vec<_> = only
+        .catalogs
+        .iter()
+        .map(|c| Manifest::new(&c.game).format)
+        .collect();
     assert_eq!(formats, [Some("double-test-2026-11-27".to_owned())]);
     // Nothing in a beta format: nothing to host.
     assert!(Server::from_catalogs_where([one_piece_test_files().unwrap()], true).is_err());

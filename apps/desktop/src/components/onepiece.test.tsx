@@ -129,12 +129,11 @@ describe("the private pack entry on the home screen", () => {
     await screen.findByRole("button", { name: "Test game" });
     expect(screen.queryByRole("button", { name: "One Piece (private pack)" })).toBeNull();
   });
-  it("shows a hint about where private packs go only when none was found, without any path", async () => {
+  it("no longer shows the developer hint about where private packs go", async () => {
     renderApp();
-    const hint = await screen.findByTestId("private-pack-hint");
-    expect(hint.textContent).toMatch(/private-packs/);
-    expect(hint.textContent).toMatch(/data folder/);
-    expect(hint.textContent).not.toMatch(/\/Users\/|C:\\/);
+    await screen.findByRole("button", { name: "Test game" });
+    expect(screen.queryByTestId("private-pack-hint")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/private-packs/);
   });
   it("hides the hint once a private pack is found", async () => {
     renderApp({ client: new WithPrivate() });

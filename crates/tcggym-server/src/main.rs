@@ -2,7 +2,7 @@ use std::{net::Ipv4Addr, time::Duration};
 use tcggym_engine::Rng;
 use tcggym_server::{
     Deck, Program, RoomOptions, Seat,
-    host::{Server, alerts},
+    host::{Records, Server, alerts},
 };
 use tokio::net::TcpListener;
 
@@ -77,8 +77,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("Account configuration required.".into()),
     };
     let hosted = std::env::var("TCGGYM_ROOM_HOSTED").as_deref() == Ok("1");
-    // Records off (the beta server): rooms in memory only, no database. Hosted only.
-    let records_off = std::env::var("TCGGYM_ROOM_RECORDS").as_deref() == Ok("off");
+    // The beta server keeps its games apart: in memory only (records off), or in the beta
+    // records schema. Beta games never go into the main records.
+    let records = std::env::var("TCGGYM_ROOM_RECORDS").ok();
+    let beta_formats = std::env::var("TCGGYM_ROOM_FORMATS").as_deref() == Ok("beta");
+    if beta_formats != matches!(records.as_deref(), Some("off" | "beta")) {
+        return Err(
+            "Beta formats need TCGGYM_ROOM_RECORDS=beta or off, and only they use them.".into(),
+        );
+    }
+    let records_off = records.as_deref() == Some("off");
+    let records = if beta_formats {
+        Records::Beta
+    } else {
+        Records::Main
+    };
     let server = if records_off {
         if !hosted || std::env::var_os("TCGGYM_DATABASE_URL").is_some() {
             return Err("Records off is for a hosted referee without TCGGYM_DATABASE_URL.".into());
@@ -91,7 +104,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ca = std::env::var_os("TCGGYM_DATABASE_CA_FILE")
             .map(std::fs::read)
             .transpose()?;
-        match server.postgres(&url, ca.as_deref()).await {
+        if records == Records::Beta {
+            println!("beta game records: kept apart from the main records and statistics");
+        }
+        match server.postgres_records(&url, ca.as_deref(), records).await {
             Ok(server) => server,
             Err(_) => {
                 if hosted {

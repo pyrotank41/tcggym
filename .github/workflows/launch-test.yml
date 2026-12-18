@@ -32,47 +32,109 @@ env:
 
 jobs:
   mac:
-    name: Mac (universal zip)
+    name: Mac (universal disk image and zip)
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      FROM_ARTIFACTS: ${{ inputs.from-artifacts }}
     steps:
+      - name: Get the disk image checker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: source
+          sparse-checkout: |
+            scripts/mac-dmg.sh
+            scripts/check_dmg_layout.py
+          sparse-checkout-cone-mode: false
       - name: Get the build from this release run
         if: inputs.from-artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-universal-apple-darwin
           path: downloads
-      - name: Download the published release and check its checksum
+      - name: Download the published release and check its checksums
         if: ${{ !inputs.from-artifacts }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D downloads -p TCGgym-mac-universal.zip -p SHA256SUMS
+          patterns=(-p TCGgym-mac-universal.zip -p SHA256SUMS)
+          # Releases before 0.3 have no disk image.
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx TCGgym-mac-universal.dmg; then
+            patterns+=(-p TCGgym-mac-universal.dmg)
+          fi
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D downloads "${patterns[@]}"
           cd downloads
-          grep -E '^[0-9a-f]{64}  TCGgym-mac-universal\.zip$' SHA256SUMS | shasum -a 256 -c -
-      - name: Check the signature, notarization, architectures and version
+          for file in TCGgym-mac-universal.zip TCGgym-mac-universal.dmg; do
+            [[ -f "$file" ]] || continue
+            grep -E "^[0-9a-f]{64}  ${file//./\\.}\$" SHA256SUMS | shasum -a 256 -c -
+          done
+      - name: Check signatures, notarization, architectures and version; install from the disk image
         run: |
           set -euo pipefail
           work=$(mktemp -d "$RUNNER_TEMP/launch.XXXXXX")
           echo "WORK=$work" >> "$GITHUB_ENV"
-          ditto -x -k downloads/TCGgym-mac-universal.zip "$work"
-          app="$work/tcggym.app"
-          for a in arm64 x86_64; do lipo "$app/Contents/MacOS/tcggym-desktop" -verify_arch "$a"; done
-          codesign --verify --deep --strict --verbose=2 "$app"
-          spctl -a -vv -t execute "$app"
-          xcrun stapler validate "$app"
-          version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
-          [[ "v$version" == "$TAG" ]] || { echo "::error::The app says $version, expected $TAG"; exit 1; }
-          echo "Mac app $version: signature, Gatekeeper, notarization ticket and both architectures OK"
+          mkdir "$work/evidence"
+          check_app() {
+            local app=$1 from=$2 a version
+            for a in arm64 x86_64; do lipo "$app/Contents/MacOS/tcggym-desktop" -verify_arch "$a"; done
+            codesign --verify --deep --strict --verbose=2 "$app"
+            spctl -a -vv -t execute "$app"
+            xcrun stapler validate "$app"
+            version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+            [[ "v$version" == "$TAG" ]] || { echo "::error::The app from the $from says $version, expected $TAG"; exit 1; }
+            echo "Mac app $version from the $from: signature, Gatekeeper, notarization ticket and both architectures OK"
+          }
+          ditto -x -k downloads/TCGgym-mac-universal.zip "$work/zip"
+          # TCGgym.app since 0.3; earlier zips hold tcggym.app.
+          zipapp=$(ls -d "$work/zip"/*.app)
+          [[ $(wc -l <<<"$zipapp") == 1 ]] || { echo "::error::Expected one app in the zip, found: $zipapp"; exit 1; }
+          check_app "$zipapp" zip
+          dmg=downloads/TCGgym-mac-universal.dmg
+          if [[ -f "$dmg" ]]; then
+            codesign --verify --strict --verbose=2 "$dmg"
+            spctl -a -vv -t open --context context:primary-signature "$dmg"
+            xcrun stapler validate "$dmg"
+            echo "Disk image: signature, Gatekeeper and notarization ticket OK"
+            # Mount out of sight, check the drag-to-Applications layout, copy the app to a
+            # stand-in Applications folder, as a person dragging it would.
+            app=$(source/scripts/mac-dmg.sh install "$dmg" "$work/Applications")
+            check_app "$app" "disk image"
+            diff -r "$zipapp" "$app" ||
+              { echo "::error::The apps in the zip and the disk image differ"; exit 1; }
+            echo "APP=$app" >> "$GITHUB_ENV"
+            echo "FROM=the disk image (copied to a stand-in Applications folder)" >> "$GITHUB_ENV"
+          elif [[ "$FROM_ARTIFACTS" == true ]]; then
+            echo "::error::The release run made no TCGgym-mac-universal.dmg"
+            exit 1
+          else
+            echo "::notice::$TAG has no disk image; testing the zip only"
+            echo "APP=$zipapp" >> "$GITHUB_ENV"
+            echo "FROM=the zip" >> "$GITHUB_ENV"
+          fi
+      - name: Picture of the disk image window (evidence only)
+        if: hashFiles('downloads/TCGgym-mac-universal.dmg') != ''
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          volume="$WORK/volume"
+          mkdir "$volume"
+          hdiutil attach -readonly -noautoopen -mountpoint "$volume" downloads/TCGgym-mac-universal.dmg >/dev/null
+          open "$volume"
+          sleep 5
+          screencapture -x "$WORK/evidence/disk-image-window.png" || true
+          hdiutil detach "$volume" -force -quiet || true
       - name: Open on an empty profile, then again on the folder it created
         run: |
           set -euo pipefail
-          app="$WORK/tcggym.app"
+          app="$APP"
           home="$WORK/home"
-          mkdir "$home" "$WORK/evidence"
+          mkdir "$home"
           sw_vers
+          echo "Opening the app from $FROM"
           launch() {
             local seconds=$1 name=$2 log="$WORK/evidence/$2.log" pid code i
             HOME="$home" "$app/Contents/MacOS/tcggym-desktop" >"$log" 2>&1 &
@@ -105,7 +167,7 @@ jobs:
             exit 1
           fi
           echo "### Mac: passed" >> "$GITHUB_STEP_SUMMARY"
-          echo "Opened ${TAG} for ${FIRST_RUN} s on an empty profile and ${SECOND_RUN} s on the folder it created. No panic logged." >> "$GITHUB_STEP_SUMMARY"
+          echo "Opened ${TAG} from ${FROM} for ${FIRST_RUN} s on an empty profile and ${SECOND_RUN} s on the folder it created. No panic logged." >> "$GITHUB_STEP_SUMMARY"
       - name: Keep logs and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

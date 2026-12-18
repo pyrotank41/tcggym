@@ -24,6 +24,22 @@ export function defaultAnimations(): boolean {
 /** The signed release channel. A custom HTTPS feed can be selected in Settings. */
 export const DEFAULT_UPDATE_SERVER = import.meta.env.VITE_TCGGYM_UPDATE_URL || "https://github.com/pyrotank41/tcggym/releases/latest/download/latest.json";
 
+// Test builds saved addresses on this computer or the local network (for example `http://mac-mini.local:8767/...`).
+const LOCAL_HOST = /^(localhost|.+\.local|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|\[::1\])$/i;
+
+/** A saved update server: an https address on the internet is kept, anything else returns to the public release channel. */
+export function readUpdateServer(saved: unknown): string {
+  if (typeof saved !== "string") return DEFAULT_UPDATE_SERVER;
+  const address = saved.trim();
+  try {
+    const url = new URL(address);
+    if (url.protocol !== "https:" || !url.hostname || LOCAL_HOST.test(url.hostname)) return DEFAULT_UPDATE_SERVER;
+    return address;
+  } catch {
+    return DEFAULT_UPDATE_SERVER;
+  }
+}
+
 export type PersonalPrint = `data:image/jpeg;base64,${string}`;
 
 export type PrintChoice = "tide" | PersonalPrint;
@@ -138,7 +154,7 @@ function readBase(): Stored {
       cardAnimations: typeof v.cardAnimations === "boolean" ? v.cardAnimations : defaultAnimations(),
       animSpeed: v.animSpeed === "slow" || v.animSpeed === "fast" || v.animSpeed === "normal" ? v.animSpeed : DEFAULTS.animSpeed,
       showAttackArrow: v.showAttackArrow !== false,
-      updateServer: typeof v.updateServer === "string" && v.updateServer.trim() && v.updateServer.trim() !== "http://localhost:8767/tcggym/latest.json" ? v.updateServer.trim() : DEFAULT_UPDATE_SERVER,
+      updateServer: readUpdateServer(v.updateServer),
       autoCheckUpdates: v.autoCheckUpdates !== false,
       autoInstallUpdates: v.autoInstallUpdates === true,
       opponentSide: v.opponentSide === "upside-down" ? "upside-down" : "upright",

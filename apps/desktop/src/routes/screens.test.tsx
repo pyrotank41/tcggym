@@ -1,28 +1,31 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FakeClient } from "@tcggym/engine-client";
 import { describe, expect, it } from "vitest";
-import { enterTestGame, renderApp } from "../test/helpers.tsx";
+import { enterTestGame, openPlayMode, pickFormatAndDeck, renderApp, startTestMatch } from "../test/helpers.tsx";
 
-async function startFromHub() {
-  const start = await screen.findByRole("button", { name: "Start match" });
-  await waitFor(() => expect(start).toBeEnabled());
-  await userEvent.click(start);
-  await screen.findByRole("region", { name: "Your hand" });
+async function startFromHub(opts: Parameters<typeof startTestMatch>[0] = {}) {
+  await startTestMatch(opts);
+  await screen.findByRole("region", { name: "Your hand" }, { timeout: 5000 });
 }
 
 describe("Home", () => {
-  it("loads the pack and offers the setup, with the advanced seed field hidden by default", async () => {
+  it("loads the pack and offers the ways to play, with the advanced seed field hidden by default", async () => {
     renderApp();
     await enterTestGame();
-    await waitFor(() => expect(screen.getByRole("button", { name: "Start match" })).toBeEnabled());
-    expect(screen.getByLabelText("Your deck")).toHaveValue("ash");
-    expect(screen.getByLabelText("Opponent's deck")).toHaveValue("moss");
+    await openPlayMode("builtin");
+    await pickFormatAndDeck("Ash");
+    const start = screen.getByRole("button", { name: "Start" });
+    await waitFor(() => expect(start).toBeEnabled());
     expect(screen.queryByLabelText(/Seed/)).toBeNull();
   });
 
   it("needs the desktop app for folder and file dialogs", async () => {
-    renderApp({ platform: { native: false } });
+    const ui = renderApp({ platform: { native: false } });
+    await screen.findByRole("heading", { name: "Your games" });
+    expect(screen.queryByRole("button", { name: "Load a game folder" })).toBeNull();
+    act(() => ui.services.settings.getState().set({ advanced: true }));
+    await userEvent.click(await screen.findByText("Advanced"));
     expect(await screen.findByRole("button", { name: "Load a game folder" })).toBeDisabled();
   });
 
@@ -30,9 +33,7 @@ describe("Home", () => {
     const ui = renderApp();
     ui.services.settings.getState().set({ advanced: true });
     await enterTestGame();
-    const seed = await screen.findByLabelText(/Seed/);
-    await userEvent.type(seed, "99");
-    await startFromHub();
+    await startFromHub({ before: async () => { await userEvent.type(await screen.findByLabelText(/Seed/), "99"); } });
     const g = ui.services.game.getState().snapshot!;
     expect(ui.client.secrets(g.game_id).seed).toBe("99");
   });
@@ -185,7 +186,7 @@ describe("Game info and Settings", () => {
   it("shows the loaded pack's support list", async () => {
     const ui = renderApp();
     await enterTestGame();
-    await userEvent.click(screen.getByRole("button", { name: "Game info" }));
+    await act(async () => { await ui.router.navigate({ to: "/pack" }); });
     const needs = await screen.findByLabelText("Cards that need a building block");
     expect(needs).toHaveTextContent("Far Seer (F-006): missing search");
     expect(screen.getByText(/Rules source/)).toBeInTheDocument();

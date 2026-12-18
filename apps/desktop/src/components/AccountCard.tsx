@@ -2,7 +2,12 @@ import { OnePieceCards, cardAccess } from "./OnePieceCards.tsx";
 import { useEffect, useRef, useState } from "react";
 import { Button, Card, ErrorNote } from "./Ui.tsx";
 
-type Status = { public_id: string; accepted: boolean; invited: boolean; blocked?: boolean; online: boolean; one_piece: boolean; card_notice?: boolean; community_stats: boolean };
+/**
+ * The signed-in account. `username` (the Discord username, unique, read-only: the name the app shows) and
+ * `email` are the player's own, for Profile. Either may be missing (an email-code account has no username).
+ */
+export type AccountStatus = { public_id: string; accepted: boolean; invited: boolean; blocked?: boolean; online: boolean; one_piece: boolean; card_notice?: boolean; community_stats: boolean; username?: string | null; email?: string | null };
+type Status = AccountStatus;
 type Action =
   | { type: "status" | "discord" | "cancel" | "sign_out" }
   | { type: "email"; email: string }
@@ -21,10 +26,13 @@ const read = (m: unknown): Methods => {
   return { email: o.email !== false, discord: o.discord !== false };
 };
 
-const versions = { terms: "terms-draft-1", privacy: "privacy-draft-1" };
+/** The agreement shown before online play (also in the sign-in popup). */
+export const TERMS_VERSIONS = { terms: "terms-draft-1", privacy: "privacy-draft-1" };
+const versions = TERMS_VERSIONS;
 const input = "rounded-md border border-line bg-surface px-2 py-1.5";
 
-export function AccountCard({ account, methods }: { account: Account; methods?: SignInMethods }) {
+/** `email`: also offer email-code sign-in (developer account controls only; players sign in with Discord). */
+export function AccountCard({ account, methods, email: emailSignIn = false }: { account: Account; methods?: SignInMethods; email?: boolean }) {
   const [status, setStatus] = useState<Status | null>();
   const [busy, setBusy] = useState<Action["type"] | null>("status");
   const [error, setError] = useState<string | null>(null);
@@ -32,12 +40,13 @@ export function AccountCard({ account, methods }: { account: Account; methods?: 
   const [sent, setSent] = useState(false);
   const [code, setCode] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const [ways, setWays] = useState<Methods | undefined>(methods ? undefined : everyMethod);
+  const only = (m: Methods): Methods => emailSignIn ? m : { ...m, email: false };
+  const [ways, setWays] = useState<Methods | undefined>(methods ? undefined : only(everyMethod));
   const browser = useRef(false);
 
   useEffect(() => {
     let active = true;
-    if (methods) methods().then(m => { if (active) setWays(read(m)); }, () => { if (active) setWays(everyMethod); });
+    if (methods) methods().then(m => { if (active) setWays(only(read(m))); }, () => { if (active) setWays(only(everyMethod)); });
     return () => { active = false; };
   }, [methods]);
 
@@ -69,7 +78,7 @@ export function AccountCard({ account, methods }: { account: Account; methods?: 
       // The session may already have changed even if the status check failed.
       if (action.type !== "email" && action.type !== "verify" && action.type !== "discord") setStatus(undefined);
       // A sign-in can fail because its method was just switched off; show what is on now.
-      else if (methods) await methods().then(read).then(m => {
+      else if (methods) await methods().then(read).then(only).then(m => {
         setWays(m);
         if (!m.email) { setSent(false); setEmail(""); }
       }, () => {});
@@ -90,7 +99,7 @@ export function AccountCard({ account, methods }: { account: Account; methods?: 
         <p>{ways.email || ways.discord ? "Sign in or create an account. Offline play is always available." :
           "Sign-in is paused right now. Offline play still works."}</p>
         {ways.discord && <Button onClick={() => void run({ type: "discord" })}>Sign in with Discord</Button>}
-        {!ways.email && ways.discord && <p className="text-xs text-muted">Email sign-in is paused right now. Use Discord to sign in.</p>}
+        {emailSignIn && !ways.email && ways.discord && <p className="text-xs text-muted">Email sign-in is paused right now. Use Discord to sign in.</p>}
         {ways.email && <form className="flex flex-wrap items-end gap-2" autoComplete="off" onSubmit={e => {
           e.preventDefault();
           void run(sent ? { type: "verify", email, code } : { type: "email", email });

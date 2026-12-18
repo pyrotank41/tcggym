@@ -1,49 +1,11 @@
 import { EXTRA_MS } from "../lib/round.ts";
 import { useEffect, useMemo, useReducer } from "react";
-import { useGame, useServices, useSettings } from "../app/context.tsx";
-import { clockAt, clockText, defaultTimer, roomMinutes, urgency, roundSettings, type RoundSetup } from "../lib/matchTimer.ts";
+import { useGame } from "../app/context.tsx";
+import { clockAt, clockText, defaultTimer, roomMinutes, urgency } from "../lib/matchTimer.ts";
 
 // The referee pauses a silent player after 5 s, so never count further alone.
 const LOCAL_MS = 5000;
 const names = { off: "Off", practice: "Practice", tournament: "Tournament", chess: "Chess clock" };
-const presets = { off: "Off", store: "Store", championship: "Championship", custom: "Custom" } as const;
-
-export function TimerSettingsPanel({ program, setup, onChange }: {
-  program: boolean; setup: RoundSetup; onChange: (next: RoundSetup) => void;
-}) {
-  const allowUndo = useSettings(s => s.allowUndo);
-  const { settings } = useServices();
-  const { preset, minutes } = setup;
-  const active = roundSettings(setup);
-  return <div className="setup-options">
-    <div className="timer-settings">
-      <span className="option-title">Match timer <small>{preset === "off" ? "Untimed" :
-        active ? active.roundMinutes + " min + 5 min extra" : "Shared round"}</small></span>
-      <div role="group" aria-label="Timer mode" className="timer-options">
-        {(Object.keys(presets) as RoundSetup["preset"][]).map(value =>
-          <button key={value} type="button" aria-pressed={preset === value}
-            onClick={() => onChange({ ...setup, preset: value })}>{presets[value]}</button>
-        )}
-      </div>
-      {preset === "custom" && <label className="timer-limit">
-        Minutes per round
-        <input type="number" min="1" max="180" step="1" required value={minutes}
-          aria-invalid={!active} onChange={e => onChange({ ...setup, minutes: e.currentTarget.value })} />
-      </label>}
-      {!active ? <small role="alert" className="text-bad">Enter 1 to 180 whole minutes.</small> :
-        preset !== "off" && <small className="text-muted">
-          {preset === "championship" && "Swiss qualifying · "}One round clock tracks both players’ time.
-          Finish Turn 0, then up to 3 more turns within 5:00.
-        </small>}
-    </div>
-    {program && <div className="review-option">
-      <label><input type="checkbox" role="switch" checked={allowUndo}
-        onChange={e => settings.getState().set({ allowUndo: e.target.checked })} />
-        Allow undo</label>
-      <p>{allowUndo ? "Use Back and Forward to review your choices, then resume from any one." : "Step through your decisions and try another move."}</p>
-    </div>}
-  </div>;
-}
 
 function Reading({ ms, countdown, label }: { ms: number; countdown: boolean; label: string }) {
   const text = clockText(ms, countdown);

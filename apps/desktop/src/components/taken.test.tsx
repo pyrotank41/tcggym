@@ -100,7 +100,7 @@ describe("private One Piece Life reveal", () => {
     };
     if (confirm) services.settings.getState().set({ confirmEffectSkip: true });
     services.game.setState({ pack, choose, snapshot });
-    const skip = await screen.findByRole("button", { name: "Skip effect" });
+    const skip = await screen.findByRole("button", { name: "Skip effect" }, { timeout: 10000 });
     await userEvent.click(skip);
     if (!confirm) {
       expect(screen.queryByRole("alertdialog")).toBeNull();

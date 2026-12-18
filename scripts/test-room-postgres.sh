@@ -24,6 +24,7 @@ nice -n 12 "$pg/initdb" -D "$data" -U postgres -E UTF8 --locale=C --auth-local=t
 cat > "$data/pg_hba.conf" <<'EOF'
 local all postgres trust
 hostssl postgres tcggym_referee 127.0.0.1/32 scram-sha-256
+hostssl postgres tcggym_beta_referee 127.0.0.1/32 scram-sha-256
 EOF
 (
   cd "$tmp"
@@ -52,13 +53,16 @@ for file in supabase/tests/room-fixture.sql supabase/migrations/*.sql supabase/s
 done
 python3 scripts/test-invite-player.py | admin >/dev/null
 echo "PASS scripts/test-invite-player.py"
-export local_pw=$(openssl rand -hex 24)
+export local_pw=$(openssl rand -hex 24) beta_pw=$(openssl rand -hex 24)
 admin <<'SQL'
 \getenv pw local_pw
+\getenv beta beta_pw
 alter role tcggym_referee password :'pw';
+alter role tcggym_beta_referee password :'beta';
 SQL
 export TCGGYM_TEST_DATABASE_URL="postgresql://tcggym_referee:$local_pw@localhost:$port/postgres?sslmode=require"
-unset local_pw
+export TCGGYM_TEST_BETA_DATABASE_URL="postgresql://tcggym_beta_referee:$beta_pw@localhost:$port/postgres?sslmode=require"
+unset local_pw beta_pw
 export TCGGYM_TEST_CA="$tmp/ca.pem"
 if [[ ${1:-} == --serve ]]; then
   unset TCGGYM_SUPABASE_PROJECT_REF TCGGYM_SUPABASE_PUBLISHABLE_KEY
@@ -75,6 +79,6 @@ nice -n 12 cargo test --offline --locked -j 2 -p tcggym-server --lib -- --ignore
 admin -f supabase/tests/game-summaries.sql
 echo 'PASS supabase/tests/game-summaries.sql'
 if [[ ${1:-} == --desktop ]]; then
-  unset TCGGYM_TEST_DATABASE_URL TCGGYM_TEST_PLAYERS TCGGYM_TEST_CA
+  unset TCGGYM_TEST_DATABASE_URL TCGGYM_TEST_BETA_DATABASE_URL TCGGYM_TEST_PLAYERS TCGGYM_TEST_CA
   nice -n 12 cargo test --offline --locked -j 2 -p tcggym-desktop --lib downloaded_files_open_offline -- --ignored --test-threads=1
 fi

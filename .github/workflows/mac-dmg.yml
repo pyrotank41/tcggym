@@ -1,0 +1,75 @@
+name: Mac disk image
+
+# Builds the drag-to-Applications disk image around a stand-in app on a headless
+# macOS runner, checks its Finder layout, installs from it and keeps a picture of
+# the window. No signing and no secrets: the release workflow signs the real one.
+on:
+  push:
+    paths:
+      - apps/desktop/dmg/**
+      - scripts/mac-dmg.sh
+      - scripts/check_dmg_layout.py
+      - .github/workflows/mac-dmg.yml
+  pull_request:
+    paths:
+      - apps/desktop/dmg/**
+      - scripts/mac-dmg.sh
+      - scripts/check_dmg_layout.py
+      - .github/workflows/mac-dmg.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-dmg-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  layout:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the disk image around a stand-in app
+        run: |
+          set -euo pipefail
+          python3 --version
+          work=$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXX")
+          echo "WORK=$work" >> "$GITHUB_ENV"
+          app="$work/TCGgym.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/evidence"
+          cp apps/desktop/src-tauri/icons/icon.icns "$app/Contents/Resources/"
+          printf '#!/bin/sh\necho stand-in app\n' > "$app/Contents/MacOS/tcggym-desktop"
+          chmod +x "$app/Contents/MacOS/tcggym-desktop"
+          plutil -create xml1 "$app/Contents/Info.plist"
+          plutil -insert CFBundleExecutable -string tcggym-desktop "$app/Contents/Info.plist"
+          plutil -insert CFBundleIconFile -string icon.icns "$app/Contents/Info.plist"
+          plutil -insert CFBundlePackageType -string APPL "$app/Contents/Info.plist"
+          scripts/mac-dmg.sh build "$app" "$work/evidence/TCGgym-stand-in.dmg"
+      - name: Install from it like a person would
+        run: |
+          set -euo pipefail
+          copy=$(scripts/mac-dmg.sh install "$WORK/evidence/TCGgym-stand-in.dmg" "$WORK/Applications")
+          [[ "$("$copy/Contents/MacOS/tcggym-desktop")" == "stand-in app" ]]
+          echo "### Disk image layout and install: passed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Picture of the window (evidence only)
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          volume="$WORK/volume"
+          mkdir "$volume"
+          hdiutil attach -readonly -noautoopen -mountpoint "$volume" "$WORK/evidence/TCGgym-stand-in.dmg" >/dev/null
+          open "$volume"
+          sleep 5
+          screencapture -x "$WORK/evidence/disk-image-window.png"
+          hdiutil detach "$volume" -force -quiet
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mac-disk-image
+          path: ${{ env.WORK }}/evidence/
+          if-no-files-found: ignore
+          retention-days: 7

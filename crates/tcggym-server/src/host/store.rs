@@ -53,6 +53,37 @@ with live as (
 )
 update game.referee set uptime_ms=greatest(uptime_ms,$4)";
 
+/// Which game records a referee keeps. The beta referee (rooms in beta formats) has its
+/// own schema, login, uptime row and writer lock: the main referee never loads a beta
+/// game, and beta games never reach statistics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Records {
+    Main,
+    Beta,
+}
+
+impl Records {
+    fn login(self) -> &'static str {
+        match self {
+            Records::Main => "tcggym_referee",
+            Records::Beta => "tcggym_beta_referee",
+        }
+    }
+    fn lock(self) -> i32 {
+        match self {
+            Records::Main => 1,
+            Records::Beta => 2,
+        }
+    }
+    /// The queries name the main schema; the beta referee uses its twin.
+    fn sql(self, query: &str) -> String {
+        match self {
+            Records::Main => query.to_owned(),
+            Records::Beta => query.replace("game.", "game_beta."),
+        }
+    }
+}
+
 struct CachedReplay {
     code: String,
     room: Room,
@@ -62,6 +93,7 @@ struct CachedReplay {
 
 pub(super) struct Store {
     pub(super) db: Client,
+    records: Records,
     write: Statement,
     checkpoint: Statement,
     // Finished games are lazy-loaded. Persist uptime across successive idle
@@ -75,12 +107,21 @@ pub(super) struct Store {
 }
 
 impl Server {
-    pub async fn postgres(mut self, url: &str, root_pem: Option<&[u8]>) -> DbResult<Self> {
+    pub async fn postgres(self, url: &str, root_pem: Option<&[u8]>) -> DbResult<Self> {
+        self.postgres_records(url, root_pem, Records::Main).await
+    }
+
+    pub async fn postgres_records(
+        mut self,
+        url: &str,
+        root_pem: Option<&[u8]>,
+        records: Records,
+    ) -> DbResult<Self> {
         if matches!(self.gate, Gate::Closed) {
             return Err("Account gate required.".into());
         }
         let mut config: Config = url.parse()?;
-        if config.get_user().and_then(|u| u.split('.').next()) != Some("tcggym_referee")
+        if config.get_user().and_then(|u| u.split('.').next()) != Some(records.login())
             || config.get_ssl_mode() == SslMode::Disable
             || !matches!(config.get_hosts(), [Host::Tcp(_)])
         {
@@ -110,9 +151,11 @@ impl Server {
         .await?;
         let r = db
             .query_one(
-                "select uptime_ms,test_only,pg_try_advisory_lock(874310901,1),last_finish_ms
-            from game.referee where current_user='tcggym_referee' and session_user=current_user",
-                &[],
+                &records.sql(
+                    "select uptime_ms,test_only,pg_try_advisory_lock(874310901,$1),last_finish_ms
+            from game.referee where current_user=$2 and session_user=current_user",
+                ),
+                &[&records.lock(), &records.login()],
             )
             .await?;
         if r.get::<_, bool>(1) != self.gate.testing() || !r.get::<_, bool>(2) {
@@ -126,9 +169,10 @@ impl Server {
             .unwrap_or_default();
         let store = Store {
             recovered_until: recovered_until.into(),
-            write: db.prepare(WRITE).await?,
-            checkpoint: db.prepare(CHECKPOINT).await?,
+            write: db.prepare(&records.sql(WRITE)).await?,
+            checkpoint: db.prepare(&records.sql(CHECKPOINT)).await?,
             db,
+            records,
             cache: AsyncMutex::new(None),
             #[cfg(test)]
             fail_before_commit: false.into(),
@@ -137,7 +181,9 @@ impl Server {
         for row in store
             .db
             .query(
-                &format!("{HEADER} where finished_at is null and abandoned_at is null"),
+                &records.sql(&format!(
+                    "{HEADER} where finished_at is null and abandoned_at is null"
+                )),
                 &[],
             )
             .await?
@@ -289,7 +335,12 @@ impl Room {
 impl Store {
     pub async fn programs(&self) -> Result<Vec<String>> {
         self.db
-            .query("select id from game.programs order by id limit 100", &[])
+            .query(
+                &self
+                    .records
+                    .sql("select id from game.programs order by id limit 100"),
+                &[],
+            )
             .await
             .map(|rows| rows.iter().map(|r| r.get(0)).collect())
             .map_err(|_| FULL)
@@ -297,7 +348,12 @@ impl Store {
 
     pub async fn program_account(&self, id: &str) -> Result<String> {
         self.db
-            .query_opt("select account_id from game.programs where id=$1", &[&id])
+            .query_opt(
+                &self
+                    .records
+                    .sql("select account_id from game.programs where id=$1"),
+                &[&id],
+            )
             .await
             .map_err(|_| FULL)?
             .map(|r| r.get(0))
@@ -307,7 +363,9 @@ impl Store {
     pub async fn program(&self, owner: &str) -> Result<Option<String>> {
         self.db
             .query_opt(
-                "select id from game.programs where account_id=$1",
+                &self
+                    .records
+                    .sql("select id from game.programs where account_id=$1"),
                 &[&owner],
             )
             .await
@@ -331,7 +389,7 @@ impl Store {
         );
         let row = self
             .db
-            .query_opt(&query, &[&code, &owner])
+            .query_opt(&self.records.sql(&query), &[&code, &owner])
             .await
             .map_err(|_| FULL)?
             .ok_or(Status::NOT_FOUND)?;
@@ -368,7 +426,7 @@ impl Store {
         let ok = self
             .db
             .query_one(
-                "select game.release_record($1,$2,$3,$4)",
+                &self.records.sql("select game.release_record($1,$2,$3,$4)"),
                 &[
                     &code,
                     &owner,
@@ -408,7 +466,7 @@ impl Store {
                 != m.members.each_ref().map(|p| p.as_ref().map(|p| p.digest))
             {
                 self.db.query_one(
-                    "update game.matches set setup=$2 where id=$1 and finished_at is not null returning id",
+                    &self.records.sql("update game.matches set setup=$2 where id=$1 and finished_at is not null returning id"),
                     &[&id, &setup],
                 ).await?;
             }
@@ -538,8 +596,8 @@ impl Store {
             room.meta.timeout = None;
             room.deal(seed as u64).map_err(|_| "Invalid deal.")?;
             let rows = self.db.query(
-                "select revision,seat,command_id,decision_revision,decision,fingerprint,reply_frame,elapsed_ms
-                 from game.commands where match_id=$1 and revision <= $2 order by revision",
+                &self.records.sql("select revision,seat,command_id,decision_revision,decision,fingerprint,reply_frame,elapsed_ms
+                 from game.commands where match_id=$1 and revision <= $2 order by revision"),
                 &[&id,&(saved.private_revision as i32)],
             ).await?;
             for event in rows {
@@ -608,7 +666,9 @@ impl Store {
         let row = self
             .db
             .query_one(
-                &format!("{HEADER} where id=$1 and (expires_at is null or expires_at>now())"),
+                &self.records.sql(&format!(
+                    "{HEADER} where id=$1 and (expires_at is null or expires_at>now())"
+                )),
                 &[&code],
             )
             .await
@@ -629,7 +689,9 @@ impl Store {
         let row = self
             .db
             .query_opt(
-                &format!("{HEADER} where id=$1 and finished_at is not null"),
+                &self
+                    .records
+                    .sql(&format!("{HEADER} where id=$1 and finished_at is not null")),
                 &[&key.code],
             )
             .await
@@ -656,7 +718,8 @@ impl Store {
                 let rows = self
                     .db
                     .query(
-                        r#"select match_id,player1=$1,has_program_seat,result,
+                        &self.records.sql(
+                            r#"select match_id,player1=$1,has_program_seat,result,
                         to_char(finished_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
                         replay_available,pack
                        from game.history where (player0=$1 or player1=$1)
@@ -664,6 +727,7 @@ impl Store {
                            select finished_at,match_id from game.history
                            where match_id=$2 and (player0=$1 or player1=$1)))
                        order by finished_at desc,match_id desc limit 50"#,
+                        ),
                         &[&owner, &before],
                     )
                     .await
@@ -690,7 +754,7 @@ impl Store {
                 );
                 let row = self
                     .db
-                    .query_opt(&query, &[&code, &owner])
+                    .query_opt(&self.records.sql(&query), &[&code, &owner])
                     .await
                     .map_err(|_| FULL)?
                     .ok_or(Status::NOT_FOUND)?;

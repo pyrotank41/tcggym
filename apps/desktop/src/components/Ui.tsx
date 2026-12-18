@@ -1,6 +1,21 @@
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
+
+/**
+ * Inside a game page tab the game bar names the game. "named": the screen's own title (Decks,
+ * Deck builder…) stays as a heading for screen readers; "plain": no heading (the Play tab, whose
+ * title would repeat the game's name).
+ */
+export const InTab = createContext<false | "named" | "plain">(false);
 
 export function Page({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) {
+  const inTab = useContext(InTab);
+  if (inTab) return (
+    <section aria-label={title} className="room-page tab-page mx-auto flex w-full max-w-6xl flex-col gap-4 p-4">
+      {inTab === "named" && <h2 className="sr-only">{title}</h2>}
+      {actions && <div className="flex flex-wrap items-center gap-3"><div className="ml-auto flex gap-2">{actions}</div></div>}
+      {children}
+    </section>
+  );
   return (
     <main className="room-page mx-auto flex w-full max-w-6xl flex-col gap-4 p-4">
       <div className="flex flex-wrap items-center gap-3">

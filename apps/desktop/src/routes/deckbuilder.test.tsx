@@ -25,7 +25,7 @@ class Leaders extends FakeClient {
 async function openNewDeck() {
   renderApp({ client: new Leaders() });
   await enterTestGame();
-  await userEvent.click(screen.getByRole("button", { name: "Decks" }));
+  await userEvent.click(screen.getByRole("link", { name: "Decks" }));
   await userEvent.click(await screen.findByRole("button", { name: "New deck" }));
 }
 
@@ -161,7 +161,7 @@ describe("deck studio controls", () => {
   it("searches templates and opens a copy after clearing an empty result", async () => {
     renderApp();
     await enterTestGame();
-    await userEvent.click(screen.getByRole("button", { name: "Decks" }));
+    await userEvent.click(screen.getByRole("link", { name: "Decks" }));
     await userEvent.type(await screen.findByRole("searchbox", { name: "Find decks" }), "unknown deck");
     expect(screen.queryByRole("button", { name: /^Build from / })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Clear search" }));

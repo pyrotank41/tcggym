@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { defaultTimer, freshClock, roundSetup, roundSettings } from "../lib/matchTimer.ts";
 import { createSettingsStore } from "../stores/settings.ts";
 import { renderWith } from "../test/helpers.tsx";
-import { MatchTimer, TimerSettingsPanel } from "./MatchTimer.tsx";
+import { MatchTimer } from "./MatchTimer.tsx";
 
 afterEach(() => { vi.useRealTimers(); localStorage.clear(); });
 
@@ -12,8 +12,7 @@ it("defaults by opponent and keeps Off free of ticking readouts", () => {
   const program = roundSetup(false);
   expect(roundSettings(roundSetup(true))).toMatchObject({ mode: "tournament", roundMinutes: 35 });
   expect(roundSettings(program)?.mode).toBe("off");
-  const { services } = renderWith(<><TimerSettingsPanel setup={program} program onChange={vi.fn()} /><MatchTimer turn={3} /></>);
-  expect(screen.getByRole("button", { name: "Off" })).toHaveAttribute("aria-pressed", "true");
+  const { services } = renderWith(<MatchTimer turn={3} />);
   act(() => services.game.setState({ clock: { ...freshClock(roundSettings(program)!), since: performance.now() } }));
   expect(screen.getByText("Turn 3")).toBeInTheDocument();
   expect(screen.queryByRole("timer")).toBeNull();

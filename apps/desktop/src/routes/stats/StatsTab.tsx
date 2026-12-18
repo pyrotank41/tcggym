@@ -1,0 +1,160 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "@tanstack/react-router";
+import type { OnlineHistoryEntry, PackInfo } from "@tcggym/engine-client";
+import { useAccount, useProfile, useServices } from "../../app/context.tsx";
+import { ComingSoon } from "../../components/ComingSoon.tsx";
+import { formatChoices } from "../../lib/formats.ts";
+import {
+  applyFilter, countedGames, DEFAULT_FILTER, lastPlayedText, MIN_GAMES, onlineGame, summarize,
+  type StatsFilter, type StatsMode, type StatsRange, type StatsSummary,
+} from "../../lib/stats.ts";
+import "./stats.css";
+
+const MODES: { id: StatsMode; label: string; soon?: boolean }[] = [
+  { id: "all", label: "All" },
+  { id: "bounty", label: "Bounty", soon: true },
+  { id: "quick", label: "Quick match", soon: true },
+  { id: "friends", label: "Friends" },
+  { id: "apps", label: "Apps" },
+];
+const RANGES: { id: StatsRange; label: string; soon?: boolean }[] = [
+  { id: "season", label: "This season", soon: true },
+  { id: "30d", label: "Last 30 days" },
+  { id: "all", label: "All time" },
+];
+
+const pct = (value: number | null) => value === null ? "–" : `${value}%`;
+
+function Chips<T extends string>({ name, items, value, onChange }: {
+  name: string; items: { id: T; label: string; soon?: boolean }[]; value: T; onChange: (id: T) => void;
+}) {
+  return <div className="stats-filter-group" role="group" aria-label={name}>
+    <span className="stats-filter-name">{name}</span>
+    {items.map(item => item.soon
+      ? <span key={item.id} title={`${item.label}: coming soon`}>
+          <ComingSoon inline className="stats-chip-soon"><span className="stats-chip">{item.label}</span></ComingSoon>
+        </span>
+      : <button key={item.id} type="button" className="stats-chip" aria-pressed={value === item.id} onClick={() => onChange(item.id)}>{item.label}</button>)}
+  </div>;
+}
+
+function filterLine(filter: StatsFilter, formatName: (id: string) => string) {
+  const mode = MODES.find(m => m.id === filter.mode)!.label;
+  return [filter.mode === "all" ? "All modes" : mode,
+    filter.format === "all" ? "All formats" : formatName(filter.format),
+    RANGES.find(r => r.id === filter.range)!.label.toLowerCase()].join(" · ");
+}
+
+function YourStats({ summary, line, leaders, anyGames }: { summary: StatsSummary; line: string; leaders: boolean; anyGames: boolean }) {
+  return <section className="stats-panel" aria-labelledby="stats-yours">
+    <h3 id="stats-yours" className="stats-panel-title">Your stats</h3>
+    <p className="stats-sub">{line}</p>
+    {!anyGames ? <div className="stats-empty" role="status">
+      <p className="stats-empty-title">No games yet</p>
+      <p>Play someone online or one of your apps, and your results show up here.</p>
+      <p className="stats-note">Solo practice and games for two on this computer aren't counted.</p>
+      <Link to="/hub" search={{}} className="stats-link">Go to Play</Link>
+    </div> : !summary.games ? <div className="stats-empty" role="status">
+      <p className="stats-empty-title">No games match these filters</p>
+      <p>Try another mode, format or time range.</p>
+    </div> : <>
+      <dl className="stats-tiles">
+        <div className="stats-tile"><dt>games</dt><dd>{summary.games}</dd></div>
+        <div className="stats-tile"><dt>win rate</dt><dd>{pct(summary.winRate)}</dd></div>
+        <div className="stats-tile"><dt>going first</dt><dd>{pct(summary.first)}</dd></div>
+        <div className="stats-tile"><dt>going second</dt><dd>{pct(summary.second)}</dd></div>
+      </dl>
+      <dl className="stats-rows">
+        {leaders && <div><dt>Best leader</dt><dd>{summary.best ? `${summary.best.leader} · ${summary.best.winRate}%` : `Needs ${MIN_GAMES} games with one leader`}</dd></div>}
+        {leaders && <div><dt>Hardest matchup</dt><dd>{summary.hardest ? `vs ${summary.hardest.leader} · ${summary.hardest.winRate}%` : `Needs ${MIN_GAMES} games against one leader`}</dd></div>}
+        <div><dt>Longest win streak</dt><dd>{summary.longestStreak}</dd></div>
+      </dl>
+    </>}
+  </section>;
+}
+
+/** Online bounty doesn't exist yet: the designed panel, greyed, with no numbers. */
+function BountyPanel() {
+  return <section className="stats-panel stats-bounty" aria-labelledby="stats-bounty">
+    <h3 id="stats-bounty" className="stats-panel-title">Bounty</h3>
+    <p className="stats-sub">Online only · not affected by the filters</p>
+    <ComingSoon className="stats-bounty-soon">
+      <div className="stats-bounty-big">–</div>
+      <div className="stats-bars">{[30, 38, 34, 46, 52, 49, 60, 58, 66, 72, 70, 80].map((h, i) => <i key={i} style={{ height: `${h}%` }} />)}</div>
+      <div className="stats-seasons">{["Season 1", "Season 2", "Season 3"].map(s => <div key={s} className="stats-tile"><dd>–</dd><dt>{s}</dt></div>)}</div>
+    </ComingSoon>
+  </section>;
+}
+
+function LeadersTable({ summary }: { summary: StatsSummary }) {
+  return <section className="stats-panel" aria-labelledby="stats-leaders">
+    <h3 id="stats-leaders" className="stats-panel-title">Leaders you've played</h3>
+    {!summary.leaders.length ? <p className="stats-sub">Leaders show here after your next game.</p> :
+      <table className="stats-table">
+        <thead><tr><th scope="col">Leader</th><th scope="col">Games</th><th scope="col">Win rate</th><th scope="col">Going first</th><th scope="col">Going second</th><th scope="col">Last played</th></tr></thead>
+        <tbody>{summary.leaders.map(row => <tr key={row.leader}>
+          <th scope="row">{row.leader}</th>
+          <td>{row.games}</td>
+          <td><span className="stats-rate"><span className="stats-meter" aria-hidden="true"><i style={{ width: `${row.winRate}%` }} /></span>{row.winRate}%</span></td>
+          <td>{pct(row.first)}</td>
+          <td>{pct(row.second)}</td>
+          <td className="stats-muted"><time dateTime={new Date(row.lastPlayed).toISOString()}>{lastPlayedText(row.lastPlayed)}</time></td>
+        </tr>)}</tbody>
+      </table>}
+  </section>;
+}
+
+/**
+ * The game page's Stats tab: filters, Your stats, the Bounty panel (coming soon) and the leaders
+ * table. Worked out from the games saved on this computer; only games against a person or an app count.
+ */
+export function StatsTab({ pack }: { pack: PackInfo | null }) {
+  const matches = useProfile(s => s.matches);
+  const { client } = useServices();
+  const online = useAccount(s => s.status?.online === true);
+  const [history, setHistory] = useState<OnlineHistoryEntry[]>([]);
+  const [historyError, setHistoryError] = useState(false);
+  const [filter, setFilter] = useState<StatsFilter>(DEFAULT_FILTER);
+  // Signed in: the latest online games (one page) count too.
+  useEffect(() => {
+    if (!online || !client.onlineHistory) return;
+    let live = true;
+    client.onlineHistory().then(rows => { if (live) { setHistory(rows); setHistoryError(false); } }, () => { if (live) setHistoryError(true); });
+    return () => { live = false; };
+  }, [client, online]);
+  const games = useMemo(() => pack ? [
+    ...countedGames(matches, pack.game),
+    ...history.map(row => onlineGame(row, pack.pack_id)).filter(g => g !== null),
+  ] : [], [matches, history, pack]);
+  const shown = useMemo(() => applyFilter(games, filter), [games, filter]);
+  const summary = useMemo(() => summarize(shown), [shown]);
+  if (!pack) return <section className="stats-tab" aria-label="Stats"><p className="text-muted">Choose a game to see its stats.</p></section>;
+
+  const names = new Map((pack.formats ?? []).map(f => [f.id, f.name ?? f.id]));
+  const formatName = (id: string) => names.get(id) ?? id;
+  const formats = [...new Set([...formatChoices(pack).map(f => f.id), ...games.flatMap(g => g.format ? [g.format] : [])])];
+  const leaders = !pack.family;
+  const set = (patch: Partial<StatsFilter>) => setFilter(f => ({ ...f, ...patch }));
+
+  return <section className="stats-tab" aria-label="Stats">
+    <h2 className="sr-only">Stats</h2>
+    <div className="stats-filters">
+      <Chips name="Mode" items={MODES} value={filter.mode} onChange={mode => set({ mode })} />
+      {formats.length > 0 && <label className="stats-filter-group">
+        <span className="stats-filter-name">Format</span>
+        <select className="stats-select" value={filter.format} onChange={e => set({ format: e.target.value })}>
+          <option value="all">All formats</option>
+          {formats.map(id => <option key={id} value={id}>{formatName(id)}</option>)}
+        </select>
+      </label>}
+      <Chips name="When" items={RANGES} value={filter.range} onChange={range => set({ range })} />
+    </div>
+    <div className="stats-pair">
+      <YourStats summary={summary} line={filterLine(filter, formatName)} leaders={leaders} anyGames={games.length > 0} />
+      <BountyPanel />
+    </div>
+    {leaders && games.length > 0 && <LeadersTable summary={summary} />}
+    {historyError && <p className="stats-note">Online games couldn't be loaded right now, so only games on this computer are counted.</p>}
+    {!pack.family && <p className="stats-note"><Link to="/bounty" className="stats-link">Full match log</Link>, including older Ranked vs computer games.</p>}
+  </section>;
+}

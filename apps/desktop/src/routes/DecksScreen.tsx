@@ -395,7 +395,7 @@ export function DecksScreen() {
     </li>;
   };
   const hasMatch = decks.some(matches) || pack?.decks.some(matches);
-  return <Page title={editing ? "Deck builder" : "Decks"} actions={<Button onClick={() => editing ? requestLeave() : nav({ to: "/hub" })}>{editing ? "Back to decks" : "Back to hub"}</Button>}>
+  return <Page title={editing ? "Deck builder" : "Decks"} actions={editing ? <Button onClick={requestLeave}>Back to decks</Button> : undefined}>
     <ErrorNote message={rules?.error ?? (storageError ? "Local storage is unavailable. Changes will last until you close this window." : null)} />
     {choices.length > 0 && <label className="flex items-center gap-3 text-sm">Format
       <select className={field} value={format} onChange={e => choose(e.target.value)}>

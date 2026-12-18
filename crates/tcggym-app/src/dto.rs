@@ -456,6 +456,18 @@ pub struct SaveInfo {
     pub modified: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<ListingLabel>,
+    /// The app's own game modes only (`program`, `friend`, `ranked`, `solo`), so each mode can offer
+    /// Continue. Older app saves list as `program`; other saves have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    /// The format played, when the save recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Each seat's leader name in seat order (leaders are face up from the start), when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaders: Option<Vec<Option<String>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

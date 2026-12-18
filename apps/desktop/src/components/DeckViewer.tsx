@@ -1,0 +1,83 @@
+import { useMemo } from "react";
+import type { DeckRulesInfo, LocalDeck, PackInfo } from "@tcggym/engine-client";
+import { Sheet } from "./Sheet.tsx";
+import { Button } from "./Ui.tsx";
+import { CardFace } from "./CardFace.tsx";
+import { deckWarnings, leaderOf, sortDeckEntries } from "../lib/decks.ts";
+import "./deck-viewer.css";
+
+const totals = (deck: LocalDeck) => {
+  const m = new Map<string, number>();
+  for (const [id, n] of deck.cards) m.set(id, (m.get(id) ?? 0) + n);
+  return m;
+};
+
+/** Card count changes from `other` to `deck`: positive = this deck has more. Sorted by card id, zero changes omitted. */
+export function deckDifference(deck: LocalDeck, other: LocalDeck): { id: string; change: number }[] {
+  const a = totals(deck);
+  const b = totals(other);
+  return [...new Set([...a.keys(), ...b.keys()])].sort()
+    .map((id) => ({ id, change: (a.get(id) ?? 0) - (b.get(id) ?? 0) }))
+    .filter((d) => d.change !== 0);
+}
+
+export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, onClose, onUse, onEdit }: {
+  pack: PackInfo;
+  deck: LocalDeck;
+  /** Format-applied rules (already passed through formatRules); undefined while loading. */
+  rules?: DeckRulesInfo;
+  /** e.g. "Standard Regulation"; shown in the allowed line. */
+  formatLabel?: string;
+  /** Other decks the player may see (their own + ready-made) to compare against the same leader. */
+  others: LocalDeck[];
+  /** True for a ready-made deck: no "Edit in Decks" button. */
+  readyMade?: boolean;
+  onClose: () => void;
+  onUse?: () => void;
+  onEdit?: () => void;
+}) {
+  const byId = useMemo(() => new Map(pack.cards.map((c) => [c.id, c])), [pack]);
+  const leader = rules ? leaderOf(deck, byId, rules) : undefined;
+  const count = deck.cards.reduce((sum, [id, n]) => sum + (id === leader?.id ? 0 : n), 0);
+  const warnings = useMemo(() => (rules ? deckWarnings(pack, rules, deck) : []), [pack, rules, deck]);
+  const tiles = rules
+    ? sortDeckEntries(deck.cards, byId, rules).map(({ card, count: n }) => ({ id: card.id, n }))
+    : deck.cards.map(([id, n]) => ({ id, n }));
+  const unknown = rules ? deck.cards.filter(([id]) => !byId.has(id)).map(([id, n]) => ({ id, n })) : [];
+  const shown = [...tiles.filter((t) => byId.has(t.id)), ...(rules ? unknown : tiles.filter((t) => !byId.has(t.id)))];
+  const leaderId = leader?.id;
+  const other = rules && leaderId ? others.find((o) => o.id !== deck.id && leaderOf(o, byId, rules)?.id === leaderId) : undefined;
+  const diff = other ? deckDifference(deck, other) : [];
+  const nameOf = (id: string) => byId.get(id)?.name ?? id;
+  const diffText = diff.map((d) => `${d.change > 0 ? "+" : "−"}${Math.abs(d.change)} ${nameOf(d.id)}`).join(", ");
+
+  return <Sheet wide title={deck.name} onClose={onClose} actions={<>
+    {onEdit && !readyMade && <Button onClick={onEdit}>Edit in Decks</Button>}
+    <Button onClick={onClose}>Close</Button>
+    {onUse && <Button kind="primary" onClick={onUse}>Use this deck</Button>}
+  </>}>
+    <p className="deck-viewer-top">
+      {leader && <strong>{leader.name}</strong>}
+      <span>{count} cards</span>
+      {deck.edited ? <span>Edited {new Date(deck.edited).toLocaleDateString()}</span> : null}
+    </p>
+    {rules && <div data-testid="deck-viewer-legal" className={`deck-viewer-legal ${warnings.length ? "is-bad" : ""}`}>
+      {warnings.length === 0 ? `Allowed in ${formatLabel ?? "this format"}` : <>
+        Not allowed in {formatLabel ?? "this format"}
+        <ul>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+      </>}
+    </div>}
+    {other && <p data-testid="deck-viewer-diff" className="deck-viewer-diff">
+      {diff.length === 0 ? `Same cards as ${other.name}` : `Compared with ${other.name}: This one has ${diffText}`}
+    </p>}
+    <ul className="deck-viewer-grid">
+      {shown.map(({ id, n }) => {
+        const info = byId.get(id);
+        return <li key={id} className="deck-viewer-tile" aria-label={`${info?.name ?? id} ×${n}`}>
+          {info ? <CardFace pack={pack} info={info} size="fill" hideText /> : <div className="deck-viewer-plain">{id}</div>}
+          <span className="deck-viewer-count" aria-hidden="true">×{n}</span>
+        </li>;
+      })}
+    </ul>
+  </Sheet>;
+}

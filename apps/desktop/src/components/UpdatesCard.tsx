@@ -48,7 +48,7 @@ function PreviewCardsSetting() {
   return <div className="flex flex-col gap-1">
     <label className="flex items-center gap-2">
       <input type="checkbox" disabled={!channel || busy} checked={!!channel?.beta} onChange={(e) => void toggle(e.target.checked)} />
-      Beta rules (test formats)
+      <span className="min-w-0 flex-1">Beta rules (test formats)</span>
     </label>
     <p className="text-sm text-muted">Adds test formats such as Red Bull Double DON!! (beta) to casual games. Never used for ranked.</p>
     <p className="text-sm text-muted">
@@ -74,6 +74,7 @@ export function UpdatesCard() {
   const server = useSettings((s) => s.updateServer);
   const auto = useSettings((s) => s.autoCheckUpdates);
   const install = useSettings((s) => s.autoInstallUpdates);
+  const advanced = useSettings((s) => s.advanced);
   const matchOpen = useGame(s => !!s.handover || (!!s.snapshot && s.snapshot.status !== "over"));
   const roomActive = useUpdates(s => s.roomActive);
   const gameActive = useGame(s => s.busy) || matchOpen || roomActive;
@@ -99,8 +100,9 @@ export function UpdatesCard() {
   return (
     <Card title="App updates">
       <p className="mb-2 text-sm">
-        Current version <strong>{version ?? "..."}</strong>
+        Current version <strong>{version ?? "..."}</strong> <span className="beta-chip beta-chip-light">Beta</span>
       </p>
+      <p className="mb-2 text-xs text-muted">TCGgym is in beta: things may change, and we'd love to hear what breaks.</p>
       <ErrorNote message={status === "error" ? error : null} />
       <div className="flex flex-wrap items-center gap-2">
         <Button onClick={() => void st.check()} disabled={busy || status === "ready"}>
@@ -149,17 +151,19 @@ export function UpdatesCard() {
         {!gamePin.feed.startsWith("https://") && <p className="text-muted">One Piece updates are not available yet. You can play offline with the included rules.</p>}
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={auto} onChange={(e) => set({ autoCheckUpdates: e.target.checked })} />
-          Look for updates on launch and every 10 minutes for the app, daily for games
+          {/* A text item that can shrink keeps a long label beside its box when the label wraps. */}
+          <span className="min-w-0 flex-1">Look for updates on launch and every 10 minutes for the app, daily for games</span>
         </label>
         <label className="flex items-center gap-2">
           <input type="checkbox" disabled={!auto} checked={auto && install} onChange={(e) => set({ autoInstallUpdates: e.target.checked })} />
-          Install automatically between matches
+          <span className="min-w-0 flex-1">Install automatically between matches</span>
         </label>
         <p className="text-sm text-muted">{auto && install
           ? "Updates download while you play. At Home or in the game hub, the interface refreshes in place. Engine updates reopen the app automatically."
           : "Choose when to update. Interface changes refresh in place. Engine updates need a restart."} Updates are signed. Your games and saves stay on this computer.</p>
         <PreviewCardsSetting />
-        <details className="mt-1">
+        {/* Only for developers and testers: players never see a server address. */}
+        {advanced && <details className="mt-1">
         <summary>Update source</summary>
         <label className="mt-2 flex flex-wrap items-center gap-2">
           Update server
@@ -175,7 +179,7 @@ export function UpdatesCard() {
             spellCheck={false}
           />
         </label>
-        </details>
+        </details>}
       </div>
     </Card>
   );

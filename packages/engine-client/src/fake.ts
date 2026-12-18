@@ -373,7 +373,7 @@ export class FakeClient implements EngineClient {
   private games = new Map<number, Game>();
   private hubs = new Map<number, HubRequest>();
   private handovers = new Set<number>();
-  private saves = new Map<string, { seed: number; decks: string[]; human: number; history: Choice[] }>();
+  private saves = new Map<string, { seed: number; decks: string[]; human: number; history: Choice[]; request?: HubRequest }>();
   private replays = new Map<string, { seed: number; decks: string[]; history: Choice[] }>();
   private open = new Map<number, { seed: number; decks: string[]; history: Choice[] }>();
   private nextId = 1;
@@ -425,7 +425,7 @@ export class FakeClient implements EngineClient {
         : { winner: r!.winner, reason: r!.kind === "counter-loss" ? { kind: "counter-loss", counter: "life" } : { kind: "turn-limit" }, turn: g.st.turn, seed: String(g.seed), decks: g.decks };
     }
     const hub = this.hubs.get(g.id)?.hub;
-    return this.out({ ...(hub ? { hub: { mode: hub.mode, match_id: hub.match_id, level: hub.level, format: hub.format, rules_version: FAKE_PACK.pack_version } } : {}), game_id: g.id, pack_id: FAKE_PACK.pack_id, human_seat: g.human, status: this.status(g), observation: observe(g.st, g.human, g.decks), log, outcome });
+    return this.out({ ...(hub ? { hub: { mode: hub.mode, match_id: hub.match_id, level: hub.level, format: hub.format, ...(hub.player_names?.length ? { player_names: hub.player_names } : {}), rules_version: FAKE_PACK.pack_version } } : {}), game_id: g.id, pack_id: FAKE_PACK.pack_id, human_seat: g.human, status: this.status(g), observation: observe(g.st, g.human, g.decks), log, outcome });
   }
   private start(r: StartRequest) {
     if (r.decks.length !== 2) throw new Error("this game has 2 players");
@@ -440,14 +440,32 @@ export class FakeClient implements EngineClient {
   }
   private hide(g: Game): HubUpdate {
     this.handovers.add(g.id);
-    return this.out({ game_id: g.id, pack_id: FAKE_PACK.pack_id, handover: g.human });
+    const hub = this.hubs.get(g.id)?.hub;
+    return this.out({ game_id: g.id, pack_id: FAKE_PACK.pack_id, handover: g.human,
+      ...(hub ? { hub: { match_id: hub.match_id, mode: hub.mode, ...(hub.player_names?.length ? { player_names: hub.player_names } : {}) } } : {}) });
+  }
+  /** Seats on this computer: pass and play hides the board between seats, solo follows the deciding seat. */
+  private local(id: number) {
+    const mode = this.hubs.get(id)?.hub.mode;
+    return mode === "friend" || mode === "solo" ? mode : null;
+  }
+  private follow(g: Game, log: LogEntry[] = []): HubUpdate {
+    const next = decisionMaker(g.st);
+    const local = this.local(g.id);
+    if (local && !g.conceded && !g.st.result && next !== null && next !== g.human) {
+      g.human = next;
+      if (local === "friend") return this.hide(g);
+    }
+    return this.snap(g, log);
   }
   async startHub(request: HubRequest): Promise<HubUpdate> {
+    const names = request.hub.player_names ?? [];
+    if (names.length > request.decks.length || names.some((n) => n.trim().length > 24 || /\p{Cc}/u.test(n))) throw new Error("Choose a shorter player name.");
     const g = this.start(request);
     this.hubs.set(g.id, request);
-    if (request.hub.mode === "friend") {
+    if (this.local(g.id)) {
       g.human = decisionMaker(g.st)!;
-      return this.hide(g);
+      if (request.hub.mode === "friend") return this.hide(g);
     }
     return this.snap(g);
   }
@@ -458,13 +476,7 @@ export class FakeClient implements EngineClient {
   async chooseHub(id: number, choice: Choice): Promise<HubUpdate> {
     const g = this.game(id);
     if (this.handovers.has(id) || this.status(g) !== "your-move") throw new Error("It is not your move.");
-    const log = this.step(g, choice);
-    const next = decisionMaker(g.st);
-    if (this.hubs.get(id)?.hub.mode === "friend" && !g.st.result && next !== null && next !== g.human) {
-      g.human = next!;
-      return this.hide(g);
-    }
-    return this.snap(g, log);
+    return this.follow(g, this.step(g, choice));
   }
   async rematchHub(id: number, matchId: string) {
     const previous = this.hubs.get(id);
@@ -488,6 +500,7 @@ export class FakeClient implements EngineClient {
   }
   async programMove(id: number) {
     const g = this.game(id);
+    if (this.local(id)) throw new Error("It is not a program move.");
     if (this.status(g) === "over") throw new Error("the game is over");
     if (decisionMaker(g.st) === g.human) throw new Error("it is your move, not the program's");
     const ls = legal(g.st);
@@ -509,11 +522,16 @@ export class FakeClient implements EngineClient {
     const g = this.game(id);
     if (this.status(g) === "over") throw new Error("a finished game cannot be saved; export its replay instead");
     const sid = `save-${this.saves.size + 1}`;
-    this.saves.set(sid, { seed: g.seed, decks: g.decks, human: g.human, history: [...g.st.history] });
-    return { id: sid, pack_id: FAKE_PACK.pack_id, decks: g.decks, human_seat: g.human, turn: g.st.turn, modified: null };
+    const request = this.hubs.get(id);
+    this.saves.set(sid, { seed: g.seed, decks: g.decks, human: g.human, history: [...g.st.history], request });
+    return { id: sid, pack_id: FAKE_PACK.pack_id, decks: g.decks, human_seat: g.human, turn: g.st.turn, modified: null, ...(request ? this.listing(request) : {}) };
+  }
+  /** What a save of the app's own modes tells the Continue strip. Leaders are face up from the start. */
+  private listing(request: HubRequest): Pick<SaveInfo, "mode" | "level" | "format" | "leaders"> {
+    return { mode: request.hub.mode, level: request.hub.level, format: request.hub.format ?? null, leaders: request.decks.map((d) => `${d} leader`) };
   }
   async listSaves(): Promise<SaveInfo[]> {
-    return [...this.saves].map(([id, s]) => ({ id, pack_id: FAKE_PACK.pack_id, decks: s.decks, human_seat: s.human, turn: 1, modified: null }));
+    return [...this.saves].map(([id, s]) => ({ id, pack_id: FAKE_PACK.pack_id, decks: s.decks, human_seat: s.human, turn: 1, modified: null, ...(s.request ? this.listing(s.request) : {}) }));
   }
   async deleteSave(id: string) {
     if (!this.saves.delete(id)) throw new Error(`no save ${id}`);
@@ -525,7 +543,18 @@ export class FakeClient implements EngineClient {
     for (const c of s.history) apply(st, c);
     const g: Game = { id: this.nextId++, seed: s.seed, decks: s.decks, human: s.human, st, conceded: false };
     this.games.set(g.id, g);
+    if (s.request) this.hubs.set(g.id, s.request);
     return this.snap(g);
+  }
+  /** Resume a saved game of the app's own modes: pass and play hands over first, solo shows the deciding seat. */
+  async loadHub(sid: string): Promise<HubUpdate> {
+    const first = await this.loadGame(sid);
+    const g = this.game(first.game_id);
+    if (this.local(g.id) === "friend") {
+      g.human = decisionMaker(g.st) ?? g.human;
+      return this.hide(g);
+    }
+    return this.follow(g);
   }
   async exportReplay(id: number, dest?: string | null) {
     const g = this.game(id);

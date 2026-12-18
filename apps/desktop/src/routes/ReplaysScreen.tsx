@@ -35,7 +35,7 @@ export function ReplaysScreen({ perGame = false }: { perGame?: boolean }) {
           >
             Open a replay file
           </Button>
-          <Button onClick={() => nav({ to: perGame ? "/hub" : "/" })}>{perGame ? "Back to hub" : "All games"}</Button>
+          {!perGame && <Button onClick={() => nav({ to: "/" })}>All games</Button>}
         </>
       }
     >

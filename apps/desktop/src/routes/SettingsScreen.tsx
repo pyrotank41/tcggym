@@ -70,7 +70,7 @@ export function SettingsScreen() {
         </label>}
       </Card>}
       {advanced && platform.art?.cardData && <CommunityCards />}
-      {!platform.art?.pictures && advanced && developerAccounts && platform.account && <AccountCard account={platform.account} methods={platform.accountMethods} />}
+      {!platform.art?.pictures && advanced && developerAccounts && platform.account && <AccountCard account={platform.account} methods={platform.accountMethods} email />}
       </div>
       <div>
       <ArtCard />

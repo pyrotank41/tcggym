@@ -9,6 +9,7 @@ import { createReplayStore, type ReplayState } from "../stores/replay.ts";
 import { createArtStore, type ArtState, type ArtTools } from "../stores/art.ts";
 import { createUpdatesStore, type Updater, type UpdatesState } from "../stores/updates.ts";
 import { ANIM_MS, createSettingsStore, type SettingsState } from "../stores/settings.ts";
+import { createAccountStore, type AccountState } from "../stores/account.ts";
 
 /**
  * What only the shell can do: native file and folder dialogs. The dialogs are opened and
@@ -22,6 +23,10 @@ export interface Platform {
   pickFolder(title: string, purpose: "pack" | "art"): Promise<string | null>;
   pickReplayFile(): Promise<string | null>;
   pickReplaySavePath(defaultName: string): Promise<string | null>;
+  /** Opens a page from `lib/links.ts`, a tcggym.org page or an Apps list link in the system browser. Anything else is refused. */
+  openLink?(url: string): Promise<void>;
+  /** The Apps list from tcggym.org. Rejects when offline: show only what comes with the app. */
+  appsDirectory?(): Promise<import("../lib/links.ts").AppListing[]>;
   /** Tests can supply a platform without native integrations. */
   native: boolean;
   /** In-app updates. Only the installed app has them; a browser preview has none. */
@@ -40,9 +45,13 @@ export interface Services {
   replay: StoreApi<ReplayState>;
   updates: StoreApi<UpdatesState>;
   art: StoreApi<ArtState>;
+  /** Who is signed in. `platform.account` is wrapped so every answer updates it. */
+  account: StoreApi<AccountState>;
 }
 
-export function createServices(client: EngineClient, platform: Platform, opts: { programDelayMs?: number } = {}): Services {
+export function createServices(client: EngineClient, native: Platform, opts: { programDelayMs?: number } = {}): Services {
+  const account = createAccountStore(native.account);
+  const platform: Platform = native.account ? { ...native, account: account.account } : native;
   const settings = createSettingsStore();
   const profile = createProfileStore();
   if (opts.programDelayMs !== undefined) settings.setState({ programDelayMs: opts.programDelayMs });
@@ -59,6 +68,7 @@ export function createServices(client: EngineClient, platform: Platform, opts: {
     replay: createReplayStore(client),
     updates: createUpdatesStore(platform.updater, () => settings.getState().updateServer, () => settings.getState().autoCheckUpdates),
     art: createArtStore(platform.art, () => settings.getState().artFolder, (f) => settings.getState().set({ artFolder: f })),
+    account: account.store,
   };
 }
 
@@ -108,6 +118,11 @@ export function useUpdates<T>(sel: (s: UpdatesState) => T): T {
 
 export function useArt<T>(sel: (s: ArtState) => T): T {
   return useStore(useServices().art, sel);
+}
+
+/** `undefined` while unknown, `null` for a guest. */
+export function useAccount<T>(sel: (s: AccountState) => T): T {
+  return useStore(useServices().account, sel);
 }
 
 export function useStable<T>(f: () => T): T {

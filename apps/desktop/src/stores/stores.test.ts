@@ -255,6 +255,27 @@ describe("update settings", () => {
     localStorage.setItem("tcggym.settings", JSON.stringify({ updateServer: "http://localhost:8767/tcggym/latest.json" }));
     expect(createSettingsStore().getState().updateServer).toBe("https://github.com/pyrotank41/tcggym/releases/latest/download/latest.json");
   });
+  it.each([
+    "http://mac-mini.local:8767/tcggym/latest.json",
+    "https://mac-mini.local/tcggym/latest.json",
+    "http://updates.example.org/latest.json",
+    "https://192.168.1.20/latest.json",
+    "https://10.0.0.5/latest.json",
+    "https://172.20.1.1/latest.json",
+    "https://127.0.0.1:8767/latest.json",
+    "https://localhost/latest.json",
+    "not an address",
+    "",
+  ])("returns a saved test-build or unusable address (%s) to the public release channel", (saved) => {
+    localStorage.setItem("tcggym.settings", JSON.stringify({ updateServer: saved }));
+    expect(createSettingsStore().getState().updateServer).toBe("https://github.com/pyrotank41/tcggym/releases/latest/download/latest.json");
+  });
+  it("keeps a deliberate https server on the internet", () => {
+    for (const saved of ["https://updates.example.org/x/latest.json", "https://172.32.0.1/latest.json"]) {
+      localStorage.setItem("tcggym.settings", JSON.stringify({ updateServer: saved }));
+      expect(createSettingsStore().getState().updateServer).toBe(saved);
+    }
+  });
   it("default to the update server and a quiet start-up check, and keep what the player typed", () => {
     expect(createSettingsStore().getState().updateServer).toBe("https://github.com/pyrotank41/tcggym/releases/latest/download/latest.json");
     expect(createSettingsStore().getState().autoCheckUpdates).toBe(true);

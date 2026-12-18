@@ -1,5 +1,6 @@
-//! The only IPC result is a pseudonym with access and sharing flags. Serialize session
-//! operations so a rotated refresh token is never redeemed twice by this app.
+//! The only IPC result is a pseudonym with access and sharing flags, plus the signed-in player's own
+//! Discord username and email for their Profile page (read from the sign-in answer, never sent to other
+//! players). Serialize session operations so a rotated refresh token is never redeemed twice by this app.
 mod browser;
 
 use crate::Res;
@@ -156,6 +157,7 @@ impl Accounts {
 struct Session {
     access: String,
     refresh_at: SystemTime,
+    profile: Profile,
 }
 
 #[derive(Deserialize)]
@@ -163,6 +165,72 @@ struct Tokens {
     access_token: String,
     refresh_token: String,
     expires_in: u64,
+    /// The Supabase user that comes with every token answer (sign-in and refresh).
+    #[serde(default)]
+    user: Option<Value>,
+}
+
+/// Longest username and email shown on Profile.
+const NAME_CHARS: usize = 64;
+const EMAIL_CHARS: usize = 254;
+
+/// The player's own Discord username and email, read-only. The username is the name the app shows
+/// (Discord keeps it unique); the changeable Discord display name is not used.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Profile {
+    username: Option<String>,
+    email: Option<String>,
+}
+
+impl Profile {
+    /// Reads a Supabase user. Its Discord `name` is the username with the old discriminator
+    /// ("fina#0"; "#0" means none, a real one like "#1234" stays because it is part of the unique name).
+    /// `full_name` and `custom_claims.global_name` are the display name and are not read. Anything odd
+    /// is left out.
+    fn from_user(user: Option<&Value>) -> Self {
+        let clean = |value: Option<&Value>, limit: usize| {
+            let text = value?.as_str()?.trim();
+            (!text.is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)).then(|| text.to_owned())
+        };
+        let meta = user.and_then(|u| u.get("user_metadata"));
+        let discord = user
+            .and_then(|u| u.pointer("/app_metadata/providers"))
+            .and_then(Value::as_array)
+            .is_some_and(|all| all.iter().any(|p| p == "discord"))
+            || user.and_then(|u| u.pointer("/app_metadata/provider")).is_some_and(|p| p == "discord");
+        let username = discord
+            .then(|| ["/name", "/preferred_username", "/user_name"].into_iter().find_map(|path| clean(meta.and_then(|m| m.pointer(path)), NAME_CHARS)))
+            .flatten()
+            .map(|name| match name.strip_suffix("#0") {
+                Some(bare) if !bare.is_empty() => bare.to_owned(),
+                _ => name,
+            });
+        let email = clean(user.and_then(|u| u.get("email")), EMAIL_CHARS).filter(|e| e.contains('@'));
+        Self { username, email }
+    }
+}
+
+/// The `account` answer: the account status and, for the signed-in player only, their Discord
+/// username and email.
+#[derive(Serialize)]
+pub struct Reply {
+    #[serde(flatten)]
+    status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
+}
+
+/// Signed out (no status) means no reply, so never a name or an email.
+fn reply(status: Option<Status>, session: &Option<Session>) -> Option<Reply> {
+    let status = status?;
+    let profile = session.as_ref().map(|s| s.profile.clone()).unwrap_or_default();
+    Some(Reply {
+        status,
+        username: profile.username,
+        email: profile.email,
+    })
 }
 
 #[derive(Deserialize)]
@@ -269,12 +337,15 @@ impl Client {
         {
             return Err(NETWORK.into());
         }
-        self.credential(move |e| e.set_password(&tokens.refresh_token))
+        let profile = Profile::from_user(tokens.user.as_ref());
+        let refresh = tokens.refresh_token;
+        self.credential(move |e| e.set_password(&refresh))
             .await?
             .ok_or(STORAGE)?;
         *session = Some(Session {
             access: tokens.access_token,
             refresh_at: SystemTime::now() + Duration::from_secs(tokens.expires_in.min(3600) - 60),
+            profile,
         });
         Ok(())
     }
@@ -353,7 +424,7 @@ impl Accounts {
         Ok(())
     }
 
-    async fn run(&self, action: Action) -> Res<Option<Status>> {
+    async fn run(&self, action: Action) -> Res<Option<Reply>> {
         if matches!(action, Action::Cancel) {
             if let Some(stop) = self.cancel.lock().await.take() {
                 let _ = stop.send(());
@@ -470,12 +541,13 @@ impl Accounts {
             }
             Action::Cancel => return Ok(None),
         }
-        client.status(&mut session).await
+        let status = client.status(&mut session).await?;
+        Ok(reply(status, &session))
     }
 }
 
 #[tauri::command]
-pub async fn account(state: tauri::State<'_, Accounts>, action: Action) -> Res<Option<Status>> {
+pub async fn account(state: tauri::State<'_, Accounts>, action: Action) -> Res<Option<Reply>> {
     state.run(action).await
 }
 
@@ -587,6 +659,7 @@ mod tests {
                 access_token: format!("short-{suffix}"),
                 refresh_token: format!("long-{suffix}"),
                 expires_in: 900,
+                user: None,
             };
             client.store(&mut session, tokens).await.unwrap();
             client.restore(&mut session).await.unwrap();
@@ -624,10 +697,84 @@ mod tests {
                     access_token: "short".into(),
                     refresh_token: "long".into(),
                     expires_in: 900,
+                    user: None,
                 },
             )
             .await;
         assert_eq!(result.unwrap_err(), STORAGE);
         assert!(session.is_none());
+    }
+
+    fn status() -> Status {
+        serde_json::from_value(json!({"public_id": "a".repeat(64), "accepted": true, "invited": false,
+            "online": true, "one_piece": true, "community_stats": false})).unwrap()
+    }
+
+    fn session(profile: Profile) -> Option<Session> {
+        Some(Session { access: "short".into(), refresh_at: SystemTime::now(), profile })
+    }
+
+    #[test]
+    fn reads_the_discord_username_and_email_from_the_signed_in_user() {
+        // Shape of a Supabase user after Discord sign-in, trimmed.
+        let discord = json!({"email": "fina@example.com", "app_metadata": {"provider": "discord", "providers": ["discord"]},
+            "user_metadata": {"custom_claims": {"global_name": "Fina!"}, "full_name": "Fina!", "name": "fina_tcg#0", "provider_id": "1"}});
+        assert_eq!(Profile::from_user(Some(&discord)), Profile { username: Some("fina_tcg".into()), email: Some("fina@example.com".into()) });
+        // A pre-2023 Discord name keeps its discriminator: that is what makes it unique.
+        let legacy = json!({"email": "", "app_metadata": {"providers": ["email", "discord"]}, "user_metadata": {"name": "karan#1234"}});
+        assert_eq!(Profile::from_user(Some(&legacy)), Profile { username: Some("karan#1234".into()), email: None });
+        // The display name alone is never used as the username.
+        let display_only = json!({"app_metadata": {"provider": "discord"}, "user_metadata": {"full_name": "Robin", "custom_claims": {"global_name": "Robin"}}});
+        assert_eq!(Profile::from_user(Some(&display_only)).username, None);
+        // An email-code account has an email and no username, even if its metadata has a name.
+        let email = json!({"email": "player@example.com", "app_metadata": {"provider": "email"}, "user_metadata": {"name": "chosen"}});
+        assert_eq!(Profile::from_user(Some(&email)), Profile { username: None, email: Some("player@example.com".into()) });
+        for odd in [json!(null), json!("x"), json!({"email": 7, "app_metadata": {"provider": "discord"}, "user_metadata": "x"}),
+            json!({"email": "no-at-sign", "app_metadata": {"provider": "discord"}, "user_metadata": {"name": "a\u{7}b"}}),
+            json!({"app_metadata": {"provider": "discord"}, "user_metadata": {"name": "x".repeat(65)}}),
+            json!({"app_metadata": {"provider": "discord"}, "user_metadata": {"name": "#0"}})] {
+            let profile = Profile::from_user(Some(&odd));
+            assert!(profile.email.is_none(), "{odd}");
+            assert!(profile.username.as_deref().is_none_or(|n| n == "#0"), "{odd}");
+        }
+        assert_eq!(Profile::from_user(None), Profile::default());
+    }
+
+    #[test]
+    fn the_reply_has_a_name_and_email_only_when_signed_in() {
+        let me = Profile { username: Some("fina_tcg".into()), email: Some("fina@example.com".into()) };
+        // Signed out: no reply at all, so no email.
+        assert!(reply(None, &session(me.clone())).is_none());
+        assert!(reply(None, &None).is_none());
+        let signed_in = serde_json::to_value(reply(Some(status()), &session(me)).unwrap()).unwrap();
+        assert_eq!(signed_in["username"], "fina_tcg");
+        assert_eq!(signed_in["email"], "fina@example.com");
+        assert_eq!(signed_in["public_id"], "a".repeat(64));
+        assert_eq!(signed_in["online"], true);
+        let unnamed = serde_json::to_value(reply(Some(status()), &session(Profile::default())).unwrap()).unwrap();
+        assert!(unnamed.get("username").is_none() && unnamed.get("email").is_none());
+        let lost = serde_json::to_value(reply(Some(status()), &None).unwrap()).unwrap();
+        assert!(lost.get("email").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_token_answer_keeps_the_profile_in_memory_only() {
+        let entry = Entry::new_with_credential(Box::<MockCredential>::default());
+        let client = Client {
+            entry: Arc::new(entry),
+            project: Project::new("test", "sb_publishable_test").unwrap(),
+        };
+        let mut session = None;
+        let tokens: Tokens = serde_json::from_value(json!({"access_token": "short", "refresh_token": "long", "expires_in": 900,
+            "token_type": "bearer", "user": {"email": "fina@example.com", "app_metadata": {"provider": "discord"}, "user_metadata": {"name": "fina_tcg#0"}}})).unwrap();
+        client.store(&mut session, tokens).await.unwrap();
+        assert_eq!(session.as_ref().unwrap().profile.email.as_deref(), Some("fina@example.com"));
+        assert_eq!(session.as_ref().unwrap().profile.username.as_deref(), Some("fina_tcg"));
+        // Only the refresh token is written to the credential store.
+        assert_eq!(client.entry.get_password().unwrap(), "long");
+        // A token answer without a user (older servers) still signs in, with no name.
+        let bare: Tokens = serde_json::from_value(json!({"access_token": "a", "refresh_token": "b", "expires_in": 900})).unwrap();
+        client.store(&mut session, bare).await.unwrap();
+        assert_eq!(session.as_ref().unwrap().profile, Profile::default());
     }
 }

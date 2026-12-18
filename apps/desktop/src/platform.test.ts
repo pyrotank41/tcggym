@@ -41,4 +41,12 @@ describe("nativePlatform", () => {
     expect(calls[0]![1]).toEqual({ packId: "pk", folder: "/art" });
     expect(Object.keys(calls[1]![1] as object).sort()).toEqual(["again", "folder", "onProgress", "packId"]);
   });
+
+  it("asks the Rust side to open a link by its full address (the Rust side checks the allowlist)", async () => {
+    calls.length = 0;
+    const p = await nativePlatform();
+    await p.openLink!("https://tcggym.org/");
+    await p.appsDirectory!();
+    expect(calls).toEqual([["open_link", { url: "https://tcggym.org/" }], ["apps_directory"]]);
+  });
 });

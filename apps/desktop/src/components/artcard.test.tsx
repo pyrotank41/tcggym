@@ -166,7 +166,7 @@ describe("Game hub art prompt", () => {
     ui.unmount();
     // art present: no prompt
     open(fakeTools(3).tools, "/hub", withSource);
-    await screen.findByRole("button", { name: "Start match" });
+    await screen.findByRole("region", { name: "Ways to play" });
     await waitFor(() => expect(screen.queryByTestId("art-prompt")).toBeNull());
   });
 
@@ -178,7 +178,7 @@ describe("Game hub art prompt", () => {
 
   it("not without the desktop app", async () => {
     open(undefined, "/hub", withSource);
-    await screen.findByRole("button", { name: "Start match" });
+    await screen.findByRole("region", { name: "Ways to play" });
     expect(screen.queryByTestId("art-prompt")).toBeNull();
   });
 });

@@ -38,6 +38,11 @@ test('assemble a signed universal feed and reject stale versions, changed bytes 
   const mac = 'TCGgym.app.tar.gz'
   const win = 'TCGgym-windows-x64-setup.exe'
   for (const name of [mac, win, 'TCGgym-mac-universal.zip']) writeFileSync(join(files, name), name)
+  // Without the disk image the release is incomplete.
+  seal(mac)
+  seal(win)
+  assert.notEqual(run('assemble').status, 0)
+  writeFileSync(join(files, 'TCGgym-mac-universal.dmg'), 'dmg')
   seal(mac)
   seal(win, '0.0.1')
   assert.notEqual(run('assemble').status, 0)
@@ -54,4 +59,10 @@ test('assemble a signed universal feed and reject stale versions, changed bytes 
   seal('latest.json')
   writeFileSync(join(files, mac), 'damaged')
   assert.notEqual(run('verify').status, 0)
+  // The app keeps its TCGgym name and the identifier its saved data lives under.
+  assert.equal(run('check').status, 0)
+  for (const change of [{ productName: 'tcggym' }, { identifier: 'org.tcggym.app' }, { mainBinaryName: 'TCGgym' }]) {
+    writeFileSync(join(dir, conf), JSON.stringify({ ...config, ...change }))
+    assert.notEqual(run('check').status, 0, JSON.stringify(change))
+  }
 })

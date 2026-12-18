@@ -49,6 +49,11 @@ function signedFile(name, expected) {
 assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/)
 assert.equal(tag, 'v' + version, 'Tag must match package.json')
 assert.equal(config.version, version)
+// The app is TCGgym.app with the TCGgym name. Saved data, web storage and the sign-in keychain entry
+// follow the identifier, and the Mac and Windows executable is tcggym-desktop: keep both.
+assert.equal(config.productName, 'TCGgym')
+assert.equal(config.identifier, 'org.tcggym.desktop')
+assert.equal(config.mainBinaryName ?? 'tcggym-desktop', 'tcggym-desktop')
 assert.ok(!('version' in site), 'The website reads the version from GitHub')
 assert.equal(site.latest, root + '/latest')
 assert.equal(site.mac.signedAndNotarized, true)
@@ -84,7 +89,8 @@ if (command === 'rules') {
 } else if (command === 'assemble' || command === 'verify') {
   const mac = 'TCGgym.app.tar.gz'
   const win = 'TCGgym-windows-x64-setup.exe'
-  const assets = ['TCGgym-mac-universal.zip', mac, mac + '.sig', win, win + '.sig']
+  // The Mac disk image (drag to Applications) and zip are downloads only; the updater uses mac.
+  const assets = ['TCGgym-mac-universal.dmg', 'TCGgym-mac-universal.zip', mac, mac + '.sig', win, win + '.sig']
   if (command === 'verify') assets.push('latest.json', 'latest.json.sig')
   assert.deepEqual(readdirSync(dir).sort(), assets.sort(), 'Unexpected release files')
   const entry = name => ({

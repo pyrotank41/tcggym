@@ -37,8 +37,8 @@ The desktop tag publishes neither the card list nor the pictures. Follow [One Pi
 If it's public on GitHub, it works. Every test happens while the release is still a draft. The website and the app's updater read the latest *published* release from GitHub, so publishing is the only step that makes a version live. The website is never redeployed for a new version.
 
 1. **Tag.** A release maintainer tags a reviewed commit on public main (commands below).
-2. **Draft.** The [release workflow](../.github/workflows/release.yml) builds, signs and notarizes both downloads, signs the updater files and creates the GitHub release as a **draft**. Drafts never count as "latest", so `releases/latest/download/...` links, `latest.json` (the updater) and [tcggym.org/api/latest](https://tcggym.org/api/latest) keep pointing at the previous version, and the draft's files are not public.
-3. **Automatic launch tests.** The [launch test](../.github/workflows/launch-test.yml) takes the exact files the draft holds. On a clean macOS runner it unpacks the universal zip, checks `codesign`, `spctl`, `stapler`, both architectures and the version, then opens the app with an empty home folder for 60 seconds and again for 20 seconds on the folder it created. On a clean Windows runner it installs the setup exe silently (`/S`) and does the same. A test fails if the app closes early, logs a panic or Windows records a crash. Logs and screenshots are kept as `launch-test-mac` and `launch-test-windows` on the run.
+2. **Draft.** The [release workflow](../.github/workflows/release.yml) builds, signs and notarizes both downloads, wraps the stapled Mac app in a signed, notarized and stapled disk image, signs the updater files and creates the GitHub release as a **draft**. Beside it, an online-room smoke test runs the desktop's room tests on the tagged code with the published game archive (two desktops create, join and play a room on a local referee; beta formats go to the beta referee; rule versions must match). It needs no accounts or secrets, and the draft waits for it. The same job warns, without failing, if either hosted referee's `/healthz` doesn't answer. Drafts never count as "latest", so `releases/latest/download/...` links, `latest.json` (the updater) and [tcggym.org/api/latest](https://tcggym.org/api/latest) keep pointing at the previous version, and the draft's files are not public.
+3. **Automatic launch tests.** The [launch test](../.github/workflows/launch-test.yml) takes the exact files the draft holds. On a clean macOS runner it unpacks the universal zip and checks `codesign`, `spctl`, `stapler`, both architectures and the version. It checks `codesign`, `spctl` and `stapler` on the disk image, mounts it out of sight (`hdiutil attach -nobrowse`), checks the drag-to-Applications layout, copies the app to a stand-in Applications folder, repeats the app checks there and confirms it matches the zip's app byte for byte. Then it opens that copy with an empty home folder for 60 seconds and again for 20 seconds on the folder it created, and keeps a picture of the disk image window. On a clean Windows runner it installs the setup exe silently (`/S`) and does the same. A test fails if the app closes early, logs a panic or Windows records a crash. Logs and screenshots are kept as `launch-test-mac` and `launch-test-windows` on the run.
 4. **Ready for owner approval.** If every check passes, the run summary says "Ready for owner approval" and the release stays a draft. The owner opens [Releases](https://github.com/pyrotank41/tcggym/releases), downloads both files from the draft and tries them.
 5. **Publish.** When the owner says OK, the owner clicks **Publish release** with **Set as the latest release** ticked, or a maintainer runs `gh release edit vX.Y.Z --draft=false --latest`.
 6. **Live.** Download buttons and the updater switch at once. The website shows the new number within five minutes (edge cache). The [Release published](../.github/workflows/release-published.yml) workflow checks the downloads, `latest.json` and `tcggym.org/api/latest` and fails if any still names the old version.
@@ -59,29 +59,51 @@ Run **Launch test** from the Actions tab (or `gh workflow run launch-test.yml -R
 
 ## Tag a reviewed commit
 
-Update the workspace, app and package versions, lockfiles, seat example and [release notes](../RELEASE_NOTES.md). The website needs no change: it carries no version number. Before tagging, build the app and open it with an empty profile, for example `HOME=$(mktemp -d) tcggym.app/Contents/MacOS/tcggym-desktop`. It must keep running for 30 seconds, then start again on the folder it created. CI runs the desktop crate tests, including the first-launch sequence, on macOS. Restrict tag creation to release maintainers. Run these commands from a clean **public** main checkout after approval.
+Update the workspace, app and package versions, lockfiles, seat example and [release notes](../RELEASE_NOTES.md). The website needs no change: it carries no version number. Before tagging, build the app and open it with an empty profile, for example `HOME=$(mktemp -d) TCGgym.app/Contents/MacOS/tcggym-desktop`. It must keep running for 30 seconds, then start again on the folder it created. CI runs the desktop crate tests, including the first-launch sequence, on macOS. Restrict tag creation to release maintainers. Run these commands from a clean **public** main checkout after approval.
 
 ```sh
 git switch main
 git pull --ff-only
-node scripts/release.mjs check . v0.2.4
-git tag -a v0.2.4 -m "TCGgym 0.2.4"
-git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.2.4
+node scripts/release.mjs check . v0.3.0
+git tag -a v0.3.0 -m "TCGgym 0.3.0"
+git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.3.0
 ```
 
-Never move a release tag. Check the Actions run and the draft on [Releases](https://github.com/pyrotank41/tcggym/releases). The Mac ZIP contains a signed, notarized universal app. Windows ships an x64 NSIS installer without Authenticode. Both updater payloads carry version-bound signatures. Tauri verifies the payload signatures in `latest.json`. The release also includes a detached signature for the manifest.
+Never move a release tag. Check the Actions run and the draft on [Releases](https://github.com/pyrotank41/tcggym/releases). The Mac disk image (`TCGgym-mac-universal.dmg`) and the Mac ZIP contain the same signed, notarized universal app; the disk image is itself signed, notarized and stapled. Windows ships an x64 NSIS installer without Authenticode. Both updater payloads carry version-bound signatures. Tauri verifies the payload signatures in `latest.json`. The release also includes a detached signature for the manifest.
 
 ## Verify downloads by hand
 
-Download the seven assets and `SHA256SUMS` from the draft to a clean directory (`gh release download vX.Y.Z` works on drafts for maintainers). Run the checksum command there. Keep only the seven assets in `downloads` when verifying the feed from the source checkout.
+Download the eight assets and `SHA256SUMS` from the draft to a clean directory (`gh release download vX.Y.Z` works on drafts for maintainers). Run the checksum command there. Keep only the eight assets in `downloads` when verifying the feed from the source checkout.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
 ditto -x -k TCGgym-mac-universal.zip .
-for a in arm64 x86_64; do lipo tcggym.app/Contents/MacOS/tcggym-desktop -verify_arch "$a"; done
-codesign --verify --strict --deep tcggym.app
-spctl -a -vv -t execute tcggym.app
-xcrun stapler validate tcggym.app
+for a in arm64 x86_64; do lipo TCGgym.app/Contents/MacOS/tcggym-desktop -verify_arch "$a"; done
+codesign --verify --strict --deep TCGgym.app
+spctl -a -vv -t execute TCGgym.app
+xcrun stapler validate TCGgym.app
+codesign --verify --strict TCGgym-mac-universal.dmg
+spctl -a -vv -t open --context context:primary-signature TCGgym-mac-universal.dmg
+xcrun stapler validate TCGgym-mac-universal.dmg
+scripts/mac-dmg.sh install TCGgym-mac-universal.dmg "$(mktemp -d)"   # from the checkout: layout check and copy
 ```
 
+On a clean Mac, open the disk image from the browser download: the window shows TCGgym next to Applications with an arrow. Drag it across, open it from Applications and confirm there's no Gatekeeper warning.
+
 Run `node scripts/release.mjs verify downloads vX.Y.Z` from the checkout. After publishing, `npm run check:release` in `site/` checks that both download links resolve on the latest release.
+
+## Mac disk image
+
+The Mac download people install from is `TCGgym-mac-universal.dmg`: a window with the app, an Applications shortcut and an arrow between them. [`scripts/mac-dmg.sh`](../scripts/mac-dmg.sh) builds it with `dmgbuild` (pinned by hash in [`apps/desktop/dmg/requirements.txt`](../apps/desktop/dmg/requirements.txt), Python 3.10 or later). `dmgbuild` writes the Finder window settings itself. Tauri's own DMG step arranges the window with Finder through AppleScript and skips that on build machines, which would leave an unarranged window. The layout lives in [`apps/desktop/dmg/settings.py`](../apps/desktop/dmg/settings.py); the background comes from `background.swift` in the same folder (`swift background.swift` there redraws both sizes).
+
+[`scripts/check_dmg_layout.py`](../scripts/check_dmg_layout.py) reads the mounted image's window settings and fails with a plain reason if the app, the Applications shortcut, their positions or the background are missing. The build, the release workflow and the launch test all run it. The [Mac disk image](../.github/workflows/mac-dmg.yml) workflow builds an image around a stand-in app on a headless runner whenever these files change, without secrets, and keeps a picture of the window.
+
+To try it locally with an unsigned build:
+
+```sh
+npm run tauri -- build --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+scripts/mac-dmg.sh build target/debug/bundle/macos/TCGgym.app /tmp/TCGgym.dmg
+scripts/mac-dmg.sh install /tmp/TCGgym.dmg "$(mktemp -d)"
+```
+
+The zip stays in the release because the website's Mac button and older links use it. The updater uses `TCGgym.app.tar.gz` and is unchanged. The website moves to the disk image only after a release with one is published: change the Mac asset in `site/public/downloads.js`, the matching check in `scripts/release.mjs` and the site tests together.

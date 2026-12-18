@@ -18,7 +18,13 @@ async fn example_joins_local_seat_and_plays() {
         .unwrap();
     let code = person.status().await.unwrap().invite.unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tcggym-server"))
-        .args(["program", &code, "onepiece-ruleset", "test-green", room.address()])
+        .args([
+            "program",
+            &code,
+            "onepiece-ruleset",
+            "test-green",
+            room.address(),
+        ])
         .env_remove("TCGGYM_PROGRAM_ACCESS")
         .stdout(Stdio::piped())
         .spawn()

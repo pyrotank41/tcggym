@@ -107,7 +107,7 @@ jobs:
           unset APPLE_API_KEY_CONTENT
           npm run tauri -- build --ci --target universal-apple-darwin --bundles app -- --locked
           rm -f "$APPLE_API_KEY_PATH"
-          app=target/universal-apple-darwin/release/bundle/macos/tcggym.app
+          app=target/universal-apple-darwin/release/bundle/macos/TCGgym.app
           for a in arm64 x86_64; do lipo "$app/Contents/MacOS/tcggym-desktop" -verify_arch "$a"; done
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
@@ -118,12 +118,77 @@ jobs:
           ditto -c -k --keepParent "$app" downloads/TCGgym-mac-universal.zip
           unzip -tq downloads/TCGgym-mac-universal.zip
           # Repack after stapling and sign the exact bytes the updater downloads.
-          COPYFILE_DISABLE=1 tar -czf downloads/TCGgym.app.tar.gz -C "$(dirname "$app")" tcggym.app
+          COPYFILE_DISABLE=1 tar -czf downloads/TCGgym.app.tar.gz -C "$(dirname "$app")" TCGgym.app
           node_modules/.bin/tauri signer sign --app-version "${GITHUB_REF_NAME#v}" downloads/TCGgym.app.tar.gz
           mkdir "$keydir/check"
           tar -xzf downloads/TCGgym.app.tar.gz -C "$keydir/check"
-          xcrun stapler validate "$keydir/check/tcggym.app"
-          codesign --verify --deep --strict "$keydir/check/tcggym.app"
+          xcrun stapler validate "$keydir/check/TCGgym.app"
+          codesign --verify --deep --strict "$keydir/check/TCGgym.app"
+      # The drag-to-Applications disk image wraps the stapled app above. dmgbuild writes the
+      # Finder layout without Finder (Tauri's own DMG step skips the layout on build machines).
+      # The image itself is then signed, notarized and stapled. The zip and the updater's
+      # .app.tar.gz stay as they are.
+      - name: Package, sign, notarize and staple the Mac disk image
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: |
+          set -euo pipefail
+          app=target/universal-apple-darwin/release/bundle/macos/TCGgym.app
+          dmg=downloads/TCGgym-mac-universal.dmg
+          xcrun stapler validate "$app"
+          scripts/mac-dmg.sh build "$app" "$dmg"
+
+          keydir=$(mktemp -d "$RUNNER_TEMP/apple.XXXXXXXX")
+          keychain="$keydir/dmg.keychain-db"
+          cleanup() {
+            security delete-keychain "$keychain" 2>/dev/null || true
+            rm -rf "$keydir"
+          }
+          trap cleanup EXIT
+          # Tauri removes its own temporary keychain after the build, so import the
+          # certificate again into a temporary keychain for codesign.
+          keychain_password=$(openssl rand -hex 24)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          (umask 077; printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$keydir/certificate.p12")
+          security import "$keydir/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$keydir/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          existing=$(security list-keychains -d user | tr -d '"' | xargs)
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "$keychain" $existing
+          codesign --force --timestamp --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+          codesign --verify --strict --verbose=2 "$dmg"
+          codesign -dv --verbose=4 "$dmg" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
+
+          key="$keydir/AuthKey_$APPLE_API_KEY.p8"
+          (umask 077; printf '%s\n' "$APPLE_API_KEY_CONTENT" > "$key")
+          unset APPLE_API_KEY_CONTENT
+          notary=(--key "$key" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+          xcrun notarytool submit "$dmg" "${notary[@]}" --wait --timeout 45m --output-format json > "$keydir/notary.json" || true
+          status=$(plutil -extract status raw -o - "$keydir/notary.json" 2>/dev/null || echo unknown)
+          if [[ "$status" != Accepted ]]; then
+            cat "$keydir/notary.json" || true
+            id=$(plutil -extract id raw -o - "$keydir/notary.json" 2>/dev/null) && xcrun notarytool log "$id" "${notary[@]}" || true
+            echo "::error::Apple did not notarize the disk image (status: $status)"
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl -a -vv -t open --context context:primary-signature "$dmg"
+          # The finished image still mounts with its layout, and holds the same stapled app as the zip.
+          copy=$(scripts/mac-dmg.sh install "$dmg" "$keydir/Applications")
+          diff -r "$app" "$copy"
+          xcrun stapler validate "$copy"
+          spctl -a -vv -t execute "$copy"
       - name: Build unsigned Windows x64 NSIS installer with signed update
         if: runner.os == 'Windows'
         env:
@@ -145,8 +210,42 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Online-room smoke test on the tagged code with the published game archive: two desktops
+  # create, join and play a room on a local referee, beta formats go to the beta referee, and
+  # rule versions must match. No accounts or secrets. Linux can't build the desktop crate,
+  # so this runs on macOS beside the packaging.
+  online-rooms:
+    if: github.repository == 'pyrotank41/tcggym' && !github.event.repository.private && github.ref_type == 'tag' && github.event.created
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      # The release build switch, so the tests check the hosted room address too.
+      VITE_TCGGYM_ONLINE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Room tests between two desktops
+        run: |
+          rustup default stable
+          npm ci
+          npm run build:ui
+          cargo test --locked -p tcggym-desktop online::tests
+      - name: The hosted referees answer (warning only)
+        run: |
+          for url in https://tcggym-rooms.fly.dev https://tcggym-rooms-beta.fly.dev; do
+            if curl -fsS --retry 3 --retry-delay 10 --max-time 30 "$url/healthz" | grep -qx true; then
+              echo "$url is healthy"
+            else
+              echo "::warning::$url/healthz did not answer true. Check it before publishing (docs/RELEASING.md)."
+            fi
+          done
+
   draft:
-    needs: package
+    needs: [package, online-rooms]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

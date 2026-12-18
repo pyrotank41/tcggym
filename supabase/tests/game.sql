@@ -10,9 +10,19 @@ begin
   assert not has_table_privilege('tcggym_referee','public.accounts','SELECT');
   assert not has_table_privilege('tcggym_referee','game.commands','UPDATE,DELETE');
   assert not has_column_privilege('tcggym_referee','game.referee','test_only','UPDATE');
+  -- Beta records: only the beta referee reaches them, and it reaches nothing else.
+  foreach client in array array['anon','authenticated','service_role','tcggym_statistics','tcggym_referee'] loop
+    assert not has_schema_privilege(client, 'game_beta', 'USAGE');
+  end loop;
+  assert not has_schema_privilege('tcggym_beta_referee', 'game', 'USAGE');
+  assert not has_table_privilege('tcggym_beta_referee','public.accounts','SELECT');
+  assert not has_table_privilege('tcggym_beta_referee','game_beta.commands','UPDATE,DELETE');
+  assert not has_column_privilege('tcggym_beta_referee','game_beta.referee','test_only','UPDATE');
+  assert not has_column_privilege('tcggym_beta_referee','game_beta.matches','beta','UPDATE');
 end $$;
 insert into auth.users(id) values ('00000000-0000-4000-8000-000000000003');
 update game.referee set test_only=true;
+update game_beta.referee set test_only=true;
 
 -- Two separately authenticated programs with identical display labels.
 insert into auth.users(id) values ('00000000-0000-4000-8000-000000000004'),

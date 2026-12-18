@@ -561,7 +561,7 @@ impl App {
             state: s.state.save(),
         };
         let json = serde_json::to_string(&save).map_err(|e| e.to_string())?;
-        Ok((json, SaveInfo { id: String::new(), pack_id: save.pack_id.clone(), decks: save.summary.shown_decks(save.human_seat), human_seat: save.human_seat, turn: save.summary.turn, modified: None, label: self.label_of(&save.pack_id, Some(save.human_seat)) }))
+        Ok((json, SaveInfo { id: String::new(), pack_id: save.pack_id.clone(), decks: save.summary.shown_decks(save.human_seat), human_seat: save.human_seat, turn: save.summary.turn, modified: None, label: self.label_of(&save.pack_id, Some(save.human_seat)), mode: None, level: None, format: None, leaders: None }))
     }
 
     fn read_save(&self, id: &str) -> Result<(AppSave, PathBuf), String> {
@@ -585,7 +585,7 @@ impl App {
             let f = e.file_name().to_string_lossy().into_owned();
             if let Some(stem) = f.strip_suffix(".json").filter(|s| valid_id(s)) {
                 if let Ok((s, p)) = self.read_save(stem) {
-                    out.push(SaveInfo { id: stem.to_string(), pack_id: s.pack_id.clone(), decks: s.summary.shown_decks(s.human_seat), human_seat: s.human_seat, turn: s.summary.turn, modified: mtime(&p), label: self.label_of(&s.pack_id, Some(s.human_seat)) });
+                    out.push(SaveInfo { id: stem.to_string(), pack_id: s.pack_id.clone(), decks: s.summary.shown_decks(s.human_seat), human_seat: s.human_seat, turn: s.summary.turn, modified: mtime(&p), label: self.label_of(&s.pack_id, Some(s.human_seat)), mode: None, level: None, format: None, leaders: None });
                 }
             }
         }

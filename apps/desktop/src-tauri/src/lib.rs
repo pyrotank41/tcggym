@@ -14,6 +14,7 @@ mod card_pictures;
 #[path = "../../engine-shell/src/hub.rs"]
 mod hub;
 mod hub_disk;
+mod links;
 mod game_updates;
 use hub_disk::DesktopApp;
 use tcggym_app::dto;
@@ -436,6 +437,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             accounts::account,
             accounts::account_methods,
+            links::open_link,
+            links::apps_directory,
             card_pictures::onepiece_pictures,
             card_data::card_data,
             online::online_room,

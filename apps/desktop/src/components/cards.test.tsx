@@ -84,7 +84,7 @@ it("keeps the practice decks in the hub when no card list is installed", async (
   expect(tile).toHaveTextContent("Verified by TCGgym");
   await userEvent.click(tile);
   await screen.findByText(NOT_INSTALLED);
-  expect(screen.getByRole("button", { name: "Play against a program" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Built-in opponent/ })).toBeInTheDocument();
 });
 
 it("marks a community card source wherever the card version is shown", async () => {

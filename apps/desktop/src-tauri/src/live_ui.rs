@@ -54,7 +54,12 @@ pub(crate) fn read_bundle(bytes: &[u8], runtime: &str) -> io::Result<Option<Bund
             continue;
         }
         let path = entry.path()?;
-        let Ok(name) = path.strip_prefix("tcggym.app/Contents/Resources/live-ui") else {
+        // The archive holds one app bundle. Its name changed from tcggym.app to TCGgym.app in 0.3.
+        let mut parts = path.components();
+        if !parts.next().and_then(|top| top.as_os_str().to_str()).is_some_and(|top| top.ends_with(".app")) {
+            continue;
+        }
+        let Ok(name) = parts.as_path().strip_prefix("Contents/Resources/live-ui") else {
             continue;
         };
         let Some(name) = name.to_str().map(str::to_owned) else {
@@ -82,21 +87,29 @@ pub(crate) fn read_bundle(bytes: &[u8], runtime: &str) -> io::Result<Option<Bund
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn only_matching_complete_interfaces_can_run_in_place() {
+    fn archive(app: &str) -> Vec<u8> {
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
         for (name, data) in [("runtime.txt", "one"), ("index.html", "html"), ("assets/app.js", "script")] {
             let mut header = tar::Header::new_gnu();
             header.set_size(data.len() as u64);
             header.set_cksum();
-            tar.append_data(
-                &mut header,
-                format!("tcggym.app/Contents/Resources/live-ui/{name}"),
-                data.as_bytes(),
-            )
-            .unwrap();
+            tar.append_data(&mut header, format!("{app}/Contents/Resources/live-ui/{name}"), data.as_bytes())
+                .unwrap();
         }
-        let bytes = tar.into_inner().unwrap().finish().unwrap();
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn the_bundle_may_have_either_name_but_must_be_an_app() {
+        for app in ["TCGgym.app", "tcggym.app"] {
+            assert_eq!(read_bundle(&archive(app), "one").unwrap().unwrap()["index.html"], b"html");
+        }
+        assert!(read_bundle(&archive("TCGgym"), "one").unwrap().is_none());
+    }
+
+    #[test]
+    fn only_matching_complete_interfaces_can_run_in_place() {
+        let bytes = archive("TCGgym.app");
         assert!(read_bundle(&bytes, "two").unwrap().is_none());
         assert!(read_bundle(&bytes[..20], "one").is_err());
         assert_eq!(read_bundle(&bytes, "one").unwrap().unwrap()["assets/app.js"], b"script");

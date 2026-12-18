@@ -209,23 +209,33 @@ pub struct Timeout {
     pub comparison: String,
 }
 
-/// The engine identity each app version sends to online rooms. 0.2.0 to 0.2.4 play games without
-/// resource variants exactly like the 0.1.40 referee (same moves, views and record hashes), so they
-/// keep its identity, including recovery. A room in a format with resource variants always names
-/// the app version. Every app version must be listed (a test checks it), so a version bump decides
-/// its identity explicitly: name the version itself once the hosted referee runs that version.
-const WIRE_ENGINES: &[(&str, &str)] = &[
-    ("0.2.0", "0.1.40"),
-    ("0.2.1", "0.1.40"),
-    ("0.2.2", "0.1.40"),
-    ("0.2.3", "0.1.40"),
-    ("0.2.4", "0.1.40"),
+/// The engine identity each app version sends to online rooms: (app, without resource variants,
+/// with resource variants). 0.2.0 to 0.3.0 play games without resource variants exactly like the
+/// 0.1.40 referee (same moves, views and record hashes), so they keep its identity, including
+/// recovery. Games with resource variants (beta formats such as Double DON!!) play the same from
+/// 0.2.3 on, so later versions keep the 0.2.3 identity and meet 0.2.3 players and the beta referee.
+/// Every app version must be listed (a test checks it), so a version bump decides its identity
+/// explicitly: name the version itself only when its engine plays those games differently, and then
+/// redeploy the referee that hosts them.
+const WIRE_ENGINES: &[(&str, &str, &str)] = &[
+    ("0.2.0", "0.1.40", "0.2.0"),
+    ("0.2.1", "0.1.40", "0.2.1"),
+    ("0.2.2", "0.1.40", "0.2.2"),
+    ("0.2.3", "0.1.40", "0.2.3"),
+    ("0.2.4", "0.1.40", "0.2.3"),
+    ("0.3.0", "0.1.40", "0.2.3"),
 ];
 
 fn wire_engine(version: &str, resource_variants: bool) -> &str {
-    match WIRE_ENGINES.iter().find(|(app, _)| *app == version) {
-        Some((_, wire)) if !resource_variants => wire,
-        _ => version,
+    match WIRE_ENGINES.iter().find(|(app, ..)| *app == version) {
+        Some((_, plain, variants)) => {
+            if resource_variants {
+                variants
+            } else {
+                plain
+            }
+        }
+        None => version,
     }
 }
 
@@ -786,7 +796,11 @@ fn connection(address: &str) -> Result<(reqwest::Client, String), String> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         // The beta referee stops when idle. Its first request waits while the machine starts.
-        .timeout(Duration::from_secs(if address == BETA_ADDRESS { 20 } else { 5 }))
+        .timeout(Duration::from_secs(if address == BETA_ADDRESS {
+            20
+        } else {
+            5
+        }))
         .pool_idle_timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| OFFLINE)?;
@@ -855,14 +869,21 @@ mod endpoint_tests {
     fn every_app_version_names_its_online_engine_identity() {
         let version = env!("CARGO_PKG_VERSION");
         assert!(
-            WIRE_ENGINES.iter().any(|(app, _)| *app == version),
-            "Add {version} to WIRE_ENGINES with the engine identity the hosted referee accepts"
+            WIRE_ENGINES.iter().any(|(app, ..)| *app == version),
+            "Add {version} to WIRE_ENGINES with the engine identities the hosted referees accept"
         );
-        for app in ["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"] {
+        for app in ["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.3.0"] {
             assert_eq!(wire_engine(app, false), "0.1.40");
+        }
+        for app in ["0.2.0", "0.2.1", "0.2.2"] {
             assert_eq!(wire_engine(app, true), app);
         }
+        // 0.2.3 players, later versions and the beta referee meet in beta-format rooms.
+        assert_eq!(wire_engine("0.2.3", true), "0.2.3");
+        assert_eq!(wire_engine("0.2.4", true), "0.2.3");
+        assert_eq!(wire_engine("0.3.0", true), "0.2.3");
         assert_eq!(wire_engine("9.9.9", false), "9.9.9");
+        assert_eq!(wire_engine("9.9.9", true), "9.9.9");
     }
     #[test]
     fn only_the_pinned_https_origin_and_local_ipv4_are_allowed() {

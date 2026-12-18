@@ -23,6 +23,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
+pub use store::Records;
 use tcggym_engine::{Game, State};
 use tokio::{
     net::TcpListener,
@@ -832,10 +833,11 @@ pub fn card_releases(
     dir: &std::path::Path,
     key: &tcggym_app::cards::PublicKey,
 ) -> std::result::Result<Vec<tcggym_app::cards::Cards>, String> {
-    let releases = tcggym_app::cards::read_releases(dir, key, env!("CARGO_PKG_VERSION")).map_err(|bad| {
-        let (path, error) = &bad[0];
-        format!("Invalid card release {}: {error}", path.display())
-    })?;
+    let releases =
+        tcggym_app::cards::read_releases(dir, key, env!("CARGO_PKG_VERSION")).map_err(|bad| {
+            let (path, error) = &bad[0];
+            format!("Invalid card release {}: {error}", path.display())
+        })?;
     if releases.is_empty() {
         return Err(format!("No card releases in {}.", dir.display()));
     }
@@ -907,7 +909,10 @@ impl Server {
             }
         }
         let cards = match std::env::var_os("TCGGYM_CARD_RELEASES").filter(|s| !s.is_empty()) {
-            Some(dir) => card_releases(std::path::Path::new(&dir), &tcggym_app::cards::pinned_key()?)?,
+            Some(dir) => card_releases(
+                std::path::Path::new(&dir),
+                &tcggym_app::cards::pinned_key()?,
+            )?,
             None => Vec::new(),
         };
         // The beta server hosts only beta formats (TCGGYM_ROOM_FORMATS=beta), which also keeps its memory small.
@@ -1041,7 +1046,9 @@ impl Server {
     /// process stops. Account checks are unchanged. Only for a referee whose rooms may be lost (beta formats).
     pub fn without_records(mut self) -> std::io::Result<Self> {
         if !matches!(self.gate, Gate::Accounts(_)) || self.store.is_some() {
-            return Err(std::io::Error::other("Records off needs account checks and no database."));
+            return Err(std::io::Error::other(
+                "Records off needs account checks and no database.",
+            ));
         }
         self.memory_only = true;
         Ok(self)
@@ -1126,7 +1133,13 @@ impl Server {
         // Keep a small number of recently completed seat sessions hot.
         // The durable log can reconstitute an evicted session on demand.
         // Without records, a few more stay for review and rematch, then go.
-        let keep = if self.store.is_some() { Some(8) } else if self.memory_only { Some(32) } else { None };
+        let keep = if self.store.is_some() {
+            Some(8)
+        } else if self.memory_only {
+            Some(32)
+        } else {
+            None
+        };
         if let Some(keep) = keep {
             let mut done: Vec<_> = rooms
                 .iter()

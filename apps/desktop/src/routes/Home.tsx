@@ -2,8 +2,12 @@ import { useEffect, useState } from "react";
 import { COMMUNITY, isCommunity } from "../components/OnePieceCards.tsx";
 import { useNavigate } from "@tanstack/react-router";
 import type { PackInfo, PackSource } from "@tcggym/engine-client";
-import { useGame, useLibrary, useProfile, useServices } from "../app/context.tsx";
-import { Button, ErrorNote, Page } from "../components/Ui.tsx";
+import { version as interfaceVersion } from "../../package.json";
+import { useAccount, useGame, useLibrary, useProfile, useServices, useSettings, useUpdates } from "../app/context.tsx";
+import { ComingSoon } from "../components/ComingSoon.tsx";
+import { useAccountsOn } from "../components/TopBar.tsx";
+import { markWelcomeSeen, welcomeSeen } from "../lib/welcome.ts";
+import { Button, ErrorNote } from "../components/Ui.tsx";
 import { CardBack } from "../components/CardFace.tsx";
 import { SavedGames } from "./SavedGames.tsx";
 
@@ -45,6 +49,17 @@ export function Home() {
   const [tiles, setTiles] = useState<GameTile[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(true);
+  const advanced = useSettings((s) => s.advanced);
+  const appVersion = useUpdates((s) => s.version) ?? interfaceVersion;
+  const updateStatus = useUpdates((s) => s.status);
+  const status = useAccount((s) => s.status);
+  const accounts = useAccountsOn();
+  // First launch: Welcome, once. Players who are already signed in skip it.
+  useEffect(() => {
+    if (!accounts || welcomeSeen() || status === undefined) return;
+    if (status) markWelcomeSeen();
+    else void nav({ to: "/welcome", replace: true });
+  }, [accounts, status, nav]);
 
 
   useEffect(() => {
@@ -96,43 +111,57 @@ export function Home() {
   const otherGames = primary.filter((tile) => tile !== featured);
   const renderTile = (tile: GameTile, feature = false) => {
     const { pack, source } = tile;
+    const last = sourceKey(source) === lastKey;
     return (
-      <button type="button" className={feature ? "game-tile feature-game" : "game-tile"} aria-label={gameName(pack)} key={sourceKey(source)} onClick={() => enter(tile)}>
+      <button type="button" className={`shelf-tile${feature ? " shelf-feature" : ""}`} data-game={pack.game} aria-label={gameName(pack)} key={sourceKey(source)} onClick={() => enter(tile)}>
+        {(last || source.kind === "private") && <span className="shelf-badge">{source.kind === "private" ? "Private" : ""}{source.kind === "private" && last ? " · " : ""}{last ? "Last played" : ""}</span>}
         {feature ? <span className="sleeves" aria-hidden="true"><CardBack size="fill" /><CardBack size="fill" /><CardBack size="fill" /></span> : <GameMark pack={pack} />}
-        <span className="tile-copy">
-        <span className="tile-title">{displayName(pack)}</span>
-        {(source.kind === "private" || sourceKey(source) === lastKey) && (
-          <span className="text-sm text-muted">{source.kind === "private" && "Private "}{sourceKey(source) === lastKey && "Last played"}</span>
-        )}
-        <RulesBadge pack={pack} />
+        <span className="shelf-copy">
+          <span className="shelf-title">{displayName(pack)}</span>
+          <RulesBadge pack={pack} />
         </span>
-        {feature && <span className="feature-action">Set up match <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></span>}
       </button>
     );
   };
+  const updateLine = updateStatus === "available" || updateStatus === "staged" || updateStatus === "ready" ? "update available" :
+    updateStatus === "current" ? "up to date" : null;
 
   return (
-    <Page title="Games" actions={<>
-      <Button onClick={loadFolder} disabled={!platform.native}>Load a game folder</Button>
-      <Button onClick={() => nav({ to: "/replays" })}>Browse replays</Button>
-    </>}>
+    <main className="room-page home-page mx-auto flex w-full max-w-6xl flex-col gap-4 p-4">
+      <h1 className="sr-only">Home</h1>
       <ErrorNote message={message ?? error} onClose={() => { setMessage(null); library.getState().clearError(); }} />
       {active && <Button className="self-start" kind="primary" onClick={() => nav({ to: "/game" })}>Back to your game</Button>}
-      {pending && <p role="status" className="text-muted">Finding installed games…</p>}
-      {!pending && !ordered.length && <p className="text-muted">No games found. Load a game folder to play.</p>}
-      {featured && renderTile(featured, true)}
-      <p className="text-xs text-muted">Unofficial; not affiliated with any card game publisher.</p>
-      <SavedGames />
-      {otherGames.length > 0 && <section>
-        <h2 className="room-heading">More games</h2>
-        <div className="game-picker">{otherGames.map((tile) => renderTile(tile))}</div>
-      </section>}
+      <section aria-labelledby="your-games">
+        <div className="shelf-head">
+          <h2 id="your-games" className="room-heading">Your games</h2>
+          <span className="shelf-version">{appVersion}{updateLine && ` · ${updateLine}`}</span>
+        </div>
+        {pending && <p role="status" className="text-muted">Finding installed games…</p>}
+        {!pending && !ordered.length && <p className="text-muted">No games found.</p>}
+        <div className="shelf">
+          {featured && renderTile(featured, true)}
+          {otherGames.map((tile) => renderTile(tile))}
+          <ComingSoon className="shelf-tile shelf-add" label="Coming soon"><span className="shelf-plus" aria-hidden="true">+</span><span>Add a game</span></ComingSoon>
+        </div>
+      </section>
       {alternate.length > 0 && <details>
         <summary>Other installed games</summary>
-        <div className="game-picker mt-2">{alternate.map((tile) => renderTile(tile))}</div>
+        <div className="shelf mt-2">{alternate.map((tile) => renderTile(tile))}</div>
       </details>}
-      {!pending && !ordered.some((tile) => tile.source.kind === "private") &&
-        <p className="text-xs text-muted" data-testid="private-pack-hint">{platform.native ? "To keep a game here, put it in private-packs inside the app’s data folder." : "The desktop app also reads private-packs in its data folder."}</p>}
-    </Page>
+      <SavedGames />
+      <nav aria-label="More" className="dock">
+        <button type="button" className="dock-item" onClick={() => nav({ to: "/apps" })}><span aria-hidden="true">▦</span>Apps</button>
+        <button type="button" className="dock-item" onClick={() => nav({ to: "/replays" })}><span aria-hidden="true">▶</span>All replays</button>
+        <button type="button" className="dock-item" onClick={() => nav({ to: "/settings" })}><span aria-hidden="true">⚙</span>Settings</button>
+      </nav>
+      {advanced && <details className="text-sm">
+        <summary>Advanced</summary>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button onClick={loadFolder} disabled={!platform.native}>Load a game folder</Button>
+          <span className="text-muted">For game makers: open a game from a folder on this computer.</span>
+        </div>
+      </details>}
+      <p className="text-xs text-muted">Unofficial; not affiliated with any card game publisher.</p>
+    </main>
   );
 }

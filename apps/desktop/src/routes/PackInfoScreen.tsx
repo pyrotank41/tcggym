@@ -45,7 +45,7 @@ export function PackInfoScreen() {
   }
   if (isGinPack(pack)) {
     return (
-      <Page title={`${pack.title ?? pack.game} rules`} actions={<Button onClick={() => nav({ to: "/hub" })}>Back to hub</Button>}>
+      <Page title={`${pack.title ?? pack.game} rules`}>
         <div className="gin-info">
           <article className="gin-info-rules" aria-label="How to play">
             <GinRulesText markdown={pack.rules_markdown} />
@@ -72,7 +72,7 @@ export function PackInfoScreen() {
   const needs = pack.cards.filter((c) => c.support.status === "needs-block");
   const selected = pack.cards.find((c) => c.id === open);
   return (
-    <Page title="Game info" actions={<Button onClick={() => nav({ to: "/hub" })}>Back to hub</Button>}>
+    <Page title="Game info">
       {platform.native && (source?.kind === "private" || source?.kind === "folder") &&
         <div className="flex flex-wrap items-center gap-3">
           <Button disabled={loading || busy || downloading} onClick={refresh}>{loading ? "Refreshing…" : "Refresh local cards"}</Button>

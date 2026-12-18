@@ -1,8 +1,8 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FAKE_PACK, FakeClient, type PackSource } from "@tcggym/engine-client";
 import { describe, expect, it } from "vitest";
-import { enterTestGame, renderApp } from "../test/helpers.tsx";
+import { enterTestGame, openPlayMode, pickFormatAndDeck, renderApp, startTestMatch } from "../test/helpers.tsx";
 import { inferredRules } from "../lib/decks.ts";
 
 describe("game picker and hub", () => {
@@ -18,7 +18,7 @@ describe("game picker and hub", () => {
     Reflect.deleteProperty(client, "bundledSources");
     renderApp({ client });
     await screen.findByRole("button", { name: "Gin Rummy" });
-    expect([...document.querySelectorAll(".game-tile")].map(tile => tile.getAttribute("aria-label")))
+    expect([...document.querySelectorAll("button.shelf-tile")].map(tile => tile.getAttribute("aria-label")))
       .toEqual(["One Piece", "Gin Rummy"]);
   });
 
@@ -33,23 +33,20 @@ describe("game picker and hub", () => {
         ] };
       }
     }
-    const client = new Dated();
-    const { services } = renderApp({ client });
+    const { services } = renderApp({ client: new Dated() });
     await enterTestGame();
-    const select = screen.getByRole("combobox", { name: "Format" });
-    expect(select).toHaveDisplayValue("Standard Regulation · Current");
-    expect(screen.getByRole("option", { name: "Standard Regulation · Upcoming from 2099-04-01" })).toBeInTheDocument();
-    await userEvent.selectOptions(select, "extra-2021-04-01");
-    expect(select).toHaveDisplayValue("Extra Regulation");
-    await userEvent.selectOptions(select, "standard-2020-04-01");
-    expect(select).toHaveValue("standard-2020-04-01");
-    const start = screen.getByRole("button", { name: "Start match" });
-    await waitFor(() => expect(start).toBeEnabled());
-    await userEvent.click(start);
-    await waitFor(() => expect(services.game.getState().snapshot?.hub?.format).toBe("standard-2020-04-01"));
+    await openPlayMode("builtin");
+    const formats = screen.getByRole("region", { name: "Pick a format" });
+    expect(within(formats).getAllByRole("button")[0]).toHaveTextContent("Standard");
+    expect(within(formats).getAllByRole("button")[0]).toHaveTextContent("Current");
+    await userEvent.click(within(formats).getByRole("button", { name: "More formats" }));
+    expect(within(formats).getByRole("button", { name: /Upcoming from 2099-04-01/ })).toBeInTheDocument();
+    await pickFormatAndDeck("Ash", /^Extra/);
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(services.game.getState().snapshot?.hub?.format).toBe("extra-2021-04-01"));
   });
 
-  it("offers a beta test format only as an explicit casual choice, with its notes, never for ranked", async () => {
+  it("offers a beta test format only as an event choice, with its notes", async () => {
     class Beta extends FakeClient {
       override async loadPack(source: PackSource) {
         const pack = await super.loadPack(source);
@@ -62,58 +59,35 @@ describe("game picker and hub", () => {
     }
     const { services } = renderApp({ client: new Beta() });
     await enterTestGame();
-    const select = screen.getByRole("combobox", { name: "Format" });
-    expect(select).toHaveDisplayValue("Standard Regulation · Current");
+    await openPlayMode("builtin");
     expect(screen.queryByText("About this format")).toBeNull();
-    await userEvent.selectOptions(select, "event-double-2021-04-01");
-    expect(select).toHaveDisplayValue("Test Double (beta)");
-    await userEvent.click(screen.getByText("About this format"));
+    await pickFormatAndDeck("Ash", /^Test Double/);
+    await userEvent.click(within(screen.getByRole("navigation", { name: "Steps" })).getByRole("button", { name: /Test Double/ }));
+    await userEvent.click(await screen.findByText("About this format"));
     expect(screen.getByText("PROVISIONAL: an invented reading for this test.")).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Ranked" }));
-    expect(select).toHaveDisplayValue("Standard Regulation · Current");
-    expect(select).toBeDisabled();
-    expect(screen.queryByText("About this format")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Play against a program" }));
-    await userEvent.selectOptions(select, "event-double-2021-04-01");
-    const start = screen.getByRole("button", { name: "Start match" });
-    await waitFor(() => expect(start).toBeEnabled());
-    await userEvent.click(start);
+    await userEvent.click(within(screen.getByRole("region", { name: "Pick a format" })).getByRole("button", { name: /^Test Double/ }));
+    const list = await screen.findByRole("list", { name: "Your deck" });
+    await userEvent.click(within(list).getByRole("button", { name: /^Ash/ }));
+    await screen.findByRole("region", { name: "Pick an opponent" });
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(services.game.getState().snapshot?.hub?.format).toBe("event-double-2021-04-01"));
   });
 
-  it("keeps independent clock defaults and undo settings for each mode", async () => {
+  it("offers the official clock only for two-player One Piece games", async () => {
     class Connected extends FakeClient {
       override async loadPack(source: PackSource) {
-        return { ...await super.loadPack(source), game: "onepiece", title: "One Piece" };
+        return { ...await super.loadPack(source), game: "onepiece", players: 2, title: "One Piece" };
       }
     }
-    const client = new Connected();
-    renderApp({ client });
+    renderApp({ client: new Connected() });
     await userEvent.click((await screen.findAllByRole("button", { name: "One Piece" }))[0]!);
-    expect(screen.getByRole("button", { name: "Off" })).toHaveAttribute("aria-pressed", "true");
-    const allowUndo = screen.getByRole("switch", { name: "Allow undo" });
-    expect(allowUndo).not.toBeChecked();
-    await userEvent.click(allowUndo);
-    await userEvent.click(screen.getByRole("button", { name: "Championship" }));
-    expect(screen.getByText("30 min + 5 min extra")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
-    expect(screen.getByRole("button", { name: "Store" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("35 min + 5 min extra")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Custom" }));
-    const length = screen.getByLabelText("Minutes per round");
-    await userEvent.clear(length);
-    expect(screen.getByRole("button", { name: "Start pass and play" })).toBeDisabled();
-    await userEvent.type(length, "12");
-    expect(screen.getByText("12 min + 5 min extra")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Play against a program" }));
-    expect(screen.getByRole("button", { name: "Off" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByLabelText("Program level")).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Start match" })).toBeEnabled();
-    await userEvent.click(screen.getByRole("button", { name: "Ranked" }));
-    expect(screen.queryByLabelText("Opponent")).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Allow undo" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Play against a program" }));
-    expect(screen.getByRole("switch", { name: "Allow undo" })).toBeChecked();
+    await screen.findByRole("region", { name: "Ways to play" });
+    await openPlayMode("builtin");
+    await pickFormatAndDeck("Ash");
+    const clock = screen.getByRole("radiogroup", { name: "Clock" });
+    expect(within(clock).getByRole("radio", { name: "Untimed" })).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(within(clock).getByRole("radio", { name: /^Official/ }));
+    expect(within(clock).getByRole("radio", { name: /^Official/ })).toHaveAttribute("aria-checked", "true");
   });
 
   it("lists installed games, opens a chosen hub and remembers the choice", async () => {
@@ -129,10 +103,7 @@ describe("game picker and hub", () => {
     expect(tile).not.toHaveTextContent("Verified by TCGgym");
     await userEvent.click(tile);
     expect(await screen.findByRole("heading", { name: "Lunar Paths" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Play with a friend" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Game info" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Refresh local cards" }));
-    expect(await screen.findByText("Reloaded local cards, images and deck lists.")).toBeVisible();
+    expect(await screen.findByRole("button", { name: /^Play a friend/ })).toBeInTheDocument();
     expect(app.services.library.getState().pack?.pack_id).toBe("lunar-pack");
     app.unmount();
     renderApp({ client: new WithPrivate() });
@@ -142,10 +113,7 @@ describe("game picker and hub", () => {
   it("clears the board and log on handover and then reveals only the new seat", async () => {
     const { services, client } = renderApp();
     await enterTestGame();
-    await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
-    const start = screen.getByRole("button", { name: "Start pass and play" });
-    await waitFor(() => expect(start).toBeEnabled());
-    await userEvent.click(start);
+    await startTestMatch({ mode: "friend-local" });
     expect(await screen.findByRole("heading", { name: "Player 1’s turn to act" })).toBeInTheDocument();
     expect(services.game.getState().snapshot).toBeNull();
     expect(screen.queryByRole("region", { name: "Your hand" })).toBeNull();
@@ -158,7 +126,7 @@ describe("game picker and hub", () => {
     expect(services.game.getState().log).toEqual([]);
     expect(screen.getByText("Pass the computer to Player 2.")).toBeVisible();
     expect(document.querySelector(".card-face, [data-card-handle], [data-zone-box]")).toBeNull();
-    expect(JSON.parse(client.handedOut.at(-1)!)).toEqual({ game_id: expect.any(Number), handover: 1, pack_id: "fake-pack" });
+    expect(JSON.parse(client.handedOut.at(-1)!)).toEqual({ game_id: expect.any(Number), handover: 1, pack_id: "fake-pack", hub: { match_id: expect.any(String), mode: "friend" } });
     expect(screen.queryByRole("region", { name: "Your hand" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Event log" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Player 2 is ready" }));
@@ -168,22 +136,6 @@ describe("game picker and hub", () => {
     expect(view.players[0]?.zones.find((zone) => zone.name === "hand")?.cards).toBeNull();
   });
 
-  it("records a ranked concession and links the finished replay", async () => {
-    const { services } = renderApp();
-    await enterTestGame();
-    await userEvent.click(screen.getByRole("button", { name: "Ranked" }));
-    const start = screen.getByRole("button", { name: "Start ranked match" });
-    await waitFor(() => expect(start).toBeEnabled());
-    await userEvent.click(start);
-    await userEvent.click(await screen.findByRole("button", { name: "Concede" }));
-    await userEvent.click(screen.getByRole("button", { name: "Yes, concede" }));
-    const result = await screen.findByRole("dialog", { name: "Game result" });
-    await userEvent.click(within(result).getByRole("button", { name: "Back to hub" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Bounty log" }));
-    expect(await screen.findByText("Loss · -16 bounty")).toBeInTheDocument();
-    expect(services.profile.getState().matches[0]?.replayId).toBeTruthy();
-    expect(await screen.findByRole("button", { name: "Watch replay" })).toBeInTheDocument();
-  });
 });
 
 describe("visual deck builder", () => {
@@ -201,7 +153,7 @@ describe("visual deck builder", () => {
     }
     renderApp({ client: new Rotating() });
     await enterTestGame();
-    await userEvent.click(screen.getByRole("button", { name: "Decks" }));
+    await userEvent.click(screen.getByRole("link", { name: "Decks" }));
     const ash = await screen.findByRole("button", { name: "Build from Ash" });
     expect(within(ash).getByText("Legal in Extra Regulation")).toBeVisible();
     const moss = screen.getByRole("button", { name: "Build from Moss" });
@@ -215,7 +167,7 @@ describe("visual deck builder", () => {
   it("reserves the card preview before hovering a card in the deck", async () => {
     renderApp();
     await enterTestGame();
-    await userEvent.click(screen.getByRole("button", { name: "Decks" }));
+    await userEvent.click(screen.getByRole("link", { name: "Decks" }));
     await userEvent.click((await screen.findAllByRole("button", { name: /^Build from / }))[0]!);
     const preview = screen.getByRole("region", { name: "Card preview" }).parentElement;
     expect(preview).toHaveClass("deck-hover-preview");
@@ -232,7 +184,7 @@ describe("visual deck builder", () => {
   it("picks cards by face, previews them, and saves a renamed deck", async () => {
     renderApp();
     await enterTestGame();
-    await userEvent.click(screen.getByRole("button", { name: "Decks" }));
+    await userEvent.click(screen.getByRole("link", { name: "Decks" }));
     await userEvent.click(await screen.findByRole("button", { name: "New deck" }));
     const search = screen.getByRole("searchbox", { name: "Search cards" });
     const card = FAKE_PACK.cards.find((item) => item.id === "F-001")!;
@@ -289,7 +241,7 @@ it("marks deck bans and names the other card in a banned pair", async () => {
 
   renderApp({ client: new WithBans() });
   await enterTestGame();
-  await userEvent.click(screen.getByRole("button", { name: "Decks" }));
+  await userEvent.click(screen.getByRole("link", { name: "Decks" }));
   await userEvent.click(await screen.findByRole("button", { name: "New deck" }));
   const pool = within(screen.getByRole("list", { name: "Card pool" }));
   const paired = pool.getByRole("button", { name: new RegExp(`Cannot be in the same deck as ${second!.name}`) });
@@ -303,22 +255,6 @@ it("marks deck bans and names the other card in a banned pair", async () => {
   expect(within(screen.getByRole("list", { name: "Deck cards" })).queryByRole("button", { name: new RegExp(`^Remove ${banned!.name}`) })).toBeNull();
 });
 
-it("swaps the two lists and remembers the successful matchup without retaining a seed", async () => {
-  const app = renderApp();
-  await enterTestGame();
-  await userEvent.click(screen.getByRole("button", { name: "Swap decks" }));
-  expect(screen.getByLabelText("Your deck")).toHaveValue("moss");
-  expect(screen.getByLabelText("Opponent's deck")).toHaveValue("ash");
-  await userEvent.selectOptions(screen.getByLabelText("Program level"), "challenger");
-  await userEvent.click(screen.getByRole("button", { name: "Start match" }));
-  await screen.findByRole("region", { name: "Your hand" });
-  await act(async () => { await app.router.navigate({ to: "/hub" }); });
-  expect(await screen.findByLabelText("Your deck")).toHaveValue("moss");
-  expect(screen.getByLabelText("Program level")).toHaveValue("challenger");
-  await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
-  expect(screen.getByLabelText("Player 1 deck")).toHaveValue("ash");
-});
-
 describe("built-in rules-family games", () => {
   it("sets up a built-in rules-family game without decks, program levels or ranked play", async () => {
     class WithFamily extends FakeClient {
@@ -327,14 +263,14 @@ describe("built-in rules-family games", () => {
       }
     }
     renderApp({ client: new WithFamily() });
-    await userEvent.click((await screen.findAllByRole("button", { name: "Gin Rummy" }))[0]!);
-    expect(await screen.findByText(/Built in/)).toBeInTheDocument();
+    const tile = (await screen.findAllByRole("button", { name: "Gin Rummy" }))[0]!;
+    expect(tile).toHaveTextContent(/Built in/);
+    await userEvent.click(tile);
     expect(screen.queryByRole("button", { name: "Ranked" })).toBeNull();
-    expect(screen.queryByLabelText("Program level")).toBeNull();
-    expect(screen.queryByLabelText("Your deck")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Decks" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Start match" })).toBeEnabled();
-    await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
-    expect(screen.getByRole("button", { name: "Start pass and play" })).toBeEnabled();
+    await userEvent.click(await screen.findByRole("button", { name: /^Built-in opponent/ }));
+    await screen.findByRole("region", { name: "Pick an opponent" });
+    expect(screen.queryByRole("radiogroup", { name: "Level" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Your deck" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
   });
 });

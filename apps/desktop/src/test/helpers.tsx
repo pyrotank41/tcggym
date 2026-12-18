@@ -1,4 +1,5 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
+import { expect, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { render } from "@testing-library/react";
 import { RouterProvider } from "@tanstack/react-router";
@@ -14,7 +15,9 @@ export const testPlatform = (over: Partial<Platform> = {}): Platform => ({
   ...over,
 });
 
-export function renderApp(opts: { path?: string; client?: EngineClient; platform?: Partial<Platform> } = {}) {
+export function renderApp(opts: { path?: string; client?: EngineClient; platform?: Partial<Platform>; firstLaunch?: boolean } = {}) {
+  // Most tests start past the first-launch Welcome.
+  if (!opts.firstLaunch) localStorage.setItem("tcggym.welcomeSeen", "1");
   const client = opts.client ?? new FakeClient();
   const services = createServices(client, testPlatform(opts.platform), { programDelayMs: 0 });
   const router = makeRouter(createMemoryHistory({ initialEntries: [opts.path ?? "/"] }));
@@ -31,7 +34,54 @@ export function renderWith(ui: React.ReactNode, services?: Services) {
   return { ...render(<ServicesProvider services={s}>{ui}</ServicesProvider>), services: s };
 }
 
+/** Open the test game's Play tab (the ways to play). */
 export async function enterTestGame() {
   await userEvent.click(await screen.findByRole("button", { name: "Test game" }));
-  await screen.findByRole("heading", { name: "Program match" });
+  await screen.findByRole("region", { name: "Ways to play" });
+}
+
+export type TestMode = "builtin" | "friend-local" | "solo";
+
+/**
+ * From the Play tab, go through the play flow and press Start: the first format, `deck` (Ash) for
+ * you and `opponent` (Moss) for the other side. The built-in opponent's "Let it pick" is pinned to
+ * the last ready-made deck, so it is Moss too. `before` runs on the opponent step, before Start.
+ */
+export async function startTestMatch({ mode = "builtin", deck = "Ash", opponent = "Moss", before }: {
+  mode?: TestMode; deck?: string; opponent?: string; before?: () => Promise<void> | void;
+} = {}) {
+  await openPlayMode(mode);
+  await pickFormatAndDeck(deck);
+  if (mode !== "builtin") {
+    const list = screen.getByRole("list", { name: mode === "solo" ? "Other side's deck" : "Player 2's deck" });
+    await userEvent.click(within(list).getByRole("button", { name: new RegExp(`^${opponent}`) }));
+  }
+  await before?.();
+  const start = screen.getByRole("button", { name: "Start" });
+  await waitFor(() => expect(start).toBeEnabled());
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.999);
+  try { await userEvent.click(start); } finally { random.mockRestore(); }
+}
+
+/** From the Play tab, open one way to play (step 1). */
+export async function openPlayMode(mode: TestMode) {
+  if (mode === "friend-local") {
+    await userEvent.click(await screen.findByRole("button", { name: /^Play a friend/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /^On this computer/ }));
+  } else {
+    await userEvent.click(await screen.findByRole("button", { name: mode === "solo" ? /^Solo practice/ : /^Built-in opponent/ }));
+  }
+  await screen.findByRole("region", { name: "Pick a format" });
+}
+
+/** Steps 1 and 2: the first format offered, then `deck`. */
+export async function pickFormatAndDeck(deck = "Ash", format?: RegExp) {
+  const formats = screen.getByRole("region", { name: "Pick a format" });
+  const choice = format ? within(formats).getByRole("button", { name: format }) : within(formats).getAllByRole("button")[0]!;
+  await userEvent.click(choice);
+  const list = await screen.findByRole("list", { name: "Your deck" });
+  const button = within(list).getByRole("button", { name: new RegExp(`^${deck}`) });
+  await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+  await userEvent.click(button);
+  await screen.findByRole("region", { name: "Pick an opponent" });
 }

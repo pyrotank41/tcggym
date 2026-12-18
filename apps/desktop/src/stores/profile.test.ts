@@ -27,3 +27,43 @@ describe("bounty", () => {
     expect(currentBounty(reopened.matches, "another-game")).toBe(1000);
   });
 });
+
+describe("remembered picks", () => {
+  it("keeps one format and deck per game, shared by every way to play, across restarts", () => {
+    localStorage.clear();
+    const profile = createProfileStore();
+    expect(profile.getState().picks).toEqual({});
+    profile.getState().remember("onepiece", { format: "standard" });
+    profile.getState().remember("onepiece", { deckId: "local-red" });
+    profile.getState().remember("gin-rummy", { deckId: "standard" });
+    expect(createProfileStore().getState().picks).toEqual({ onepiece: { format: "standard", deckId: "local-red" }, "gin-rummy": { deckId: "standard" } });
+    // A new pick replaces the old one; clearing both forgets the game.
+    profile.getState().remember("onepiece", { format: "extra" });
+    expect(profile.getState().picks.onepiece).toEqual({ format: "extra", deckId: "local-red" });
+    profile.getState().remember("gin-rummy", { deckId: undefined });
+    expect(createProfileStore().getState().picks).toEqual({ onepiece: { format: "extra", deckId: "local-red" } });
+  });
+
+  it("loads an older profile without picks, and drops damaged picks", () => {
+    localStorage.setItem("tcggym.profile.v1", JSON.stringify({ lastGame: null, decks: {}, matches: [] }));
+    expect(createProfileStore().getState().picks).toEqual({});
+    localStorage.setItem("tcggym.profile.v1", JSON.stringify({ picks: { onepiece: { format: 7, deckId: "local-a" }, bad: "x", empty: {} } }));
+    const state = createProfileStore().getState();
+    expect(state.picks).toEqual({ onepiece: { deckId: "local-a" } });
+    expect(state.matches).toEqual([]);
+    localStorage.setItem("tcggym.profile.v1", JSON.stringify({ picks: [1, 2] }));
+    expect(createProfileStore().getState().picks).toEqual({});
+  });
+});
+
+describe("deck edit time", () => {
+  it("stamps a deck when it is saved, so the deck viewer can show it", () => {
+    localStorage.clear();
+    const profile = createProfileStore();
+    const before = Date.now();
+    profile.getState().putDeck("onepiece", { id: "local-a", name: "A", cards: [] });
+    const saved = createProfileStore().getState().decks.onepiece![0]!;
+    expect(saved.edited).toBeGreaterThanOrEqual(before);
+    expect(saved).toMatchObject({ id: "local-a", name: "A", cards: [] });
+  });
+});

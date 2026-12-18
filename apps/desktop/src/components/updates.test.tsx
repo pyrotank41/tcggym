@@ -1,7 +1,7 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { enterTestGame, renderApp } from "../test/helpers.tsx";
+import { enterTestGame, renderApp, startTestMatch } from "../test/helpers.tsx";
 import { DEFAULT_UPDATE_SERVER } from "../stores/settings.ts";
 import type { UpdateInfo, UpdateProgress, Updater } from "../stores/updates.ts";
 
@@ -29,8 +29,12 @@ function mockUpdater(over: Partial<Updater> = {}): Updater & { calls: string[] }
 describe("App updates card", () => {
   it("checks, shows the notes, updates with progress, then restarts only on a click", async () => {
     const updater = mockUpdater();
-    renderApp({ path: "/settings", platform: { updater } });
+    const ui = renderApp({ path: "/settings", platform: { updater } });
     expect(await screen.findByText("0.1.0")).toBeInTheDocument();
+    // Players never see a server address; Advanced shows it.
+    expect(screen.queryByText("Update source")).toBeNull();
+    expect(screen.queryByLabelText("Update server")).toBeNull();
+    act(() => ui.services.settings.getState().set({ advanced: true }));
     expect(screen.getByLabelText("Update server")).toHaveValue(DEFAULT_UPDATE_SERVER);
     expect(screen.queryByRole("button", { name: /Update to/ })).toBeNull();
 
@@ -68,6 +72,7 @@ describe("App updates card", () => {
 
   it("uses the address typed in Settings", async () => {
     const updater = mockUpdater({ check: vi.fn(async () => null) });
+    localStorage.setItem("tcggym.settings", JSON.stringify({ advanced: true }));
     const ui = renderApp({ path: "/settings", platform: { updater } });
     const box = await screen.findByLabelText("Update server");
     await userEvent.clear(box);
@@ -100,10 +105,8 @@ describe("App updates card", () => {
     const updater = mockUpdater();
     const ui = renderApp({ platform: { updater } });
     await enterTestGame();
-    const start = await screen.findByRole("button", { name: "Start match" });
-    await waitFor(() => expect(start).toBeEnabled());
-    await userEvent.click(start);
-    await screen.findByRole("region", { name: "Your hand" });
+    await startTestMatch();
+    await screen.findByRole("region", { name: "Your hand" }, { timeout: 5000 });
     await act(async () => { await ui.router.navigate({ to: "/settings" }); });
     await userEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
     await userEvent.click(await screen.findByRole("button", { name: "Update to 0.2.0" }));
@@ -167,10 +170,8 @@ describe("Update pill on Home", () => {
     const ui = renderApp({ platform: { updater } });
     await userEvent.click(await screen.findByRole("button", { name: "Update" }));
     await enterTestGame();
-    const start = await screen.findByRole("button", { name: "Start match" });
-    await waitFor(() => expect(start).toBeEnabled());
-    await userEvent.click(start);
-    await screen.findByRole("region", { name: "Your hand" });
+    await startTestMatch();
+    await screen.findByRole("region", { name: "Your hand" }, { timeout: 5000 });
     await act(async () => finish());
     await act(async () => { await ui.router.navigate({ to: "/" }); });
     expect(screen.queryByLabelText("App update")).toBeNull();
@@ -244,10 +245,8 @@ describe("Between-match updates", () => {
     const updater = mockUpdater({ check: () => new Promise<UpdateInfo>((r) => { finish = r; }) });
     const ui = renderApp({ platform: { updater } });
     await enterTestGame();
-    const start = await screen.findByRole("button", { name: "Start match" });
-    await waitFor(() => expect(start).toBeEnabled());
-    await userEvent.click(start);
-    await screen.findByRole("region", { name: "Your hand" });
+    await startTestMatch();
+    await screen.findByRole("region", { name: "Your hand" }, { timeout: 5000 });
     await act(async () => finish(NEW));
     await act(async () => { await ui.router.navigate({ to: "/" }); });
     await screen.findByRole("button", { name: "Back to your game" });
@@ -269,6 +268,7 @@ describe("Between-match updates", () => {
 
   it("manual checks remain manual and changing the source clears an old offer", async () => {
     const updater = mockUpdater();
+    localStorage.setItem("tcggym.settings", JSON.stringify({ advanced: true }));
     const ui = renderApp({ path: "/settings", platform: { updater } });
     await userEvent.click(await screen.findByLabelText("Install automatically between matches"));
     expect(JSON.parse(localStorage.getItem("tcggym.settings")!).autoInstallUpdates).toBe(true);

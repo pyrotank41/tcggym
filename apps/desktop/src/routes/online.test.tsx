@@ -2,8 +2,8 @@ import { formatChoices } from "../lib/formats.ts";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FAKE_PACK, FakeClient, type Choice, type GameSnapshot, type RoomDeck, type RoomGame, type RoomStatus, type RoomTimer } from "@tcggym/engine-client";
-import { expect, it, vi } from "vitest";
-import { enterTestGame, renderApp } from "../test/helpers.tsx";
+import { afterEach, expect, it, vi } from "vitest";
+import { enterTestGame, pickFormatAndDeck, renderApp } from "../test/helpers.tsx";
 import { QUEUE_RETRY_MS } from "./OnlineRoom.tsx";
 
 class RoomClient extends FakeClient {
@@ -48,13 +48,28 @@ class RoomClient extends FakeClient {
   }
 }
 
+afterEach(() => { vi.unstubAllEnvs(); });
+
+type App = ReturnType<typeof renderApp>;
+/** Play tab -> Play a friend -> Online room (signed in): format, then deck, then the room panel. */
+async function openRoom(app: App, deck = "Ash", format?: RegExp, hosted = false) {
+  if (hosted) vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
+  else act(() => app.services.settings.getState().set({ advanced: true }));
+  if (!screen.queryByRole("region", { name: "Ways to play" })) await enterTestGame();
+  app.services.account.setState({ status: { signed_in: true } as never });
+  await act(() => app.router.navigate({ to: "/play/$mode", params: { mode: "friend-online" } as never }));
+  if (format) {
+    const more = screen.queryByRole("button", { name: "More formats" });
+    if (more) await userEvent.click(more);
+  }
+  await pickFormatAndDeck(deck, format);
+}
+
 it("gates test rooms, waits for the other seat and watches a personal replay", async () => {
   const client = new RoomClient();
-  const { services } = renderApp({ client });
-  await enterTestGame();
-  await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
-  expect(screen.queryByText("Play online (test)")).toBeNull();
-  act(() => services.settings.getState().set({ advanced: true }));
+  const app = renderApp({ client });
+  const { services } = app;
+  await openRoom(app);
   await userEvent.type(screen.getByLabelText("Join code"), "abcdefghijkl");
   await userEvent.click(screen.getByRole("button", { name: "Join room" }));
   await screen.findByText(/Catalog abc/);
@@ -90,10 +105,9 @@ it.each([true, false])("shows the room reveal only at the result and final repla
   client.setup.programs = [null, null];
   client.setup.generation = 3;
   client.setup.post_game_reveal = enabled;
-  const { services } = renderApp({ client });
-  await enterTestGame();
-  act(() => services.settings.getState().set({ advanced: true }));
-  await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
+  const app = renderApp({ client });
+  const { services } = app;
+  await openRoom(app);
   await userEvent.click(screen.getByRole("button", { name: "Create room" }));
   await userEvent.click(await screen.findByRole("button", { name: "Ready" }));
   await screen.findByRole("region", { name: "Your hand" }, { timeout: 3500 });
@@ -120,16 +134,13 @@ it.each([true, false])("shows the room reveal only at the result and final repla
 
 it("submits only the selected saved deck's public card IDs and counts", async () => {
   const client = new RoomClient();
-  const { services } = renderApp({ client });
-  await enterTestGame();
-  const cards: [string, number][] = [[FAKE_PACK.cards[0]!.id, 2]];
+  const app = renderApp({ client });
+  const { services } = app;
+  const cards: [string, number][] = [["F-001", 3], ["F-002", 3], ["F-003", 3], ["F-005", 3]];
   act(() => {
-    services.settings.getState().set({ advanced: true });
     services.profile.getState().putDeck(FAKE_PACK.game, { id: "local-test", name: "My test list", cards });
   });
-  await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
-  const select = screen.getByRole("combobox", { name: "Your deck" });
-  await userEvent.selectOptions(select, "local-test");
+  await openRoom(app, "My test list");
   await userEvent.click(screen.getByRole("button", { name: "Create room" }));
   await screen.findByText("Your deck · My test list");
   expect(client.entered).toHaveBeenCalledWith("127.0.0.1:8787", FAKE_PACK.pack_id, { cards }, undefined, false, { version: FAKE_PACK.pack_version, format: undefined });
@@ -137,10 +148,8 @@ it("submits only the selected saved deck's public card IDs and counts", async ()
 
 it("reserves the program seat before sending the invitation", async () => {
   const client = new RoomClient();
-  const { services } = renderApp({ client });
-  await enterTestGame();
-  act(() => services.settings.getState().set({ advanced: true }));
-  await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
+  const app = renderApp({ client });
+  await openRoom(app);
   await userEvent.click(screen.getByRole("button", { name: "Create room for a program" }));
   await screen.findByText(/Catalog abc/);
   expect(client.entered).toHaveBeenCalledWith("127.0.0.1:8787", FAKE_PACK.pack_id, FAKE_PACK.decks[0]!.id, undefined, true, { version: FAKE_PACK.pack_version, format: undefined });
@@ -158,10 +167,9 @@ it("offers a named program choice and switches replay seats only after the recor
       view: { ...client.position.observation.view, viewer: seat } }, log: [],
   }));
   Object.assign(client, { openRoomRecord: open, roomRecordFrame: frame });
-  const { services } = renderApp({ client });
-  await enterTestGame();
-  act(() => services.settings.getState().set({ advanced: true }));
-  await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
+  const app = renderApp({ client });
+  const { services } = app;
+  await openRoom(app);
   await userEvent.selectOptions(await screen.findByLabelText("Registered program"), "sample-4");
   expect(screen.getByText(/the seed, both decks and hidden cards/)).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Create room for a program" }));
@@ -193,10 +201,13 @@ it("opens a local program seat only on request and closes it when switching back
   client.setup.joined = [true, false];
   client.setup.invite = "ONETIME";
   client.setup.programs = [null, null];
-  renderApp({ client });
+  const app = renderApp({ client });
   await enterTestGame();
-  expect(screen.getByRole("button", { name: "Built-in program" })).toHaveAttribute("aria-pressed", "true");
-  await userEvent.click(screen.getByRole("button", { name: "Connect a program" }));
+  act(() => app.services.settings.getState().set({ advanced: true }));
+  await act(() => app.router.navigate({ to: "/play/$mode", params: { mode: "app" } as never }));
+  await pickFormatAndDeck("Ash");
+  expect(screen.queryByLabelText("Join code")).toBeNull();
+  await userEvent.click(screen.getByText("Connect a program (Advanced)"));
   expect(screen.getByText(/only its seat view/)).toBeVisible();
   expect(screen.getByText(/only after the game ends/)).toBeVisible();
   expect(screen.queryByLabelText("Server address")).toBeNull();
@@ -211,7 +222,7 @@ it("opens a local program seat only on request and closes it when switching back
   expect(await screen.findByText("SESSION")).toBeVisible();
   expect(screen.queryByText("ONETIME")).toBeNull();
   expect(screen.getByRole("button", { name: "Choose SESSION and ready" })).toBeEnabled();
-  await userEvent.click(screen.getByRole("button", { name: "Built-in program" }));
+  await userEvent.click(screen.getByRole("button", { name: "Leave room" }));
   await waitFor(() => expect(client.closeGame).toHaveBeenCalledWith(123));
 });
 
@@ -287,20 +298,17 @@ it("uses dated formats in calendar order and changes Current on the effective da
 
 it("sends the creator’s chosen format as a fixed ID", async () => {
   const client = new RoomClient();
-  const { services } = renderApp({ client });
+  const app = renderApp({ client });
+  const { services } = app;
   await enterTestGame();
   act(() => {
-    services.settings.getState().set({ advanced: true });
     services.library.getState().select({ ...FAKE_PACK, game: "onepiece", formats: [
       { id: "standard-previous", version: "1", effective_on: "2000-01-01", banned: [] },
       { id: "standard-now", version: "2", effective_on: "2001-01-01", banned: [] },
       { id: "standard-future", version: "3", effective_on: "2999-01-01", banned: [] },
     ] });
   });
-  await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
-  const select = screen.getByLabelText(/^Format/);
-  expect(select).toHaveValue("standard-now");
-  await userEvent.selectOptions(select, "standard-previous");
+  await openRoom(app, "Ash", /previous/i);
   await userEvent.click(screen.getByRole("button", { name: "Create room" }));
   expect(client.entered.mock.lastCall?.at(-1)).toEqual({ version: FAKE_PACK.pack_version, format: "standard-previous" });
 });
@@ -308,13 +316,10 @@ it("sends the creator’s chosen format as a fixed ID", async () => {
 const queued = "Online play is busy right now. You're in the queue; we'll keep trying.";
 
 it("uses the hosted address only when enabled and returns control after a queue response", async () => {
-  vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
   try {
     const client = new RoomClient();
     const enter = vi.spyOn(client, "enterRoom").mockRejectedValueOnce(queued);
-    renderApp({ client });
-    await enterTestGame();
-    await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
+    await openRoom(renderApp({ client }), "Ash", undefined, true);
     expect(screen.queryByLabelText("Server address")).toBeNull();
     const create = screen.getByRole("button", { name: "Create room" });
     await userEvent.click(create);
@@ -329,14 +334,11 @@ it("uses the hosted address only when enabled and returns control after a queue 
 });
 
 it("keeps trying while queued, shows busy and trouble messages, and can stop waiting", async () => {
-  vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const client = new RoomClient();
     const enter = vi.spyOn(client, "enterRoom").mockRejectedValueOnce(queued).mockRejectedValueOnce(queued);
-    renderApp({ client });
-    await enterTestGame();
-    await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
+    await openRoom(renderApp({ client }), "Ash", undefined, true);
     await userEvent.click(screen.getByRole("button", { name: "Create room" }));
     await screen.findByText(queued);
     expect(enter).toHaveBeenCalledTimes(1);
@@ -353,14 +355,11 @@ it("keeps trying while queued, shows busy and trouble messages, and can stop wai
 });
 
 it("stops retrying when asked and shows outage wording as is", async () => {
-  vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
   try {
     const client = new RoomClient();
     const trouble = "Online play is having trouble right now. Offline play still works.";
     const enter = vi.spyOn(client, "enterRoom").mockRejectedValueOnce(queued).mockRejectedValueOnce(trouble);
-    renderApp({ client });
-    await enterTestGame();
-    await userEvent.click(screen.getByRole("button", { name: "Play with a friend" }));
+    await openRoom(renderApp({ client }), "Ash", undefined, true);
     await userEvent.click(screen.getByRole("button", { name: "Create room" }));
     await screen.findByText(queued);
     await userEvent.click(screen.getByRole("button", { name: "Stop waiting" }));

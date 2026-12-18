@@ -1,0 +1,306 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { FAKE_PACK, type PackInfo } from "@tcggym/engine-client";
+import { describe, expect, it, vi } from "vitest";
+import type { Account, AccountStatus } from "../components/AccountCard.tsx";
+import { ComingSoon } from "../components/ComingSoon.tsx";
+import { Sheet } from "../components/Sheet.tsx";
+import { BOUNTY_PILL, gameBounty } from "../lib/games.ts";
+import { createAccountStore, initials } from "../stores/account.ts";
+import { BUNDLED_APPS, loadApps } from "../lib/apps.ts";
+import { renderApp } from "../test/helpers.tsx";
+import { hubSearch, isGamePage, isPlayMode, parseHubTab } from "./nav.ts";
+
+const ONE_PIECE: PackInfo = { ...FAKE_PACK, game: "onepiece", title: "One Piece" };
+const GIN: PackInfo = { ...FAKE_PACK, pack_id: "gin", game: "gin-rummy", title: "Gin Rummy", family: "gin-rummy" };
+const karan: AccountStatus = {
+  public_id: "a".repeat(64), accepted: true, invited: false, online: true, one_piece: true, community_stats: true,
+  username: "karan",
+};
+const pictures = { pictures: vi.fn(async () => null), status: vi.fn(), start: vi.fn(), cancel: vi.fn() };
+
+/** The app with accounts on (as in a release build), optionally signed in and inside a game. */
+function app(path: string, opts: { status?: AccountStatus | null; pack?: PackInfo; firstLaunch?: boolean; account?: Account; openLink?: (url: string) => Promise<void> } = {}) {
+  const account = vi.fn<Account>(opts.account ?? (async () => opts.status ?? null));
+  const ui = renderApp({ path, firstLaunch: opts.firstLaunch, platform: { account, art: pictures as never, openLink: opts.openLink } });
+  if (opts.pack) act(() => ui.services.library.getState().select(opts.pack!));
+  return { ...ui, account };
+}
+const mainNav = () => screen.getByRole("navigation", { name: "Main" });
+const bar = () => screen.findByRole("navigation", { name: "Main" });
+const where = (ui: ReturnType<typeof renderApp>) => ui.router.state.location;
+
+describe("route names", () => {
+  it("reads tabs and modes from the URL, falling back to Play", () => {
+    expect(parseHubTab("decks")).toBe("decks");
+    expect(parseHubTab("nope")).toBe("play");
+    expect(parseHubTab(undefined)).toBe("play");
+    expect(hubSearch({ tab: "play" })).toEqual({});
+    expect(hubSearch({ tab: "stats" })).toEqual({ tab: "stats" });
+    expect(isPlayMode("friend-local")).toBe(true);
+    expect(isPlayMode("ranked")).toBe(false);
+    expect(isGamePage("/hub")).toBe(true);
+    expect(isGamePage("/play/solo")).toBe(true);
+    for (const path of ["/", "/apps", "/profile", "/settings", "/replays", "/game"]) expect(isGamePage(path)).toBe(false);
+  });
+
+  it("knows which games have a bounty and their currency", () => {
+    expect(gameBounty("onepiece")?.currency).toBe("฿");
+    expect(gameBounty("gin-rummy")).toBeUndefined();
+    expect(gameBounty(undefined)).toBeUndefined();
+  });
+});
+
+describe("routing", () => {
+  it("opens a game page tab from the URL and moves between tabs", async () => {
+    const ui = app("/hub?tab=stats", { pack: ONE_PIECE });
+    const tabs = await screen.findByRole("navigation", { name: "Game" });
+    expect(screen.getByRole("heading", { level: 1, name: "One Piece" })).toBeInTheDocument();
+    expect(within(tabs).getAllByRole("link").map((a) => a.textContent)).toEqual(["Play", "Decks", "Stats", "Replays", "Cards", "Game settings"]);
+    expect(within(tabs).getByRole("link", { name: "Stats" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("main", { name: "Stats" })).toBeInTheDocument();
+    await userEvent.click(within(tabs).getByRole("link", { name: "Replays" }));
+    await waitFor(() => expect(where(ui).search).toEqual({ tab: "replays" }));
+    expect(within(tabs).getByRole("link", { name: "Replays" })).toHaveAttribute("aria-current", "page");
+    await userEvent.click(within(tabs).getByRole("link", { name: "Play" }));
+    await waitFor(() => expect(where(ui).search).toEqual({}));
+    expect(screen.getByRole("main", { name: "Play" })).toBeInTheDocument();
+  });
+
+  it("sends an unknown tab to Play", async () => {
+    app("/hub?tab=bounty", { pack: ONE_PIECE });
+    await screen.findByRole("navigation", { name: "Game" });
+    expect(await screen.findByRole("main", { name: "Play" })).toBeInTheDocument();
+  });
+
+  it.each([["/decks", "decks"], ["/pack", "cards"], ["/game-replays", "replays"]])("keeps the old address %s as the %s tab", async (path, tab) => {
+    const ui = app(path, { pack: ONE_PIECE });
+    await waitFor(() => expect(where(ui).pathname).toBe("/hub"));
+    expect(where(ui).search).toEqual({ tab });
+  });
+
+  it("opens each way to play at /play/$mode inside the game page, and sends unknown modes to Play", async () => {
+    const ui = app("/play/solo", { pack: ONE_PIECE });
+    expect(await screen.findByRole("heading", { name: "Solo practice" })).toBeInTheDocument();
+    expect(within(screen.getByRole("navigation", { name: "Game" })).getByRole("link", { name: "Play" })).toHaveAttribute("aria-current", "page");
+    await userEvent.click(screen.getByRole("link", { name: "← Play" }));
+    await waitFor(() => expect(where(ui).pathname).toBe("/hub"));
+    await act(() => ui.router.navigate({ to: "/play/$mode", params: { mode: "ranked" } }));
+    await waitFor(() => expect(where(ui).pathname).toBe("/hub"));
+  });
+
+  it("shows no top bar on Welcome, and the top bar on Home, Apps and Profile", async () => {
+    const ui = app("/welcome");
+    expect(await screen.findByRole("heading", { name: /Welcome to/ })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Main" })).toBeNull();
+    for (const to of ["/", "/apps", "/profile"] as const) {
+      await act(() => ui.router.navigate({ to }));
+      expect(await screen.findByRole("navigation", { name: "Main" })).toBeInTheDocument();
+    }
+  });
+
+  it("keeps Settings, Apps and replays reachable from Home", async () => {
+    const ui = app("/");
+    await userEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    await waitFor(() => expect(where(ui).pathname).toBe("/settings"));
+    await userEvent.click(within(mainNav()).getByRole("link", { name: "TCGgym home" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Apps" }));
+    await waitFor(() => expect(where(ui).pathname).toBe("/apps"));
+  });
+});
+
+describe("the top bar", () => {
+  it("has the logo (to Home) and the Beta chip", async () => {
+    const ui = app("/settings");
+    const bar = await screen.findByRole("navigation", { name: "Main" });
+    expect(within(bar).getByText("Beta")).toBeInTheDocument();
+    await userEvent.click(within(bar).getByRole("link", { name: "TCGgym home" }));
+    await waitFor(() => expect(where(ui).pathname).toBe("/"));
+  });
+
+  it("shows a guest card with Sign in and no bounty pill", async () => {
+    app("/hub", { status: null, pack: ONE_PIECE });
+    const bar = await screen.findByRole("navigation", { name: "Main" });
+    expect(await within(bar).findByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(within(bar).getByRole("link", { name: "Profile: Guest" })).toBeInTheDocument();
+    expect(within(bar).queryByText("฿")).toBeNull();
+  });
+
+  it("shows the signed-in user's initial and name, linking to Profile", async () => {
+    app("/", { status: karan });
+    const card = await within(await bar()).findByRole("link", { name: "Profile: karan" });
+    expect(card).toHaveAttribute("href", "/profile");
+    expect(card).toHaveTextContent("Kkaran");
+    expect(within(mainNav()).queryByRole("button", { name: "Sign in" })).toBeNull();
+  });
+
+  it("shows the bounty only on that game's pages, with its own currency, as Coming soon for now", async () => {
+    expect(BOUNTY_PILL).toBe("soon");
+    const ui = app("/hub", { status: karan, pack: ONE_PIECE });
+    await within(await bar()).findByRole("link", { name: "Profile: karan" });
+    const pill = within(mainNav()).getByText("฿").closest(".bounty-pill")!;
+    expect(pill).toHaveAttribute("aria-disabled", "true");
+    expect(pill).toHaveTextContent(/Coming soon/);
+    expect(pill.textContent).not.toMatch(/\d/);
+    expect(pill.closest("a")).toBeNull();
+    for (const [to, shown] of [["/hub?tab=stats", true], ["/play/builtin", true], ["/", false], ["/apps", false], ["/profile", false], ["/settings", false]] as const) {
+      await act(() => ui.router.history.push(to));
+      await waitFor(() => expect(!!within(mainNav()).queryByText("฿")).toBe(shown));
+    }
+  });
+
+  it("has no bounty pill in a game without one", async () => {
+    app("/hub", { status: karan, pack: GIN });
+    await within(await bar()).findByRole("link", { name: "Profile: karan" });
+    expect(within(mainNav()).queryByText("฿")).toBeNull();
+  });
+
+  it("asks the native side for the account once, even when the account card asks too", async () => {
+    const ui = app("/settings", { status: karan });
+    await screen.findByText("TCGgym account");
+    await within(mainNav()).findByRole("link", { name: "Profile: karan" });
+    expect(ui.account).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows sign-out from the account card", async () => {
+    const statuses: (AccountStatus | null)[] = [karan, null];
+    const account = vi.fn<Account>(async () => statuses.shift() ?? null);
+    const store = createAccountStore(account);
+    await store.account!({ type: "status" });
+    expect(store.store.getState().status).toEqual(karan);
+    await store.account!({ type: "sign_out" });
+    expect(store.store.getState().status).toBeNull();
+  });
+
+  it("makes initials from the name", () => {
+    expect(initials("karan")).toBe("K");
+    expect(initials("Nico  Robin")).toBe("NR");
+    expect(initials("  ")).toBe("?");
+  });
+});
+
+describe("shared pieces", () => {
+  it("Sheet closes on outside click, ✕ and Esc, and keeps Tab inside", async () => {
+    const onClose = vi.fn();
+    render(<Sheet title="Pick" onClose={onClose} actions={<button type="button">Cancel</button>}><button type="button">One</button></Sheet>);
+    const dialog = screen.getByRole("dialog", { name: "Pick" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    await userEvent.tab();
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "One" }));
+    expect(onClose).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByTestId("sheet-backdrop"));
+    expect(onClose).toHaveBeenCalledTimes(3);
+  });
+
+  it("ComingSoon shows its label and keeps what it wraps out of reach", async () => {
+    const click = vi.fn();
+    render(<ComingSoon label="Bounty: coming soon"><button type="button" onClick={click}>Join the queue</button></ComingSoon>);
+    expect(screen.getByText("Bounty: coming soon")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Join the queue" })).toBeNull();
+    expect(screen.getByText("Bounty: coming soon").closest("[aria-disabled]")).toHaveAttribute("aria-disabled", "true");
+  });
+});
+
+describe("first launch and signing in", () => {
+  it("shows Welcome once to a guest, and Play as a guest goes Home for good", async () => {
+    const ui = app("/", { status: null, firstLaunch: true });
+    await waitFor(() => expect(where(ui).pathname).toBe("/welcome"));
+    await userEvent.click(await screen.findByRole("button", { name: "Play as a guest" }));
+    await waitFor(() => expect(where(ui).pathname).toBe("/"));
+    expect(localStorage.getItem("tcggym.welcomeSeen")).toBe("1");
+  });
+
+  it("skips Welcome for someone already signed in", async () => {
+    const ui = app("/", { status: karan, firstLaunch: true });
+    await within(await bar()).findByRole("link", { name: "Profile: karan" });
+    expect(where(ui).pathname).toBe("/");
+    expect(localStorage.getItem("tcggym.welcomeSeen")).toBe("1");
+  });
+
+  it("signs in with Discord only, then asks for the agreement before closing", async () => {
+    const fresh = { ...karan, accepted: false, online: false };
+    let state: AccountStatus | null = null;
+    const ui = app("/", { account: async (a) => {
+      if (a.type === "discord") state = fresh;
+      if (a.type === "accept") state = { ...fresh, accepted: true, online: true };
+      return state;
+    } });
+    await userEvent.click(await within(await bar()).findByRole("button", { name: "Sign in" }));
+    const sheet = screen.getByRole("dialog", { name: "Sign in" });
+    expect(within(sheet).queryByLabelText("Email")).toBeNull();
+    await userEvent.click(within(sheet).getByRole("button", { name: "Sign in with Discord" }));
+    const terms = await screen.findByRole("dialog", { name: "Before you go online" });
+    const accept = within(terms).getByRole("button", { name: "Accept and continue" });
+    expect(accept).toBeDisabled();
+    await userEvent.click(within(terms).getByLabelText(/13 or older/));
+    await userEvent.click(accept);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(ui.account).toHaveBeenCalledWith({ type: "accept", terms: "terms-draft-1", privacy: "privacy-draft-1", confirmed: true });
+    expect(await within(mainNav()).findByRole("link", { name: "Profile: karan" })).toBeInTheDocument();
+  });
+
+  it("Profile shows the read-only Discord username and email, signs out, and keeps the rest Coming soon", async () => {
+    const ui = app("/profile", { status: { ...karan, email: "karan@example.invalid" } });
+    expect(await screen.findByText("karan@example.invalid")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText("Delete account: coming soon")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(ui.account).toHaveBeenCalledWith({ type: "sign_out" });
+  });
+});
+
+describe("Home", () => {
+  it("has the shelf with Add a game as Coming soon, the version line and the dock, and no developer hint", async () => {
+    app("/", { status: null });
+    expect(await screen.findByRole("button", { name: "Test game" })).toHaveClass("shelf-tile");
+    expect(screen.getByRole("heading", { name: "Your games" })).toBeInTheDocument();
+    expect(screen.getByText("Add a game").closest("[aria-disabled]")).toHaveAttribute("aria-disabled", "true");
+    const dock = screen.getByRole("navigation", { name: "More" });
+    expect(within(dock).getAllByRole("button").map((b) => b.textContent)).toEqual(["▦Apps", "▶All replays", "⚙Settings"]);
+    expect(screen.queryByTestId("private-pack-hint")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load a game folder" })).toBeNull();
+  });
+});
+
+describe("Apps", () => {
+  const listing = { id: "x", name: "Example", maker: "Maker", games: ["onepiece"], description: "Says what it does.", action: { label: "Join the waitlist", link: "https://example.invalid/wait" } };
+
+  it("lists the built-in opponent first, then the directory, and only the built-in one offline", async () => {
+    expect(await loadApps(undefined)).toEqual({ apps: BUNDLED_APPS, online: false });
+    expect(await loadApps(async () => { throw new Error("offline"); })).toEqual({ apps: BUNDLED_APPS, online: false });
+    const up = await loadApps(async () => [listing, { ...BUNDLED_APPS[0]!, name: "Copy" }]);
+    expect(up.apps.map((a) => a.name)).toEqual(["Built-in opponent", "Example"]);
+  });
+
+  it("starts the filter on the game you came from, opens the listing's link natively, and goes back there", async () => {
+    const openLink = vi.fn(async () => {});
+    const ui = renderApp({ path: "/apps?from=hub&game=onepiece", platform: { openLink,
+      appsDirectory: async () => [listing, { ...listing, id: "g", name: "Gin helper", games: ["gin-rummy"] }] } });
+    act(() => ui.services.library.getState().select(ONE_PIECE));
+    expect(await screen.findByRole("heading", { name: /Example/ })).toBeInTheDocument();
+    expect(screen.getByLabelText("Show apps for")).toHaveValue("onepiece");
+    expect(screen.getByRole("heading", { name: /Built-in opponent/ })).toBeInTheDocument();
+    expect(screen.getByText("Included")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Gin helper/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Join the waitlist" }));
+    expect(openLink).toHaveBeenCalledWith("https://example.invalid/wait");
+    await userEvent.selectOptions(screen.getByLabelText("Show apps for"), "all");
+    expect(screen.getByRole("heading", { name: /Gin helper/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Back to the game" }));
+    await waitFor(() => expect(where(ui).pathname).toBe("/hub"));
+  });
+
+  it("goes back Home when opened from Home, showing all games", async () => {
+    const ui = renderApp({ path: "/apps" });
+    expect(await screen.findByLabelText("Show apps for")).toHaveValue("all");
+    await userEvent.click(screen.getByRole("button", { name: "Back to Home" }));
+    await waitFor(() => expect(where(ui).pathname).toBe("/"));
+  });
+});

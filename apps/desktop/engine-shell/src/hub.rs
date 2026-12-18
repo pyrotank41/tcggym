@@ -43,13 +43,37 @@ impl DeckInput {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// `Friend`: pass and play on one computer, with a private handover screen between seats.
+/// `Solo`: one person plays both seats. No handover: the view follows the seat that decides. Undo works.
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Mode {
+    /// Saves from before modes were recorded are games against the program.
+    #[default]
     Program,
     Friend,
     Ranked,
+    Solo,
 }
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Program => "program",
+            Mode::Friend => "friend",
+            Mode::Ranked => "ranked",
+            Mode::Solo => "solo",
+        }
+    }
+
+    /// Both seats are played on this computer.
+    fn local(self) -> bool {
+        matches!(self, Mode::Friend | Mode::Solo)
+    }
+}
+
+/// Longest seat name for a game on this computer.
+const NAME_CHARS: usize = 24;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -59,14 +83,45 @@ enum Level {
     Challenger,
 }
 
+impl Level {
+    fn name(self) -> &'static str {
+        match self {
+            Level::Rookie => "rookie",
+            Level::Regular => "regular",
+            Level::Challenger => "challenger",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Options {
     match_id: String,
+    #[serde(default)]
     mode: Mode,
     level: Level,
     custom_decks: Vec<DeckInput>,
     #[serde(default)]
     format: Option<String>,
+    /// Seat names for games on this computer, in seat order. Empty: "Player N". Older saves have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    player_names: Vec<String>,
+}
+
+impl Options {
+    /// Trims the seat names and refuses names a list or a log could not show.
+    fn check_names(&mut self, players: usize) -> Result<()> {
+        if self.player_names.len() > players {
+            return Err("There are more names than players.".into());
+        }
+        for name in &mut self.player_names {
+            let trimmed = name.trim();
+            if trimmed.chars().count() > NAME_CHARS || trimmed.chars().any(char::is_control) {
+                return Err(format!("Choose a player name of at most {NAME_CHARS} letters."));
+            }
+            *name = trimmed.to_owned();
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -94,6 +149,12 @@ impl Request {
     pub fn is_program(&self) -> bool {
         self.hub.mode == Mode::Program
     }
+
+    /// Practice games keep undo points: against the program, and solo.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn allows_undo(&self) -> bool {
+        matches!(self.hub.mode, Mode::Program | Mode::Solo)
+    }
 }
 
 struct Pack {
@@ -120,6 +181,12 @@ pub struct Saved {
     /// How the save is named in a list (game, players, progress). Older saves have none.
     #[serde(default)]
     label: Option<ListingLabel>,
+    /// The format played (its own or the game's official one) and each seat's leader, for Continue.
+    /// Older saves have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    leaders: Option<Vec<Option<String>>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -489,6 +556,7 @@ impl Hub {
             return Err("This match is already open.".into());
         }
         let pack = self.pack(&req.pack_id)?;
+        req.hub.check_names(pack.game.ruleset.players)?;
         if req.hub.mode == Mode::Ranked && req.hub.format.as_ref().is_some_and(|id|
             !pack.game.formats.iter().any(|f| f.id == *id && f.effective_on.is_some())) {
             return Err("Choose a valid ranked format.".into());
@@ -514,7 +582,8 @@ impl Hub {
         };
         let state = State::new(game, seed, &req.decks).map_err(|e| e.to_string())?;
         let handover = req.hub.mode == Mode::Friend && !state.is_over();
-        let viewer = if handover {
+        // Solo shows the seat that decides; pass and play hands the computer to it first.
+        let viewer = if req.hub.mode.local() && !state.is_over() {
             state.decision_maker().ok_or("No player can take a turn.")?
         } else {
             req.human_seat
@@ -588,7 +657,7 @@ impl Hub {
 
     pub fn program(&mut self, id: u32) -> Result<Value> {
         let s = self.session_mut(id)?;
-        if s.handover || s.request.hub.mode == Mode::Friend || s.status() != Status::WaitingForOpponent {
+        if s.handover || s.request.hub.mode.local() || s.status() != Status::WaitingForOpponent {
             return Err("It is not a program move.".into());
         }
         let seat = s.state.decision_maker().ok_or("The game is over.")?;
@@ -708,6 +777,8 @@ impl Hub {
             state: s.state.save(),
             viewer: s.viewer,
             label: Some(s.label(None)),
+            format: s.format().cloned(),
+            leaders: s.state.family_name().is_none().then(|| s.leaders()),
         };
         let info = saved.info()?;
         Ok((saved, info))
@@ -718,7 +789,7 @@ impl Hub {
     pub fn checkpoint(&mut self, id: u32, key: String, persist: impl FnOnce(&Saved) -> Result<()>) -> Result<SaveInfo> {
         let (saved, info) = self.save(id)?;
         let s = self.session_mut(id)?;
-        if !s.request.is_program() || s.status() != Status::YourMove || !valid_id(&key)
+        if !s.request.allows_undo() || s.status() != Status::YourMove || !valid_id(&key)
             || s.checkpoints.iter().any(|(k, _)| k == &key) {
             return Err("Cannot bookmark this position.".into());
         }
@@ -733,19 +804,23 @@ impl Hub {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn rewind(&mut self, id: u32, key: &str, persist: impl FnOnce(&Saved) -> Result<()>) -> Result<Value> {
         let s = self.session(id)?;
-        if s.over() || !s.request.is_program() {
-            return Err("Only an active program match can be resumed.".into());
+        if s.over() || !s.request.allows_undo() {
+            return Err("Only an active practice match can be resumed.".into());
         }
         let index = s.checkpoints.iter().position(|(k, _)| k == key).ok_or("Unknown action.")?;
-        let saved = Saved { request: s.request.clone(), viewer: s.viewer, state: s.checkpoints[index].1.clone(), label: None };
-        let game = self.recorded(&s.request.pack_id, &saved.state.pack_version)?.game_for(&s.request)?;
-        let state = State::from_save(game, saved.state.clone()).map_err(|e| e.to_string())?;
-        if state.is_over() || state.decision_maker() != Some(s.viewer) {
+        let checkpoint = s.checkpoints[index].1.clone();
+        let game = self.recorded(&s.request.pack_id, &checkpoint.pack_version)?.game_for(&s.request)?;
+        let state = State::from_save(game, checkpoint.clone()).map_err(|e| e.to_string())?;
+        // Solo goes back to whichever seat was deciding then.
+        let viewer = if s.request.hub.mode == Mode::Solo { state.decision_maker().unwrap_or(s.viewer) } else { s.viewer };
+        if state.is_over() || state.decision_maker() != Some(viewer) {
             return Err("This position is no longer playable.".into());
         }
+        let saved = Saved { request: s.request.clone(), viewer, state: checkpoint, label: None, format: s.format().cloned(), leaders: None };
         persist(&saved)?;
         let s = self.session_mut(id)?;
         s.state = state;
+        s.viewer = viewer;
         s.checkpoints.truncate(index + 1);
         self.snapshot(id)
     }
@@ -769,7 +844,7 @@ impl Hub {
             return Err("This game is already open.".into());
         }
         let handover = saved.request.hub.mode == Mode::Friend;
-        let viewer = if handover {
+        let viewer = if saved.request.hub.mode.local() {
             state.decision_maker().ok_or("No player can take a turn.")?
         } else {
             saved.viewer
@@ -903,7 +978,8 @@ impl Saved {
             .iter()
             .enumerate()
             .map(|(i, d)| {
-                if i == self.viewer && request.hub.mode != Mode::Friend {
+                // Solo: both decks are the player's own. Pass and play: neither seat's deck is shown.
+                if request.hub.mode == Mode::Solo || (i == self.viewer && request.hub.mode != Mode::Friend) {
                     d.clone()
                 } else {
                     format!("Player {}", i + 1)
@@ -918,6 +994,10 @@ impl Saved {
             turn: self.state.turn,
             modified: None,
             label: self.label.clone(),
+            mode: Some(request.hub.mode.name().into()),
+            level: Some(request.hub.level.name().into()),
+            format: self.format.clone().or_else(|| request.hub.format.clone()),
+            leaders: self.leaders.clone(),
         })
     }
 }
@@ -988,10 +1068,41 @@ impl Session {
         })
     }
 
-    /// The seat names a rules-family log and list use: `You` and `Built-in program` against the program, otherwise `Player 1` and `Player 2`.
+    /// The seat names a rules-family log and list use: `You` and `Built-in program` against the program, otherwise
+    /// `Player 1` and `Player 2`, or the names given for a game on this computer.
     fn names(&self) -> Vec<String> {
-        let you = (self.request.hub.mode != Mode::Friend).then_some(self.viewer);
-        describe::family_names(self.state.game().ruleset.players, you)
+        let hub = &self.request.hub;
+        let you = (!hub.mode.local()).then_some(self.viewer);
+        let mut names = describe::family_names(self.state.game().ruleset.players, you);
+        if hub.mode.local() {
+            for (name, given) in names.iter_mut().zip(&hub.player_names) {
+                if !given.is_empty() {
+                    name.clone_from(given);
+                }
+            }
+        }
+        names
+    }
+
+    /// The format played: the match's own, or the game's official one.
+    fn format(&self) -> Option<&String> {
+        self.request.hub.format.as_ref().or(self.state.game().ruleset.deck_rules.default_format.as_ref())
+    }
+
+    /// Each seat's leader name (face up from the start), in seat order.
+    fn leaders(&self) -> Vec<Option<String>> {
+        let g = self.state.game();
+        let kind = leader_kind(g);
+        self.request
+            .decks
+            .iter()
+            .map(|id| g.deck_index(id).and_then(|d| g.decks[d]
+                .cards
+                .iter()
+                .map(|ci| &g.cards[*ci])
+                .find(|card| Some(card.kind) == kind)
+                .map(|c| c.name.clone())))
+            .collect()
     }
 
     fn opening_log(&self) -> Vec<LogEntry> {
@@ -1056,8 +1167,14 @@ impl Session {
 
     fn update(&self, id: u32, log: Vec<LogEntry>, moves: Vec<MoveView>) -> Result<Value> {
         let pack = &self.request.pack_id;
+        let hub = &self.request.hub;
         if self.handover {
-            return Ok(json!({"game_id": id, "pack_id": pack, "handover": self.viewer}));
+            // No cards: only who plays, so a resumed game can name the next player.
+            let mut who = json!({"match_id": hub.match_id, "mode": hub.mode});
+            if !hub.player_names.is_empty() {
+                who["player_names"] = json!(hub.player_names);
+            }
+            return Ok(json!({"game_id": id, "pack_id": pack, "handover": self.viewer, "hub": who}));
         }
         let mut observation = self.state.observe(self.viewer);
         // An overlay hash fingerprints the private deck lists. Use the installed catalog identity on the wire.
@@ -1076,25 +1193,14 @@ impl Session {
             outcome,
         })
         .map_err(|e| e.to_string())?;
-        let hub = &self.request.hub;
         snapshot["hub"] = json!({"match_id": hub.match_id, "mode": hub.mode, "level": hub.level,
             "rules_version": self.state.game().manifest.pack_version,
-            "format": hub.format.as_ref().or(self.state.game().ruleset.deck_rules.default_format.as_ref())});
+            "format": self.format()});
+        if !hub.player_names.is_empty() {
+            snapshot["hub"]["player_names"] = json!(hub.player_names);
+        }
         if self.over() {
-            let g = self.state.game();
-            let kind = leader_kind(g);
-            snapshot["leaders"] = json!(
-                self.request
-                    .decks
-                    .iter()
-                    .map(|id| g.deck_index(id).and_then(|d| g.decks[d]
-                        .cards
-                        .iter()
-                        .map(|ci| &g.cards[*ci])
-                        .find(|card| Some(card.kind) == kind)
-                        .map(|c| &c.name)))
-                    .collect::<Vec<_>>()
-            );
+            snapshot["leaders"] = json!(self.leaders());
         }
         Ok(snapshot)
     }
@@ -1114,7 +1220,9 @@ impl Session {
             }
             let after = self.state.view(self.viewer);
             let names = self.names();
-            return self.update(id, describe::describe_family(who, &before, &choice, &after, &names), vec![]);
+            let log = describe::describe_family(who, &before, &choice, &after, &names);
+            self.follow_decider();
+            return self.update(id, log, vec![]);
         }
         let pre = self.state.observe(self.viewer);
         let decision = self.state.public_decision();
@@ -1134,7 +1242,26 @@ impl Session {
         let post = self.state.view(self.viewer);
         let moves = moves::moves_between(&places, &self.state.card_places(), &pre.view, &post);
         let text = describe::describe(self.state.game(), who, &pre, &post, &choice, decision, &moves);
+        if self.follow_decider() {
+            // The board turns to the other seat: the moves were measured on the previous seat's board.
+            return self.update(id, vec![LogEntry { seat: who, text }], vec![]);
+        }
         self.update(id, vec![LogEntry { seat: who, text }], moves)
+    }
+
+    /// Solo: after the line is described from the mover's own view, the board turns to the seat that decides
+    /// next. Returns whether it turned.
+    fn follow_decider(&mut self) -> bool {
+        if self.request.hub.mode != Mode::Solo {
+            return false;
+        }
+        match self.state.decision_maker().filter(|next| *next != self.viewer) {
+            Some(next) if !self.state.is_over() => {
+                self.viewer = next;
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1156,7 +1283,7 @@ mod tests {
             decks: vec!["standard".into(), "standard".into()],
             human_seat: seat,
             seed: Some(seed.to_string()),
-            hub: Options { match_id: id.into(), mode, level: Level::Regular, custom_decks: vec![], format: None },
+            hub: Options { match_id: id.into(), mode, level: Level::Regular, custom_decks: vec![], format: None, player_names: vec![] },
         }
     }
 
@@ -1428,5 +1555,143 @@ mod tests {
         let mut hub = hub();
         assert!(hub.start(request(Mode::Ranked, "gin-ranked", 0, 1), || 1).is_err());
         assert!(hub.rules("gin-rummy").is_ok());
+    }
+
+    fn choose_some(update: &Value, n: usize) -> Choice {
+        let view = view_of(update);
+        if n % 5 == 4 { view.legal_choices[0] } else { knock_rummy_program_choice(&view) }
+    }
+
+    #[test]
+    fn solo_never_hands_over_and_shows_only_the_deciding_seat() {
+        let mut hub = hub();
+        let mut update = hub.start(request(Mode::Solo, "gin-solo", 0, 21), || 1).unwrap();
+        let id = update["game_id"].as_u64().unwrap() as u32;
+        let mut seats = BTreeSet::new();
+        let mut turned = 0;
+        let mut last_seat = None;
+        for n in 0..30_000 {
+            assert!(update.get("handover").is_none(), "solo never hands over");
+            if update["status"] == "over" {
+                break;
+            }
+            assert_eq!(update["status"], "your-move");
+            assert_eq!(update["hub"]["mode"], "solo");
+            let view = view_of(&update);
+            let seat = update["human_seat"].as_u64().unwrap() as usize;
+            if last_seat.is_some_and(|last| last != seat) {
+                turned += 1;
+            }
+            last_seat = Some(seat);
+            seats.insert(seat);
+            assert_eq!(view.decision_maker, Some(seat));
+            assert_eq!(view.viewer, seat);
+            // Each update is still one seat's own observation.
+            assert!(hand_cards_listed(&view, seat));
+            assert!(!hand_cards_listed(&view, 1 - seat), "the other seat's hand is listed");
+            assert!(hub.program(id).is_err(), "there is no program in solo");
+            assert!(hub.reveal(id).is_err(), "there is no handover in solo");
+            update = hub.choose(id, choose_some(&update, n)).unwrap();
+        }
+        assert_eq!(update["status"], "over");
+        assert!(seats.len() == 2 && turned > 20, "{turned}");
+        let (_, info) = hub.archive(id).unwrap();
+        assert_eq!(info.label.unwrap().players, vec!["Player 1".to_string(), "Player 2".into()]);
+        // A rematch is solo again.
+        let again = hub.rematch(id, "gin-solo-2".into(), || 5).unwrap();
+        assert!(again.get("handover").is_none());
+        assert_eq!(again["hub"]["mode"], "solo");
+    }
+
+    #[test]
+    fn solo_is_never_ranked_and_keeps_its_own_seed() {
+        let mut hub = hub();
+        let a = hub.start(request(Mode::Solo, "gin-solo-a", 0, 99), || 1).unwrap();
+        let b = hub.start(request(Mode::Solo, "gin-solo-b", 1, 99), || 2).unwrap();
+        // A practice deal can be repeated (ranked always draws a fresh seed), and the asked seat does not matter.
+        assert_eq!(a["observation"]["view"], b["observation"]["view"]);
+        assert_eq!(a["hub"]["mode"], "solo");
+        let (saved, info) = hub.save(a["game_id"].as_u64().unwrap() as u32).unwrap();
+        assert_eq!(info.mode.as_deref(), Some("solo"));
+        assert_ne!(info.mode.as_deref(), Some("ranked"));
+        let text = serde_json::to_string(&saved).unwrap();
+        assert!(text.contains(r#""mode":"solo""#));
+        assert!(!text.contains("player_names"), "no names: the file keeps its old shape");
+    }
+
+    #[test]
+    fn solo_undo_goes_back_to_the_seat_that_was_deciding() {
+        let mut hub = hub();
+        let mut update = hub.start(request(Mode::Solo, "gin-solo-undo", 0, 31), || 1).unwrap();
+        let id = update["game_id"].as_u64().unwrap() as u32;
+        let mut marks = Vec::new();
+        for n in 0..40 {
+            let key = format!("m{n}");
+            hub.checkpoint(id, key.clone(), |_| Ok(())).unwrap();
+            marks.push((key, update.clone()));
+            update = hub.choose(id, choose_some(&update, n)).unwrap();
+        }
+        let now = update["human_seat"].clone();
+        let (key, then) = marks.iter().rev().find(|(_, then)| then["human_seat"] != now).expect("both seats decided");
+        let mut written = None;
+        let back = hub.rewind(id, key, |saved| { written = Some(saved.viewer); Ok(()) }).unwrap();
+        assert_eq!(back["human_seat"], then["human_seat"]);
+        assert_eq!(back["observation"]["view"], then["observation"]["view"]);
+        assert_eq!(written.map(|v| v as u64), then["human_seat"].as_u64());
+        assert_eq!(back["status"], "your-move");
+        // The save from here resumes at the same seat.
+        let (saved, _) = hub.save(id).unwrap();
+        hub.close(id);
+        let restored = hub.restore(saved).unwrap();
+        assert_eq!(restored["observation"]["view"], then["observation"]["view"]);
+    }
+
+    #[test]
+    fn friends_on_this_computer_can_name_their_seats() {
+        let mut hub = hub();
+        let mut req = request(Mode::Friend, "gin-names-friend", 0, 77);
+        req.hub.player_names = vec![" Fina ".into(), "Karan".into()];
+        let update = hub.start(req, || 1).unwrap();
+        let id = update["game_id"].as_u64().unwrap() as u32;
+        // The handover screen says who plays next, and still holds no cards.
+        assert_eq!(update["hub"], json!({"match_id": "gin-names-friend", "mode": "friend", "player_names": ["Fina", "Karan"]}));
+        assert!(update.get("observation").is_none());
+        let shown = hub.reveal(id).unwrap();
+        assert_eq!(shown["hub"]["player_names"], json!(["Fina", "Karan"]));
+        let (saved, info) = hub.save(id).unwrap();
+        assert_eq!(info.label.unwrap().players, vec!["Fina".to_string(), "Karan".into()]);
+        assert_eq!(info.mode.as_deref(), Some("friend"));
+        hub.close(id);
+        let back = hub.restore(saved).unwrap();
+        assert_eq!(back["hub"]["player_names"], json!(["Fina", "Karan"]));
+
+        for bad in [vec!["x".repeat(25)], vec!["a".into(), "b".into(), "c".into()], vec!["tab\there".into()]] {
+            let mut req = request(Mode::Friend, "gin-names-bad", 0, 1);
+            req.hub.player_names = bad;
+            assert!(hub.start(req, || 1).is_err());
+        }
+        // Against the program the seats stay "You" and "Built-in program".
+        let mut req = request(Mode::Program, "gin-names-program", 0, 3);
+        req.hub.player_names = vec!["Fina".into(), "Someone".into()];
+        let program = hub.start(req, || 1).unwrap();
+        let (_, info) = hub.save(program["game_id"].as_u64().unwrap() as u32).unwrap();
+        assert_eq!(info.label.unwrap().players, vec!["You".to_string(), "Built-in program".into()]);
+    }
+
+    #[test]
+    fn an_old_save_without_a_mode_is_a_program_game() {
+        let mut hub = hub();
+        let start = hub.start(request(Mode::Program, "gin-old", 0, 4), || 1).unwrap();
+        let (saved, _) = hub.save(start["game_id"].as_u64().unwrap() as u32).unwrap();
+        hub.close(start["game_id"].as_u64().unwrap() as u32);
+        let mut old = serde_json::to_value(&saved).unwrap();
+        old["request"]["hub"].as_object_mut().unwrap().remove("mode");
+        old.as_object_mut().unwrap().remove("label");
+        let old: Saved = serde_json::from_value(old).unwrap();
+        let info = old.info().unwrap();
+        assert_eq!(info.mode.as_deref(), Some("program"));
+        assert_eq!(info.level.as_deref(), Some("regular"));
+        assert!(info.leaders.is_none(), "Gin Rummy has no leaders");
+        assert_eq!(hub.restore(old).unwrap()["hub"]["mode"], "program");
     }
 }

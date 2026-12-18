@@ -651,7 +651,7 @@ export interface GameSnapshot {
   /** The cards that changed zone in the step that produced this snapshot (absent: none). Only for animation. */
   moves?: MoveView[];
   outcome: Outcome | null;
-  hub?: Pick<HubOptions, "match_id" | "mode" | "level" | "format"> & { rules_version?: string };
+  hub?: Pick<HubOptions, "match_id" | "mode" | "level" | "format" | "player_names"> & { rules_version?: string };
   leaders?: (string | null)[];
 }
 /** How a saved game or a replay is named in a list: the game, who played and how far it got or how it ended. */
@@ -670,6 +670,16 @@ export interface SaveInfo {
   turn: number;
   modified: number | null;
   label?: ListingLabel;
+  /**
+   * How a saved game of the app's own modes is played, so each mode can offer Continue. Older saves
+   * without a mode list as `"program"`. Absent for other saves.
+   */
+  mode?: GameMode;
+  level?: ProgramLevel;
+  /** The format the game is played in (its own, or the game's official format). */
+  format?: string | null;
+  /** Each seat's leader name, in seat order (`null`: none). Leaders are face up from the start. */
+  leaders?: (string | null)[];
 }
 export interface ReplayListing {
   id: string;
@@ -713,12 +723,18 @@ export interface ReplayFrame {
 }
 
 export type ProgramLevel = "rookie" | "regular" | "challenger";
-export type GameMode = "program" | "friend" | "ranked";
+/**
+ * `friend`: pass and play on this computer, with a private handover screen between seats.
+ * `solo`: one person plays both seats; no handover, the view follows the seat that decides, undo allowed.
+ */
+export type GameMode = "program" | "friend" | "ranked" | "solo";
 
 export interface LocalDeck {
   id: string;
   name: string;
   cards: [string, number][];
+  /** When the deck was last saved (ms since 1970). Older decks have none. */
+  edited?: number;
 }
 
 export interface DeckRulesInfo {
@@ -744,6 +760,11 @@ export interface HubOptions {
   level: ProgramLevel;
   custom_decks: LocalDeck[];
   format?: string;
+  /**
+   * Seat names for games on this computer (`friend`, `solo`), in seat order, at most 24 characters each.
+   * An empty or missing name stays "Player N". Ignored in other modes.
+   */
+  player_names?: string[];
 }
 
 export interface HubRequest extends StartRequest {
@@ -753,7 +774,10 @@ export interface HubRequest extends StartRequest {
 export interface HandOver {
   game_id: number;
   pack_id: string;
+  /** The seat that must take the computer next. */
   handover: number;
+  /** Who is playing (no cards): lets a resumed game name the next player. */
+  hub?: Pick<HubOptions, "match_id" | "mode" | "player_names">;
 }
 
 export type HubUpdate = GameSnapshot | HandOver;

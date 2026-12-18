@@ -611,7 +611,7 @@ mod tests {
         let id = new["game_id"].as_u64().unwrap() as u32;
         assert_eq!(
             new,
-            json!({"game_id":id, "pack_id":"onepiece-ruleset", "handover":1})
+            json!({"game_id":id, "pack_id":"onepiece-ruleset", "handover":1, "hub":{"match_id":"share-one", "mode":"friend"}})
         );
         assert!(shell.hub.checkpoint(id, "no".into(), |_| Ok(())).is_err());
         assert!(shell.hub.choose(id, Choice::EndPhase).is_err());
@@ -624,7 +624,7 @@ mod tests {
         }
         assert_eq!(
             update,
-            json!({"game_id":id, "pack_id":"onepiece-ruleset", "handover":0})
+            json!({"game_id":id, "pack_id":"onepiece-ruleset", "handover":0, "hub":{"match_id":"share-one", "mode":"friend"}})
         );
         let saved = shell.save(id).unwrap();
         shell.hub.close(id);
@@ -632,7 +632,7 @@ mod tests {
         let next = loaded["game_id"].as_u64().unwrap() as u32;
         assert_eq!(
             loaded,
-            json!({"game_id":next, "pack_id":"onepiece-ruleset", "handover":0})
+            json!({"game_id":next, "pack_id":"onepiece-ruleset", "handover":0, "hub":{"match_id":"share-one", "mode":"friend"}})
         );
         let second = shell.hub.reveal(next).unwrap();
         let view = &second["observation"]["view"];
@@ -715,6 +715,85 @@ mod tests {
                 .viewer,
             1
         );
+        fs::remove_dir_all(&shell.data).unwrap();
+    }
+
+    fn play_first(shell: &mut DesktopApp, id: u32, update: Value) -> Value {
+        let choice = serde_json::from_value(update["observation"]["view"]["legal_choices"][0].clone()).unwrap();
+        shell.hub.choose(id, choice).unwrap()
+    }
+
+    #[test]
+    fn a_solo_game_saves_lists_its_mode_and_continues_at_the_deciding_seat() {
+        let mut shell = setup("solo");
+        let mut update = shell.hub.start(request(json!({
+            "pack_id":"onepiece-ruleset", "decks":["test-red", "test-green"], "human_seat":0,
+            "hub":{"match_id":"solo-one", "mode":"solo", "level":"regular", "custom_decks":[]}
+        })), || 9).unwrap();
+        let id = update["game_id"].as_u64().unwrap() as u32;
+        let mut seats = std::collections::BTreeSet::new();
+        for _ in 0..60 {
+            assert!(update.get("handover").is_none());
+            assert_eq!(update["status"], "your-move");
+            let seat = update["human_seat"].as_u64().unwrap();
+            assert_eq!(update["observation"]["view"]["viewer"], seat);
+            // Only the deciding seat's hand is listed in this update.
+            let other = update["observation"]["view"]["players"].as_array().unwrap().iter().find(|p| p["seat"] != seat).unwrap();
+            let hand = other["zones"].as_array().unwrap().iter().find(|z| z["name"] == "hand").unwrap();
+            assert!(hand["cards"].is_null());
+            seats.insert(seat);
+            update = play_first(&mut shell, id, update);
+        }
+        assert_eq!(seats.len(), 2, "the view followed both seats");
+        let saved = shell.persist_match(id, true).unwrap();
+        assert_eq!(saved.id, "auto-hub-solo-one");
+        let listed = shell.scans().pop().unwrap();
+        assert_eq!(listed.mode.as_deref(), Some("solo"));
+        assert_eq!(listed.level.as_deref(), Some("regular"));
+        assert!(listed.format.is_some());
+        let leaders = listed.leaders.clone().unwrap();
+        assert!(leaders.len() == 2 && leaders.iter().all(Option::is_some), "{leaders:?}");
+        // Both decks are the player's own in solo.
+        assert_eq!(listed.decks, vec!["test-red".to_string(), "test-green".into()]);
+        let dir = shell.data.clone();
+        drop(shell);
+        let mut fresh = DesktopApp::new(dir.clone());
+        let back = fresh.load("auto-hub-solo-one").unwrap();
+        assert!(back.get("handover").is_none());
+        assert_eq!(back["hub"]["mode"], "solo");
+        assert_eq!(back["observation"], update["observation"]);
+        assert_eq!(back["human_seat"], update["human_seat"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saves_from_before_modes_and_leaders_were_listed_still_list_and_load() {
+        let mut shell = setup("old-listing");
+        let start = shell.hub.start(request(json!({
+            "pack_id":"onepiece-ruleset", "decks":["test-red", "test-green"], "human_seat":0,
+            "hub":{"match_id":"before", "mode":"program", "level":"rookie", "custom_decks":[]}
+        })), || 9).unwrap();
+        let id = start["game_id"].as_u64().unwrap() as u32;
+        let info = shell.save(id).unwrap();
+        assert_eq!(info.mode.as_deref(), Some("program"));
+        assert_eq!(info.level.as_deref(), Some("rookie"));
+        assert!(info.leaders.as_ref().is_some_and(|l| l.len() == 2));
+        // The opponent's deck stays hidden in the list; its leader is face up on the table from the start.
+        assert_eq!(info.decks, vec!["test-red".to_string(), "Player 2".into()]);
+        shell.hub.close(id);
+        let path = shell.save_path(&info.id).unwrap();
+        let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for field in ["label", "format", "leaders"] {
+            old.as_object_mut().unwrap().remove(field);
+        }
+        old["request"]["hub"].as_object_mut().unwrap().remove("mode");
+        fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let listed = shell.scans().pop().unwrap();
+        assert_eq!(listed.mode.as_deref(), Some("program"));
+        assert!(listed.leaders.is_none() && listed.format.is_none() && listed.label.is_none());
+        let json = serde_json::to_value(&listed).unwrap();
+        assert!(json.get("leaders").is_none(), "absent fields stay out of the reply");
+        assert_eq!(shell.load(&info.id).unwrap()["hub"]["mode"], "program");
         fs::remove_dir_all(&shell.data).unwrap();
     }
 }

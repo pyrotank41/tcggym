@@ -13,7 +13,16 @@ export const QUEUE_RETRY_MS = 20_000;
 const QUEUE_ATTEMPTS = 15;
 const queuedReply = (message: string) => message.includes("in the queue");
 
-export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = false }: { pack: PackInfo; format?: string; rematch?: Rematch; onDevice?: boolean }) {
+export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = false, initialDeck, deckAllowed, onDeckNotAllowed, initialCode }: {
+  pack: PackInfo; format?: string; rematch?: Rematch; onDevice?: boolean;
+  /** The deck picked on the play flow's deck step. */
+  initialDeck?: string;
+  /** Whether a deck may be played in a format (the play flow's legality check). */
+  deckAllowed?: (deckId: string, format: string) => boolean;
+  /** The joined room plays a format the deck isn't allowed in: leave and pick another deck for it. */
+  onDeckNotAllowed?: (format: string, code: string) => void;
+  initialCode?: string;
+}) {
   const { client, game, updates } = useServices();
   const nav = useNavigate();
   const [room, setRoom] = useState<RoomAdmission | null>(rematch?.room ?? null);
@@ -28,7 +37,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   }
   const hosted = import.meta.env.VITE_TCGGYM_ONLINE === "1";
   const [address, setAddress] = useState(hosted ? "https://tcggym-rooms.fly.dev" : "127.0.0.1:8787");
-  const [deck, setDeck] = useState(rematch?.deck ?? options[0]?.id ?? "");
+  const [deck, setDeck] = useState(rematch?.deck ?? (options.some(d => d.id === initialDeck) ? initialDeck! : options[0]?.id ?? ""));
   const [programs, setPrograms] = useState<string[]>([]);
   const [requested, setRequested] = useState("");
   const [directoryError, setDirectoryError] = useState(false);
@@ -40,7 +49,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
     }).catch(() => { if (active && hosted) setDirectoryError(true); });
     return () => { active = false; };
   }, [client, hosted, onDevice, rematch]);
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(initialCode ?? "");
   const [status, setStatus] = useState<RoomStatus | null>(null);
   const [editing, setEditing] = useState(false);
   const [timer, setTimer] = useState<RoomTimer>({ preset: "store" });
@@ -157,6 +166,17 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   const current = status?.clock.timer;
   const paired = status?.joined.every(Boolean);
   const changing = room && status && !status.started && editing;
+  const roomFormat = manifest?.format ?? undefined;
+  const wrongFormat = !!room && !onDevice && !!roomFormat && roomFormat !== format && !!deckAllowed && !!onDeckNotAllowed &&
+    !status?.started && !deckAllowed(selected, roomFormat);
+  const leave = () => {
+    if (!room) return;
+    pending.current = null;
+    void client.closeGame(room.game_id);
+    setRoom(null);
+    setEditing(false);
+    setError(null);
+  };
 
   return <Card title={onDevice ? "Local program connection" : hosted ? "Play online" : "Play online (test)"}>
     {onDevice && <div className="space-y-2 text-sm">
@@ -171,6 +191,10 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
       <p role="status">{!paired ? (onDevice || requested ? "Waiting for the program…" : "Waiting for another player…") :
         status?.ready[room.seat] ? "Ready · Waiting for your opponent…" :
         status?.ready[1 - room.seat] ? "Opponent ready · Confirm within 90 seconds" : "Review the match settings"}</p>
+      {wrongFormat && <div className="play-note" role="note">
+        <p>This room plays {roomFormat}, and your deck isn't allowed there.</p>
+        <Button onClick={() => { const joined = code; leave(); onDeckNotAllowed!(roomFormat!, joined); }}>Pick another deck</Button>
+      </div>}
       {program && <p>Program · {program.program_name} · {program.level}</p>}
       {manifest && status && current && <>
         <p>{pack.title ?? pack.game} · Game version {manifest.pack_version ?? manifest.rules_version} · Format {manifest.format ?? "Open"}</p>

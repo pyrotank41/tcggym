@@ -39,9 +39,9 @@ Update the workspace, app and package versions, lockfiles, seat example and [rel
 ```sh
 git switch main
 git pull --ff-only
-node scripts/release.mjs check . v0.2.0
-git tag -a v0.2.0 -m "TCGgym 0.2.0"
-git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.2.0
+node scripts/release.mjs check . v0.2.1
+git tag -a v0.2.1 -m "TCGgym 0.2.1"
+git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.2.1
 ```
 
 Never move a release tag. Check the Actions run and [latest release](https://github.com/pyrotank41/tcggym/releases/latest). The Mac ZIP contains a signed, notarized universal app. Windows ships an x64 NSIS installer without Authenticode. Both updater payloads carry version-bound signatures. Tauri verifies the payload signatures in `latest.json`. The release also includes a detached signature for the manifest.
@@ -55,10 +55,10 @@ Download the seven assets and `SHA256SUMS` to a clean directory. Run the checksu
 ```sh
 shasum -a 256 -c SHA256SUMS
 ditto -x -k TCGgym-mac-universal.zip .
-lipo -verify_arch arm64 x86_64 tcggym.app/Contents/MacOS/tcggym-desktop
+for a in arm64 x86_64; do lipo tcggym.app/Contents/MacOS/tcggym-desktop -verify_arch "$a"; done
 codesign --verify --strict --deep tcggym.app
 spctl -a -vv -t execute tcggym.app
 xcrun stapler validate tcggym.app
 ```
 
-Run `node scripts/release.mjs verify downloads v0.2.0` from the checkout. Test a clean install and an update on both platforms before promoting download links.
+Run `node scripts/release.mjs verify downloads v0.2.1` from the checkout. Test a clean install and an update on both platforms before promoting download links.

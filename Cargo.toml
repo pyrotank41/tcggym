@@ -5,4 +5,4 @@ members = ["crates/tcggym-server", "crates/tcggym-accounts", "crates/tcggym-engi
 [workspace.package]
 edition = "2024"
 license = "AGPL-3.0-or-later"
-version = "0.2.0"
+version = "0.2.1"

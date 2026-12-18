@@ -1,4 +1,6 @@
-# TCGgym 0.2.0
+# TCGgym 0.2.1
+
+Version 0.2.0 was never released. 0.2.1 is the first release with these changes.
 
 - Play One Piece with the current Standard rotation and ban list, revisit the previous list, preview the next rotation, or choose Extra Regulation.
 - The One Piece card list installs and updates automatically, with no sign-in. Sign in to add the card pictures for free (about 400 MB). Until the card list arrives, you can play two practice decks of invented cards.

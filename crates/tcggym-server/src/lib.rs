@@ -220,10 +220,10 @@ impl Manifest {
     pub fn new(game: &Game) -> Self {
         Self {
             protocol: PROTOCOL,
-            // 0.2.0 repackaged the unchanged 0.1.40 referee. Keep the
-            // existing wire identity for this release only, including recovery.
+            // 0.2.0 and 0.2.1 repackaged the unchanged 0.1.40 referee. Keep the
+            // existing wire identity for these releases only, including recovery.
             engine: match env!("CARGO_PKG_VERSION") {
-                "0.2.0" => "0.1.40",
+                "0.2.0" | "0.2.1" => "0.1.40",
                 version => version,
             }
             .into(),

@@ -3,10 +3,11 @@ import { icon } from './icons.mjs'
 import { openEngine, supported } from './games.mjs'
 import { latestVersion } from './release.mjs'
 
-function installer(platform, file) {
-  const label = `${icon('download')} Download for ${platform}`
+// public/downloads.js swaps the download icon for the Apple or Windows logo.
+function installer(platform, name, file) {
+  const label = `${icon('download')} Download for ${name}`
   const url = new URL(file.url).href.replaceAll('&', '&amp;')
-  return `<a class="button" href="${url}">${label}</a>`
+  return `<a class="button" href="${url}" data-installer="${platform}">${label}</a>`
 }
 
 // public/downloads.js puts the visitor's card first and shows this tag.
@@ -20,12 +21,12 @@ export const download = release => `
       <h2>Mac ${match}</h2>
       <p>One download for Apple Silicon and Intel.</p>
       ${release.mac.signedAndNotarized ? '<p class="fine">Signed and notarized for macOS.</p>' : ''}
-      ${installer('Mac', release.mac)}
+      ${installer('mac', 'Mac', release.mac)}
     </section>
     <section class="panel" data-platform="windows">
       <h2>Windows x64 ${match}</h2>
       <p>The Windows version is new and still being tested. <a href="${source}/issues">Report a problem</a> if something breaks.</p>
-      ${installer('Windows', release.windows)}
+      ${installer('windows', 'Windows', release.windows)}
     </section>
   </div>
   <div class="links"><a href="${release.latest}">All downloads and release notes on GitHub ${icon('external')}</a></div>

@@ -12,6 +12,19 @@ export const installerUrl = platform => latestRelease + '/download/' + installer
 export const desktopOnly = 'TCGgym is a desktop app for Mac and Windows.'
 export const started = 'Thanks! Your download should start. Open the file to install.'
 
+// Plain one-colour logos, drawn like the site's icons (src/icons.mjs). They are
+// decoration: the button text already names the computer.
+export const logos = {
+  mac: 'M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701',
+  windows: 'M3 3h8.4v8.4H3zm9.6 0H21v8.4h-8.4zM3 12.6h8.4V21H3zm9.6 0H21V21h-8.4z',
+}
+export const logo = platform =>
+  `<svg class="icon logo-${platform}" width="22" height="22" viewBox="-1 -1 26 26" fill="currentColor" aria-hidden="true"><path d="${logos[platform]}"/></svg>`
+const showLogo = (link, platform) => {
+  const icon = link.querySelector('.icon')
+  if (icon && logos[platform]) icon.outerHTML = logo(platform)
+}
+
 // Returns 'mac', 'windows', 'mobile' (phones and tablets) or null for anything
 // else, such as Linux, Chrome OS or an unknown browser. Reads
 // navigator.userAgentData.platform where the browser offers it, else the user agent.
@@ -30,9 +43,12 @@ export function detectPlatform({ userAgentData, userAgent, maxTouchPoints } = {}
 }
 
 // The pages link every Download button to /download/. On a Mac or Windows PC
-// this turns them into direct downloads and puts that card first on /download/.
+// this turns them into direct downloads with that computer's logo and puts its
+// card first on /download/. The Mac and Windows buttons there get their logos
+// on any computer.
 export function upgradeDownloads(page, browser) {
   const platform = detectPlatform(browser)
+  for (const link of page.querySelectorAll('[data-installer]')) showLogo(link, link.getAttribute('data-installer'))
   const note = page.querySelector('[data-download-note]')
   if (platform === 'mobile' && note) note.textContent = desktopOnly
   if (platform !== 'mac' && platform !== 'windows') return platform
@@ -40,6 +56,7 @@ export function upgradeDownloads(page, browser) {
     link.href = installerUrl(platform)
     link.querySelector('[data-download-for]').textContent = ' for ' + installers[platform].name
     link.classList.add('direct')
+    showLogo(link, platform)
     if (note) link.addEventListener('click', () => { note.textContent = started })
   }
   const card = page.querySelector('[data-platform="' + platform + '"]')

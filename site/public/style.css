@@ -94,8 +94,6 @@ header .button .icon { width: 18px }
 .subline { max-width: 640px; margin: 22px auto 0; line-height: 1.6; font-size: 1.19rem; text-wrap: balance }
 .hero .actions, .closing .actions { justify-content: center; margin-top: 30px }
 .hero .button,.closing .button { padding-inline: 25px; min-height: 52px; font-size: 1.07rem }
-/* Download buttons: an arrow to /download/, or the download icon once they link to the file. */
-[data-download]:not(.direct) .icon.download, [data-download].direct .icon.arrow { display: none }
 header .button { white-space: nowrap }
 /* A narrow header shows "Download"; screen readers still hear "Download for Mac". */
 @media (max-width: 880px) {

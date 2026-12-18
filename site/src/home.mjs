@@ -6,7 +6,7 @@ import { latestVersion } from './release.mjs'
 
 // Without JavaScript every Download button opens /download/. public/downloads.js
 // links it straight to the Mac or Windows file when it recognizes the computer.
-export const getApp = `<a class="button" href="/download/" data-download>${icon('download')}<span data-download-label>Download<span data-download-for></span></span>${icon('arrow')}</a>`
+export const getApp = `<a class="button" href="/download/" data-download>${icon('download')}<span data-download-label>Download<span data-download-for></span></span></a>`
 const screenshot = `${rummyGame} in TCGgym. Three kings, two runs and two unmatched cards are grouped below the stock and discard piles.`
 const tools = [
   [`Build and tweak decks`, `Import a list, make a copy and swap a few cards. Your original stays as it was for the rematch.`],

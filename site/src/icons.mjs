@@ -1,7 +1,6 @@
 const paths = {
   download: 'M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
-  arrow: 'M4 12h16m-6-6 6 6-6 6',
   external: 'M5 19 19 5M6 5h13v13',
   menu: 'M3 6h18M3 12h18M3 18h18',
   close: 'M5 5l14 14M5 19 19 5',

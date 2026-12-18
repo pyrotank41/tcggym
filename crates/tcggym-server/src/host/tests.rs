@@ -1109,6 +1109,34 @@ fn published_worker_examples_match_v2_wire_types_and_catalog() {
     assert_eq!(tcggym_engine::OBSERVATION_FORMAT, 4);
 }
 
+#[test]
+fn rooms_without_resource_variants_keep_the_engine_identity_the_hosted_referee_accepts() {
+    let server = Server::public_packs().unwrap();
+    for catalog in server.catalogs.iter() {
+        assert_eq!(
+            Manifest::new(&catalog.game).engine,
+            "0.1.40",
+            "{:?}",
+            catalog.game.ruleset.deck_rules.default_format
+        );
+    }
+    // An invented test format with a resource variant: its rooms name this app version.
+    let base = server.catalogs.iter().find(|c| c.original).unwrap();
+    let mut files = (*base.files).clone();
+    files.push((
+        "formats/variant-test.json".into(),
+        r#"{"id": "variant-test", "version": "test", "name": "Variant test", "beta": true,
+            "resource_variants": [{"id": "TX-VARIANT", "name": "Test variant", "kind": "don", "copies": 1,
+                "attach_bonus": 2000, "first": true, "text": "Invented test variant."}]}"#
+            .into(),
+    ));
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let game = Game::load(&for_format(&files, Some("variant-test")).unwrap()).unwrap();
+    let manifest = Manifest::new(&game);
+    assert_eq!(manifest.format_id(), Some("variant-test"));
+    assert_eq!(manifest.engine, env!("CARGO_PKG_VERSION"));
+}
+
 fn example_list() -> Deck {
     let text = include_str!("../../../../docs/SEAT_API.md")
         .split("```json\n")

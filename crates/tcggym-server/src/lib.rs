@@ -204,6 +204,25 @@ pub struct Timeout {
     pub comparison: String,
 }
 
+/// The engine identity each app version sends to online rooms. 0.2.0 to 0.2.3 play games without
+/// resource variants exactly like the 0.1.40 referee (same moves, views and record hashes), so they
+/// keep its identity, including recovery. A room in a format with resource variants always names
+/// the app version. Every app version must be listed (a test checks it), so a version bump decides
+/// its identity explicitly: name the version itself once the hosted referee runs that version.
+const WIRE_ENGINES: &[(&str, &str)] = &[
+    ("0.2.0", "0.1.40"),
+    ("0.2.1", "0.1.40"),
+    ("0.2.2", "0.1.40"),
+    ("0.2.3", "0.1.40"),
+];
+
+fn wire_engine(version: &str, resource_variants: bool) -> &str {
+    match WIRE_ENGINES.iter().find(|(app, _)| *app == version) {
+        Some((_, wire)) if !resource_variants => wire,
+        _ => version,
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -218,26 +237,25 @@ pub struct Manifest {
 }
 impl Manifest {
     pub fn new(game: &Game) -> Self {
+        let format = game
+            .ruleset
+            .deck_rules
+            .default_format
+            .clone()
+            .or_else(|| game.decks.first().and_then(|d| d.format.clone()));
+        let variants = game
+            .formats
+            .iter()
+            .any(|f| Some(&f.id) == format.as_ref() && !f.resource_variants.is_empty());
         Self {
             protocol: PROTOCOL,
-            // 0.2.0, 0.2.1 and 0.2.2 repackaged the unchanged 0.1.40 referee. Keep the
-            // existing wire identity for these releases only, including recovery.
-            engine: match env!("CARGO_PKG_VERSION") {
-                "0.2.0" | "0.2.1" | "0.2.2" => "0.1.40",
-                version => version,
-            }
-            .into(),
+            engine: wire_engine(env!("CARGO_PKG_VERSION"), variants).into(),
             pack: game.manifest.pack_id.clone(),
             catalog: game.pack_hash.clone(),
             pack_version: game.manifest.pack_version.clone(),
             ruleset: game.ruleset.id.clone(),
             rules_version: game.ruleset.version.clone(),
-            format: game
-                .ruleset
-                .deck_rules
-                .default_format
-                .clone()
-                .or_else(|| game.decks.first().and_then(|d| d.format.clone())),
+            format,
         }
     }
 
@@ -813,6 +831,19 @@ async fn with_access<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod endpoint_tests {
     use super::*;
+    #[test]
+    fn every_app_version_names_its_online_engine_identity() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(
+            WIRE_ENGINES.iter().any(|(app, _)| *app == version),
+            "Add {version} to WIRE_ENGINES with the engine identity the hosted referee accepts"
+        );
+        for app in ["0.2.0", "0.2.1", "0.2.2", "0.2.3"] {
+            assert_eq!(wire_engine(app, false), "0.1.40");
+            assert_eq!(wire_engine(app, true), app);
+        }
+        assert_eq!(wire_engine("9.9.9", false), "9.9.9");
+    }
     #[test]
     fn only_the_pinned_https_origin_and_local_ipv4_are_allowed() {
         assert_eq!(

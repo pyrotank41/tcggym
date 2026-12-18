@@ -1,4 +1,8 @@
-# TCGgym 0.2.2
+# TCGgym 0.2.3
+
+- Try the Red Bull Double DON!! event format (beta): turn on Beta rules in Settings. One DON!! card gives +2000, and you choose which DON!! you pay with or give.
+
+## TCGgym 0.2.2
 
 - Fixes a crash when opening the app.
 

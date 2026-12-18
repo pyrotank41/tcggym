@@ -1,4 +1,8 @@
-# TCGgym 0.2.3
+# TCGgym 0.2.4
+
+- Beta formats now work in online rooms. Both players need Beta rules turned on in Settings.
+
+## TCGgym 0.2.3
 
 - Try the Red Bull Double DON!! event format (beta): turn on Beta rules in Settings. One DON!! card gives +2000, and you choose which DON!! you pay with or give.
 

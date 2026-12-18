@@ -1,0 +1,51 @@
+{
+  "id": "TC-S01",
+  "block": "4",
+  "name": "Banner Hall",
+  "kind": "stage",
+  "stats": {
+    "cost": 2
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [
+    "Crew"
+  ],
+  "effects": [
+    {
+      "trigger": "activate",
+      "cost": {
+        "tire_self": true
+      },
+      "actions": [
+        {
+          "block": "bonus",
+          "stat": "power",
+          "amount": 1000,
+          "target": "chosen",
+          "filter": {
+            "side": "self",
+            "zones": [
+              "character",
+              "leader"
+            ],
+            "traits": {
+              "any": [
+                "Crew"
+              ]
+            }
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    }
+  ],
+  "text": "Activate: tire this stage: up to 1 Crew leader or character gets +1000 this turn.",
+  "verified": null
+}

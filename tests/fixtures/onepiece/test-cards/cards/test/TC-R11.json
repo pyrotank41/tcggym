@@ -1,0 +1,46 @@
+{
+  "id": "TC-R11",
+  "block": "4",
+  "name": "Second Wind Fighter",
+  "kind": "character",
+  "stats": {
+    "cost": 5,
+    "power": 6000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [
+    "Crew"
+  ],
+  "effects": [
+    {
+      "trigger": "on-battle-end",
+      "conditions": [
+        {
+          "cond": "attached",
+          "op": ">=",
+          "value": 1
+        },
+        {
+          "cond": "turn",
+          "whose": "yours"
+        }
+      ],
+      "once_per_turn": "card",
+      "when": {
+        "side": "opponent",
+        "kind": "character"
+      },
+      "actions": [
+        {
+          "block": "ready",
+          "target": "self"
+        }
+      ]
+    }
+  ],
+  "text": "Needs a DON on it. During your own turn, once per turn: when it has fought one of the opponent's characters, it stands up again.",
+  "verified": null
+}

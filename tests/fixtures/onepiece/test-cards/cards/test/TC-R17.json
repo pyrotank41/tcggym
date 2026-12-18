@@ -1,0 +1,29 @@
+{
+  "id": "TC-R17",
+  "block": "4",
+  "name": "Rapid",
+  "kind": "character",
+  "stats": {
+    "cost": 2,
+    "power": 4000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "continuous": [
+    {
+      "conditions": [
+        {
+          "cond": "attached",
+          "op": ">=",
+          "value": 2
+        }
+      ],
+      "flag": "rush"
+    }
+  ],
+  "text": "With 2 DON: gains Rush.",
+  "verified": null
+}

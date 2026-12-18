@@ -1,0 +1,20 @@
+{
+  "id": "standard-2027-04-01",
+  "name": "Standard Regulation",
+  "version": "2027-04-01",
+  "effective_on": "2027-04-01",
+  "legal_blocks": ["3", "4", "5", "6", "X"],
+  "rotated_on": { "1": "2026-04-01", "2": "2027-04-01" },
+  "partial_catalog": true,
+  "banned": ["OP06-047", "OP03-040", "OP06-086", "ST10-001", "OP06-116", "OP14-020"],
+  "restricted": [],
+  "banned_pairs": [
+    { "cards": ["OP07-115", "EB04-058"], "from": "2026-04-10" },
+    { "cards": ["OP11-040", "OP11-067"], "from": "2025-08-30" },
+    { "cards": ["OP11-040", "OP08-069"], "from": "2025-08-30" },
+    { "cards": ["EB05-001", "OP13-001"], "from": "2026-11-27" },
+    { "cards": ["EB05-001", "OP01-002"], "from": "2026-11-27" }
+  ],
+  "rules_version": "1.2.1",
+  "rules_sha256": "4709b6327b396ffa3cff9f773adfa560d4be66a3162aa4176b4523a552161bd0"
+}

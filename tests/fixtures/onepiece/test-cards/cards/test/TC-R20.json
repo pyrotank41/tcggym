@@ -1,0 +1,38 @@
+{
+  "id": "TC-R20",
+  "block": "4",
+  "name": "Dusk Sentry",
+  "kind": "character",
+  "stats": {
+    "cost": 7,
+    "power": 7000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "flags": [
+    "blocker"
+  ],
+  "effects": [
+    {
+      "trigger": "end-of-turn",
+      "conditions": [
+        {
+          "cond": "attached",
+          "op": ">=",
+          "value": 1
+        }
+      ],
+      "actions": [
+        {
+          "block": "ready",
+          "target": "self"
+        }
+      ]
+    }
+  ],
+  "text": "Can intercept attacks. While a DON is on it, it stands up again when your turn is over.",
+  "verified": null
+}

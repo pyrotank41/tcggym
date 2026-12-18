@@ -1,0 +1,831 @@
+//! One native client for both desktop players and test programs. Only the host owns State.
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    time::Duration,
+};
+use tcggym_engine::{Choice, Game, Observation, Rng};
+
+pub mod download;
+#[cfg(feature = "host")]
+pub mod host;
+mod record;
+pub use record::{PostGameRecord, RecordReplay, RecordedCommand, for_format};
+
+const REQUEST_LIMIT: usize = 4096;
+const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
+/// Bearer tokens can only go to this HTTPS service or a native debug loopback session.
+pub const HOSTED_ADDRESS: &str = "https://tcggym-rooms.fly.dev";
+const PATH: &str = "/rooms/v2";
+const PROTOCOL: u8 = 2;
+const BAD: &str = "Invalid room server reply.";
+const OFFLINE: &str =
+    "Can't reach online play right now. Check your connection. Offline play still works.";
+/// The desktop retries while it shows this message. Keep "in the queue" in it.
+/// The referee refused a game version, format, deck or move (422).
+pub const MISMATCH: &str = "Check that the game version, format, deck and move match the room.";
+pub const QUEUED: &str = "Online play is busy right now. You're in the queue; we'll keep trying.";
+pub const BUSY: &str = "Online play is busy right now. Try again in a minute.";
+pub const TROUBLE: &str = "Online play is having trouble right now. Offline play still works.";
+
+/// A public recipe ID or just this player's card IDs and copy counts.
+/// Clients never supply a path, pack file, deck name, format override or seat.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Deck {
+    Registered(String),
+    List { cards: Vec<(String, u32)> },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Programs,
+    ProgramInvites,
+    CancelInvite {
+        key: Key,
+    },
+    RoomManifest {
+        code: String,
+    },
+    PostGameRecord {
+        code: String,
+        key: Option<Key>,
+    },
+    Download {
+        code: String,
+        offset: usize,
+    },
+    History {
+        before: Option<String>,
+    },
+    Replay {
+        code: String,
+        revision: u64,
+    },
+    Enter {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requested_program: Option<String>,
+        #[serde(default)]
+        has_program_seat: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post_game_reveal: Option<bool>,
+        manifest: Manifest,
+        program: Option<Program>,
+        deck: Deck,
+        code: Option<String>,
+    },
+    Status {
+        key: Key,
+    },
+    Ready {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chosen_program: Option<String>,
+        key: Key,
+        generation: u64,
+        manifest: Manifest,
+    },
+    Configure {
+        key: Key,
+        generation: u64,
+        deck: Deck,
+        timer: Timer,
+    },
+    Rematch {
+        key: Key,
+    },
+    Read {
+        key: Key,
+    },
+    Frame {
+        key: Key,
+        revision: u64,
+    },
+    Play {
+        key: Key,
+        command: Command,
+    },
+    Receipt {
+        key: Key,
+        id: u64,
+    },
+    Replace {
+        key: Key,
+    },
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Command {
+    id: u64,
+    revision: u64,
+    decision: Decision,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Decision {
+    Choose(Choice),
+    Concede,
+    Abandon,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Program {
+    pub program_name: String,
+    pub level: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "preset", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Timer {
+    Off,
+    Store,
+    Championship,
+    Custom { minutes: u16 },
+}
+
+impl Timer {
+    pub fn duration_ms(self) -> Option<u64> {
+        let minutes = match self {
+            Self::Off => return None,
+            Self::Store => 35,
+            Self::Championship => 30,
+            Self::Custom { minutes } => minutes,
+        };
+        Some(u64::from(minutes) * 60_000)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClockView {
+    pub timer: Timer,
+    pub elapsed_ms: u64,
+    pub spent_ms: [u64; 2],
+    pub grace_ms: [u64; 2],
+    pub paused: bool,
+    pub overtime_turn: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProgramInvite {
+    pub code: String,
+    pub public_id: String,
+    pub manifest: Manifest,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoomStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_by: Option<String>,
+    #[serde(default)]
+    pub post_game_reveal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_id: Option<String>,
+    pub own_deck: Deck,
+    pub manifest: Manifest,
+    pub generation: u64,
+    pub joined: [bool; 2],
+    pub ready: [bool; 2],
+    pub programs: [Option<Program>; 2],
+    pub invite: Option<String>,
+    pub started: bool,
+    pub clock: ClockView,
+    pub time_budget_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Timeout {
+    pub winner: Option<usize>,
+    pub reason: String,
+    pub cutoff: String,
+    pub comparison: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    protocol: u8,
+    engine: String,
+    pack: String,
+    pub catalog: String,
+    pub pack_version: String,
+    ruleset: String,
+    pub rules_version: String,
+    pub format: Option<String>,
+}
+impl Manifest {
+    pub fn new(game: &Game) -> Self {
+        Self {
+            protocol: PROTOCOL,
+            // 0.2.0 repackaged the unchanged 0.1.40 referee. Keep the
+            // existing wire identity for this release only, including recovery.
+            engine: match env!("CARGO_PKG_VERSION") {
+                "0.2.0" => "0.1.40",
+                version => version,
+            }
+            .into(),
+            pack: game.manifest.pack_id.clone(),
+            catalog: game.pack_hash.clone(),
+            pack_version: game.manifest.pack_version.clone(),
+            ruleset: game.ruleset.id.clone(),
+            rules_version: game.ruleset.version.clone(),
+            format: game
+                .ruleset
+                .deck_rules
+                .default_format
+                .clone()
+                .or_else(|| game.decks.first().and_then(|d| d.format.clone())),
+        }
+    }
+
+    pub fn matches(&self, game: &Game) -> bool {
+        self == &Self::new(game)
+    }
+
+    pub fn pack_id(&self) -> &str {
+        &self.pack
+    }
+
+    pub fn format_id(&self) -> Option<&str> {
+        self.format.as_deref()
+    }
+}
+
+// Never derive Debug or expose this through a desktop command.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Key {
+    code: String,
+    token: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Admission {
+    key: Key,
+    seat: usize,
+}
+
+/// Opponent's original list and final zones. Each copy appears once,
+/// sorted by catalog ID without handles or positions in the deal.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PostGameReveal {
+    pub deck: Vec<String>,
+    pub hand: Vec<String>,
+    pub life: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Position {
+    /// Index in this seat's filtered stream, never the server's move count.
+    pub revision: u64,
+    pub observation: Observation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_game_reveal: Option<PostGameReveal>,
+    /// Public turn records, accumulated so a polling client can miss frames.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reveals: Vec<(usize, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conceded_by: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<Timeout>,
+}
+
+impl Position {
+    pub fn finished(&self) -> bool {
+        self.timeout.is_some()
+            || self.conceded_by.is_some()
+            || self.observation.view.result.is_some()
+    }
+}
+
+impl Admission {
+    fn check(&self) -> Result<(), String> {
+        if self.seat > 1
+            || self.key.code.len() != 12
+            || !self.key.code.bytes().all(|b| b.is_ascii_alphanumeric())
+            || self.key.token.len() != 64
+        {
+            return Err(BAD.into());
+        }
+        Ok(())
+    }
+}
+
+/// Creation settings. Use the defaults when joining an existing room.
+#[derive(Default)]
+pub struct RoomOptions {
+    /// Registry ID. Only a signed-in person creating a program room may set it.
+    pub requested_program: Option<String>,
+    pub has_program_seat: bool,
+    /// None uses the referee's default. Only applies to games between people.
+    pub post_game_reveal: Option<bool>,
+}
+
+pub struct Seat {
+    client: reqwest::Client,
+    endpoint: String,
+    admission: Admission,
+    targeted: bool,
+    manifest: Manifest,
+    next: AtomicU64,
+}
+
+impl Seat {
+    pub async fn programs(address: &str, access: &str) -> Result<Vec<String>, String> {
+        let (client, endpoint) = connection(address)?;
+        with_access(&client, &endpoint, Request::Programs, Some(access)).await
+    }
+
+    pub async fn program_invites(
+        address: &str,
+        access: &str,
+    ) -> Result<Vec<ProgramInvite>, String> {
+        let (client, endpoint) = connection(address)?;
+        with_access(&client, &endpoint, Request::ProgramInvites, Some(access)).await
+    }
+
+    /// Leaving a targeted lobby withdraws its invitation. A dealt match is immutable.
+    pub async fn cancel_invite(&self) -> Result<(), String> {
+        if !self.targeted {
+            return Ok(());
+        }
+        call(
+            &self.client,
+            &self.endpoint,
+            Request::CancelInvite {
+                key: self.admission.key.clone(),
+            },
+        )
+        .await
+    }
+
+    /// Look up only the public manifest without claiming the open seat.
+    pub async fn room_manifest(
+        address: &str,
+        code: &str,
+        access: Option<&str>,
+    ) -> Result<Manifest, String> {
+        let (client, endpoint) = connection(address)?;
+        with_access(
+            &client,
+            &endpoint,
+            Request::RoomManifest { code: code.into() },
+            access,
+        )
+        .await
+    }
+
+    /// Omit the code to host. A code grants the vacant seat once, never a viewer.
+    pub async fn enter(
+        address: &str,
+        game: &Game,
+        deck: String,
+        code: Option<String>,
+    ) -> Result<Self, String> {
+        Self::enter_as(address, game, deck, code, None, None).await
+    }
+
+    pub async fn enter_as(
+        address: &str,
+        game: &Game,
+        deck: String,
+        code: Option<String>,
+        program: Option<Program>,
+        access: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::enter_deck(address, game, Deck::Registered(deck), code, program, access).await
+    }
+
+    pub async fn enter_deck(
+        address: &str,
+        game: &Game,
+        deck: Deck,
+        code: Option<String>,
+        program: Option<Program>,
+        access: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::enter_room(
+            address,
+            game,
+            deck,
+            code,
+            program,
+            access,
+            RoomOptions::default(),
+        )
+        .await
+    }
+
+    /// Reserve the other seat for a program when creating a room.
+    pub async fn enter_with_program(
+        address: &str,
+        game: &Game,
+        deck: Deck,
+        code: Option<String>,
+        access: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::enter_room(
+            address,
+            game,
+            deck,
+            code,
+            None,
+            access,
+            RoomOptions {
+                has_program_seat: true,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Like `enter_deck`, with explicit room settings for the creator.
+    pub async fn enter_room(
+        address: &str,
+        game: &Game,
+        deck: Deck,
+        code: Option<String>,
+        program: Option<Program>,
+        access: Option<&str>,
+        options: RoomOptions,
+    ) -> Result<Self, String> {
+        let (client, endpoint) = connection(address)?;
+        let manifest = Manifest::new(game);
+        let targeted = options.requested_program.is_some();
+        let admission: Admission = with_access(
+            &client,
+            &endpoint,
+            Request::Enter {
+                requested_program: options.requested_program,
+                has_program_seat: options.has_program_seat,
+                post_game_reveal: options.post_game_reveal,
+                manifest: manifest.clone(),
+                program,
+                deck,
+                code,
+            },
+            access,
+        )
+        .await?;
+        admission.check()?;
+        Ok(Self {
+            client,
+            endpoint,
+            admission,
+            targeted,
+            manifest,
+            next: AtomicU64::new(1),
+        })
+    }
+
+    pub async fn status(&self) -> Result<RoomStatus, String> {
+        let status: RoomStatus = call(
+            &self.client,
+            &self.endpoint,
+            Request::Status {
+                key: self.admission.key.clone(),
+            },
+        )
+        .await?;
+        if status.manifest != self.manifest {
+            return Err(BAD.into());
+        }
+        Ok(status)
+    }
+
+    pub async fn ready(&self, generation: u64) -> Result<RoomStatus, String> {
+        call(
+            &self.client,
+            &self.endpoint,
+            Request::Ready {
+                chosen_program: None,
+                key: self.admission.key.clone(),
+                generation,
+                manifest: self.manifest.clone(),
+            },
+        )
+        .await
+    }
+
+    /// A separate, explicit choice by the person for this deal only.
+    pub async fn ready_with_program(
+        &self,
+        generation: u64,
+        program: String,
+        access: Option<&str>,
+    ) -> Result<RoomStatus, String> {
+        with_access(
+            &self.client,
+            &self.endpoint,
+            Request::Ready {
+                chosen_program: Some(program),
+                key: self.admission.key.clone(),
+                generation,
+                manifest: self.manifest.clone(),
+            },
+            access,
+        )
+        .await
+    }
+
+    pub async fn post_game_record(&self, access: Option<&str>) -> Result<PostGameRecord, String> {
+        let record: PostGameRecord = with_access(
+            &self.client,
+            &self.endpoint,
+            Request::PostGameRecord {
+                code: self.code().to_owned(),
+                key: Some(self.admission.key.clone()),
+            },
+            access,
+        )
+        .await?;
+        if record.manifest != self.manifest {
+            return Err(BAD.into());
+        }
+        Ok(record)
+    }
+
+    pub async fn configure(
+        &self,
+        generation: u64,
+        deck: String,
+        timer: Timer,
+    ) -> Result<RoomStatus, String> {
+        self.configure_deck(generation, Deck::Registered(deck), timer)
+            .await
+    }
+
+    pub async fn configure_deck(
+        &self,
+        generation: u64,
+        deck: Deck,
+        timer: Timer,
+    ) -> Result<RoomStatus, String> {
+        call(
+            &self.client,
+            &self.endpoint,
+            Request::Configure {
+                key: self.admission.key.clone(),
+                generation,
+                deck,
+                timer,
+            },
+        )
+        .await
+    }
+
+    pub async fn rematch(&self, access: Option<&str>) -> Result<Self, String> {
+        let admission: Admission = with_access(
+            &self.client,
+            &self.endpoint,
+            Request::Rematch {
+                key: self.admission.key.clone(),
+            },
+            access,
+        )
+        .await?;
+        admission.check()?;
+        if admission.seat != self.number() || admission.key.code == self.code() {
+            return Err(BAD.into());
+        }
+        Ok(Self {
+            client: self.client.clone(),
+            endpoint: self.endpoint.clone(),
+            admission,
+            targeted: false,
+            manifest: self.manifest.clone(),
+            next: AtomicU64::new(1),
+        })
+    }
+
+    pub fn code(&self) -> &str {
+        &self.admission.key.code
+    }
+    pub fn number(&self) -> usize {
+        self.admission.seat
+    }
+
+    fn check(&self, pos: Position) -> Result<Position, String> {
+        if pos.observation.pack_id != self.manifest.pack
+            || pos.observation.pack_hash != self.manifest.catalog
+            || pos.observation.pack_version != self.manifest.pack_version
+            || pos.observation.ruleset_id != self.manifest.ruleset
+            || pos.observation.ruleset_version != self.manifest.rules_version
+            || pos.observation.view.viewer != self.number()
+            || (pos.post_game_reveal.is_some() && !pos.finished())
+        {
+            return Err(BAD.into());
+        }
+        Ok(pos)
+    }
+
+    /// None while waiting for the second seat. Reconnect uses the same read.
+    pub async fn read(&self) -> Result<Option<Position>, String> {
+        let reply: Option<Position> = call(
+            &self.client,
+            &self.endpoint,
+            Request::Read {
+                key: self.admission.key.clone(),
+            },
+        )
+        .await?;
+        reply.map(|p| self.check(p)).transpose()
+    }
+
+    /// An explicit session replacement revokes the previous capability.
+    /// Ordinary polling uses read() and never changes ownership.
+    pub async fn replace_session(&mut self) -> Result<(), String> {
+        self.admission.key = call(
+            &self.client,
+            &self.endpoint,
+            Request::Replace {
+                key: self.admission.key.clone(),
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The archive has exactly the same frames as the live stream. No viewer parameter.
+    pub async fn frame(&self, revision: u64) -> Result<Position, String> {
+        let pos = call(
+            &self.client,
+            &self.endpoint,
+            Request::Frame {
+                key: self.admission.key.clone(),
+                revision,
+            },
+        )
+        .await?;
+        self.check(pos)
+    }
+
+    async fn play(&self, revision: u64, decision: Decision) -> Result<Position, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let key = self.admission.key.clone();
+        let command = Command {
+            id,
+            revision,
+            decision,
+        };
+        let result = call(
+            &self.client,
+            &self.endpoint,
+            Request::Play {
+                key: key.clone(),
+                command,
+            },
+        )
+        .await;
+        match result {
+            Ok(position) => self.check(position),
+            Err(error) if error != OFFLINE => Err(error),
+            Err(error) => {
+                // A lost acknowledgement is not permission to replay a gesture.
+                // Only this command's own receipt can confirm it landed.
+                match call(&self.client, &self.endpoint, Request::Receipt { key, id }).await {
+                    Ok(position) => self.check(position),
+                    Err(_) => Err(error),
+                }
+            }
+        }
+    }
+
+    pub async fn choose(&self, revision: u64, choice: Choice) -> Result<Position, String> {
+        self.play(revision, Decision::Choose(choice)).await
+    }
+
+    pub async fn concede(&self, revision: u64) -> Result<Position, String> {
+        self.play(revision, Decision::Concede).await
+    }
+
+    pub async fn abandon(&self, revision: u64) -> Result<Position, String> {
+        self.play(revision, Decision::Abandon).await
+    }
+
+    /// One random move, using only a seat's public interface.
+    pub async fn program_step(
+        &self,
+        position: &Position,
+        rng: &mut Rng,
+    ) -> Result<Position, String> {
+        let legal = &position.observation.view.legal_choices;
+        if legal.is_empty() || position.finished() {
+            return Err("No choice due.".into());
+        }
+        self.choose(
+            position.revision,
+            legal[rng.below(legal.len() as u64) as usize],
+        )
+        .await
+    }
+}
+
+fn connection(address: &str) -> Result<(reqwest::Client, String), String> {
+    let endpoint = if address == HOSTED_ADDRESS {
+        format!("{HOSTED_ADDRESS}{PATH}")
+    } else {
+        let address = address
+            .parse::<SocketAddrV4>()
+            .ok()
+            .filter(|a| a.ip() == &Ipv4Addr::LOCALHOST && a.port() != 0)
+            .ok_or("Use the configured room server or 127.0.0.1 and a port number.")?;
+        format!("http://{address}{PATH}")
+    };
+    // Workspace builds unify reqwest features with the desktop updater.
+    // Its rustls-no-provider feature requires this even for HTTP clients.
+    #[cfg(feature = "desktop-tls")]
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    // Drop an idle connection before the referee's 15-second idle close.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .pool_idle_timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| OFFLINE)?;
+    Ok((client, endpoint))
+}
+
+async fn call<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    url: &str,
+    request: Request,
+) -> Result<T, String> {
+    with_access(client, url, request, None).await
+}
+
+async fn with_access<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    url: &str,
+    request: Request,
+    access: Option<&str>,
+) -> Result<T, String> {
+    let body = serde_json::to_vec(&request).map_err(|_| BAD)?;
+    if body.len() > REQUEST_LIMIT {
+        return Err("Room request too large.".into());
+    }
+    let mut post = client.post(url);
+    if let Some(token) = access {
+        post = post.bearer_auth(token);
+    }
+    let mut response = post
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| OFFLINE)?;
+    if !response.status().is_success() {
+        return Err(match response.status().as_u16() {
+            401 => "Online play isn't available for this account. Check your account in Settings.",
+            403 => "Room access denied or seat replaced.",
+            404 => "Room unavailable or expired.",
+            409 => "Room full or position changed. Read the position again.",
+            422 => MISMATCH,
+            425 => QUEUED,
+            429 => "Too many requests from this account or network. Wait a minute and try again.",
+            // The referee's own limits, or Fly's proxy when the machine is at its limit.
+            503 => BUSY,
+            // Fly's proxy cannot reach a healthy referee, or the account service is down.
+            500 | 502 | 504 => TROUBLE,
+            _ => BAD,
+        }
+        .into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
+        if bytes.len() + chunk.len() > RESPONSE_LIMIT {
+            return Err(BAD.into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| BAD.into())
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+    #[test]
+    fn only_the_pinned_https_origin_and_local_ipv4_are_allowed() {
+        assert_eq!(
+            connection(HOSTED_ADDRESS).unwrap().1,
+            "https://tcggym-rooms.fly.dev/rooms/v2"
+        );
+        for host in [
+            "http://tcggym-rooms.fly.dev",
+            "https://tcggym-rooms.fly.dev.example.org",
+            "https://tcggym-rooms.fly.dev@evil.invalid",
+            "192.0.2.1:1234",
+        ] {
+            assert!(connection(host).is_err());
+        }
+    }
+}

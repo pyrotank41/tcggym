@@ -1,0 +1,3 @@
+{"id": "TRIO-003", "name": "Test Trim", "kind": "spell", "stats": {"cost": 1},
+ "effects": [{"trigger": "on-play", "actions": [{"block": "discard", "count": 1, "who": "opponent", "mode": "random"}]}],
+ "text": "Every opponent discards a card at random.", "verified": null}

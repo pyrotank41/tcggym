@@ -1,0 +1,40 @@
+{
+  "id": "TC-R15",
+  "block": "4",
+  "name": "Lantern Keeper",
+  "kind": "character",
+  "stats": {
+    "cost": 2,
+    "power": 3000,
+    "counter": 1000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "continuous": [
+    {
+      "conditions": [
+        {
+          "cond": "attached",
+          "op": ">=",
+          "value": 1
+        },
+        {
+          "cond": "count",
+          "filter": {
+            "side": "self",
+            "zone": "character"
+          },
+          "op": ">=",
+          "value": 3
+        }
+      ],
+      "stat": "power",
+      "amount": 2000
+    }
+  ],
+  "text": "With 1 DON and 3 or more characters: +2000 power.",
+  "verified": null
+}

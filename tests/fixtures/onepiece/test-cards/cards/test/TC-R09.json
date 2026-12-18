@@ -1,0 +1,41 @@
+{
+  "id": "TC-R09",
+  "block": "4",
+  "name": "Quartermaster",
+  "kind": "character",
+  "stats": {
+    "cost": 2,
+    "power": 3000,
+    "counter": 2000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "effects": [
+    {
+      "trigger": "on-play",
+      "actions": [
+        {
+          "block": "give-resource",
+          "count": 2,
+          "filter": {
+            "side": "self",
+            "zones": [
+              "character",
+              "leader"
+            ]
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    }
+  ],
+  "text": "On play: give up to 2 tired DON to your leader or one of your characters.",
+  "verified": null
+}

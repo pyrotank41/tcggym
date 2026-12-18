@@ -1,0 +1,30 @@
+{
+  "id": "TC-R21",
+  "block": "4",
+  "name": "Zealot",
+  "kind": "character",
+  "stats": {
+    "cost": 3,
+    "power": 5000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "continuous": [
+    {
+      "conditions": [
+        {
+          "cond": "attached",
+          "op": ">=",
+          "value": 1
+        }
+      ],
+      "stat": "power",
+      "amount": 1000
+    }
+  ],
+  "text": "With 1 DON: +1000 power.",
+  "verified": null
+}

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tcggym play screen, signed-off layout v16</title>
+<!--
+  SIGNED-OFF PLAY SCREEN LAYOUT (owner approved, 2026-11-19). The owner's reference for the arrangement is the
+  Simulator-style screen: hands at the screen corners, a see-through log between them, the playmat in the centre
+  (both halves facing each other), controls on the right. This drawing is the source of truth for the build.
+  Units below are in a 595x336 scene scaled up; use ratios, not pixels.
+  Key rules shown here:
+   - Each half of the mat is three rows of ONE card height: Character row / (Leader, Stage, Deck) row / (DON deck, Cost area, Trash) row.
+   - Life: upright cards, vertically overlapped in a left column spanning the Character row and the Leader row,
+     with about a quarter of each card hanging OUTSIDE the mat's left edge (opponent half is this rotated 180 degrees,
+     so theirs hangs outside the right edge). The Character row gets the room back (starts after the Life column).
+   - Leader centred, Stage between Leader and Deck, Deck at the far edge. DON deck bottom-left, Trash bottom-right.
+   - Opponent half = my half rotated 180 degrees (text too).
+   - Cost area: ten DON, the same size as other cards, overlapped to fit; rested DON are turned sideways, darker.
+   - Attached DON: ONE DON card shown under its host, offset 6 right and 6 down (equal), with a small round count
+     badge, plus a power tag on the host. The row heights do not grow; a DON does not move when its host rests.
+     Only the host card turns sideways when rested.
+   - Hands: ONE row each, overlapped like the DON in the Cost area (no carousel); the card under the pointer pops up
+     larger and on top. Opponent hand = card backs only.
+   - Left column: opponent hand (top), log (middle, collapsible), your hand (bottom).
+   - Right column: Save game / Concede / Leave game (top, three equal buttons; no sound/music buttons, those go in Settings),
+     big card preview (art about 96x134 beside the stats, full rules text underneath), End button at the bottom.
+-->
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;padding:8px;font-family:system-ui,sans-serif;background:#222}
+.wrap{width:640px;height:361px;position:relative;overflow:hidden;border-radius:6px}
+.s{position:absolute;left:0;top:0;width:595px;height:336px;transform:scale(1.0756);transform-origin:0 0;background:linear-gradient(100deg,#d9833a,#e59a4e 40%,#d27a32);}
+.a{position:absolute}
+.card{position:absolute;width:31px;height:44px;border-radius:2px;border:1px solid #fff;color:#fff;overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.5)}
+.c1{background:linear-gradient(160deg,#d4b64a,#6a4aa0)}.c2{background:linear-gradient(160deg,#c0d0e8,#5a7bb0)}.c3{background:linear-gradient(160deg,#e8a0c0,#b04a8a)}.c4{background:linear-gradient(160deg,#e0c040,#a0402a)}.c5{background:linear-gradient(160deg,#d0b0e0,#6a3a9a)}
+.bk{background:repeating-linear-gradient(45deg,#1a2347,#1a2347 3px,#2c3a6b 3px,#2c3a6b 6px);border-color:#c9ad55}
+.log{left:6px;top:72px;width:172px;height:120px;background:rgba(255,255,255,.28);border:1px solid rgba(255,255,255,.35);font-size:5.6px;line-height:1.25;color:#fff;padding:3px}
+.lbl{position:absolute;font-size:6px;color:#fff;font-weight:700}
+.mat{left:190px;top:8px;width:225px;height:318px;background:linear-gradient(#e9e3cf 50%,#cdbfe0 50%);border:1px solid #bbb}
+.half{position:absolute;left:3px;width:219px;height:150px}
+.half.opp{transform:rotate(180deg)}
+.z{position:absolute;height:44px;display:flex;align-items:center;justify-content:center;font-size:7px;font-weight:800;color:#fff;letter-spacing:.04em;text-align:center;border-radius:3px;background:linear-gradient(90deg,#7a58a6,#9a7cc2,#7a58a6)}
+.opp .z{background:linear-gradient(90deg,#d8c93a,#e6dc6a,#d8c93a)}
+.navy{background:#1a2347;border:1px solid #c9ad55;border-radius:2px;color:#d8c068;font-size:5px;display:flex;align-items:center;justify-content:center;width:31px;height:44px;position:absolute;z-index:9}
+.teal{background:#fff;border:2px solid #2a8a7a;border-radius:2px;width:31px;height:44px;position:absolute;font-size:5px;color:#2a8a7a;display:flex;align-items:center;justify-content:center;z-index:9}
+.life{position:absolute;left:-11px;top:0;width:31px;height:94px;z-index:8}
+.life i{position:absolute;left:0;width:31px;height:44px;border-radius:2px;background:#1a2347;border:1px solid #c9ad55;box-shadow:0 1px 2px rgba(0,0,0,.4)}
+.don{position:absolute;width:31px;height:44px;border-radius:3px;border:1px solid #f0d890;background:radial-gradient(circle at 50% 42%,#f6e3a0 0 22%,#7d5aa8 23% 60%,#3a2a66 100%);box-shadow:0 1px 2px rgba(0,0,0,.45)}
+.don.r{transform:rotate(90deg);filter:brightness(.78)}
+.host{position:absolute;width:31px;height:44px;border-radius:2px;border:1px solid #fff;z-index:5}
+.host.r{transform:rotate(90deg);filter:brightness(.8)}
+.pw{position:absolute;z-index:6;font-size:6px;font-weight:800;background:#e6a100;color:#000;border-radius:3px;padding:0 2px}
+.cnt{position:absolute;z-index:6;width:10px;height:10px;border-radius:50%;background:#3a2a66;color:#f6e3a0;border:1px solid #f0d890;font-size:6px;font-weight:800;display:flex;align-items:center;justify-content:center}
+.btn{position:absolute;left:430px;width:158px;height:20px;background:#e9d6a8;border:1px solid #b99a5a;border-radius:3px;font-size:8px;text-align:center;color:#333;display:flex;align-items:center;justify-content:center}
+.big{background:#e8d9ae;border:1px solid #b99a5a;font-size:15px;color:#222;display:flex;align-items:center;justify-content:center}
+.pop{position:absolute;width:44px;height:62px;border-radius:3px;border:1px solid #ffe28a;box-shadow:0 4px 8px rgba(0,0,0,.6);z-index:80;color:#fff;font-size:5px;padding:2px;line-height:1.1}
+.prv{left:430px;top:90px;width:158px;height:190px;background:rgba(255,255,255,.42);border:1px solid rgba(255,255,255,.6);border-radius:4px;padding:5px;color:#222}
+.prv .pc{position:absolute;left:5px;top:5px;width:96px;height:134px;border-radius:5px;border:1px solid #fff;color:#fff;box-shadow:0 2px 5px rgba(0,0,0,.4)}
+.prv .st{position:absolute;left:104px;top:5px;width:48px;font-size:6px;line-height:1.3}
+.prv .tx{position:absolute;left:5px;top:142px;width:146px;font-size:6px;line-height:1.25}
+.prv h5{margin:0 0 2px;font-size:8px}
+</style></head><body>
+<div class="wrap"><div class="s">
+<div class="lbl" style="left:6px;top:1px;z-index:99">Opponent hand · 20</div>
+<div id="oh"></div>
+<div class="a log">Opponent attacks your Leader.<br>You counter with a card.<br>Opponent's Life card goes to hand.<br>You give 1 DON to your Leader.<br>You play Sample Unit.</div>
+<div class="lbl" style="left:6px;top:254px">Your hand · 20</div>
+<div id="mh"></div>
+<div class="a mat" id="mat"></div>
+<div class="btn" style="top:12px">Save game</div>
+<div class="btn" style="top:37px">Concede</div>
+<div class="btn" style="top:62px">Leave game</div>
+<div class="a prv">
+ <div class="pc c3"><div class="cnt" style="left:5px;top:5px;width:20px;height:20px;font-size:12px;background:#fff;color:#222;border-color:#fff">1</div><div style="position:absolute;right:5px;top:6px;font-size:13px;font-weight:800">2000</div><div style="position:absolute;left:6px;bottom:6px;font-size:9px;font-weight:700">Sample Unit</div></div>
+ <div class="st"><h5>Sample Unit</h5>Character<br>Red<br>Cost 1<br>Power 2000<br>Counter 1000<br>Sample Crew<br><span style="opacity:.7">XX01-006</span></div>
+ <div class="tx"><b>[On Play]</b> Draw 1 card, then trash 1 card from your hand.</div>
+</div>
+<div class="a big" style="left:430px;top:287px;width:158px;height:30px">End main phase</div>
+</div></div>
+<script>
+function unit(x,y,cls,rested,n){
+  let h=`<div class="don" style="left:${x+6}px;top:${y+6}px;z-index:2"></div>`;
+  h+=`<div class="host ${cls} ${rested?'r':''}" style="left:${x}px;top:${y}px"></div>`;
+  h+=`<div class="pw" style="left:${x+17}px;top:${y+(rested?30:33)}px">+${n}K</div>`;
+  h+=`<div class="cnt" style="left:${x+28}px;top:${y+41}px">${n}</div>`;
+  return h;
+}
+function half(opp,top){
+  let life='';for(let i=0;i<10;i++)life+=`<i style="top:${i*5.5}px"></i>`;
+  const chars=[[34,'c1',0,1],[72,'c2',1,2],[110,'c3',1,3],[148,'c4',0,1],[186,'c5',1,2]].map(a=>unit(a[0],0,a[1],a[2],a[3])).join('');
+  const leader=unit(94,50,'c5',0,2);
+  let dons='';for(let i=0;i<10;i++){dons+=`<div class="don${(!opp&&i>=6)?' r':''}" style="left:${i*11}px;top:0"></div>`}
+  return `<div class="half ${opp?'opp':''}" style="top:${top}px">
+   <div class="life">${life}</div>
+   <div class="z" style="left:28px;top:0;width:191px;opacity:.55"></div>
+   ${chars}
+   <div class="z" style="left:140px;top:50px;width:32px;z-index:9">STAGE</div>
+   <div class="navy" style="left:188px;top:50px">DECK</div>
+   ${leader}
+   <div class="teal" style="left:6px;top:100px">DON 0</div>
+   <div class="z" style="left:44px;top:100px;width:136px;z-index:7;opacity:.9"></div>
+   <div class="a" style="left:46px;top:100px;width:132px;height:44px;z-index:9">${dons}</div>
+   <div class="z" style="left:188px;top:100px;width:31px;z-index:9">TRASH</div>
+  </div>`;
+}
+document.getElementById('mat').innerHTML=half(true,4)+half(false,164);
+const cls=['c1','c2','c3','c4','c5'];
+function hand(id,top,back,hov){
+  let h='';const step=(172-31)/19;
+  for(let i=0;i<20;i++){h+=`<div class="card ${back?'bk':cls[i%5]}" style="left:${6+i*step}px;top:${top}px;z-index:${i}"></div>`}
+  if(hov!==null){h+=`<div class="pop ${cls[hov%5]}" style="left:${6+hov*step-6}px;top:${top-26}px"><b>Sample Unit</b><br>Character<br>cost 1<br>power 2000</div>`}
+  document.getElementById(id).innerHTML=h;
+}
+hand('oh',12,true,null);hand('mh',282,false,11);
+</script></body></html>

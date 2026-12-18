@@ -1,0 +1,75 @@
+{
+  "id": "test-red",
+  "name": "Test red (crew)",
+  "format": "cr-1.2.1",
+  "cards": [
+    {
+      "id": "TC-L01",
+      "count": 1
+    },
+    {
+      "id": "TC-DON",
+      "count": 10
+    },
+    {
+      "id": "TC-R01",
+      "count": 4
+    },
+    {
+      "id": "TC-R02",
+      "count": 4
+    },
+    {
+      "id": "TC-R03",
+      "count": 4
+    },
+    {
+      "id": "TC-R04",
+      "count": 4
+    },
+    {
+      "id": "TC-R05",
+      "count": 4
+    },
+    {
+      "id": "TC-R06",
+      "count": 3
+    },
+    {
+      "id": "TC-R07",
+      "count": 3
+    },
+    {
+      "id": "TC-R08",
+      "count": 3
+    },
+    {
+      "id": "TC-R09",
+      "count": 3
+    },
+    {
+      "id": "TC-R11",
+      "count": 3
+    },
+    {
+      "id": "TC-R12",
+      "count": 3
+    },
+    {
+      "id": "TC-S01",
+      "count": 3
+    },
+    {
+      "id": "TC-E01",
+      "count": 3
+    },
+    {
+      "id": "TC-E02",
+      "count": 3
+    },
+    {
+      "id": "TC-E03",
+      "count": 3
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "id": "TC-L01",
+  "block": "4",
+  "name": "Captain Rowan",
+  "kind": "leader",
+  "stats": {
+    "power": 5000,
+    "life": 5
+  },
+  "colors": [
+    "red"
+  ],
+  "traits": [
+    "Crew",
+    "Wanderer"
+  ],
+  "attributes": [
+    "slash"
+  ],
+  "effects": [
+    {
+      "trigger": "activate",
+      "once_per_turn": "card",
+      "actions": [
+        {
+          "block": "give-resource",
+          "count": 1,
+          "filter": {
+            "side": "self",
+            "zones": [
+              "character",
+              "leader"
+            ]
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    }
+  ],
+  "text": "Once per turn, activate: give up to 1 tired DON to this leader or one of your characters.",
+  "verified": null
+}

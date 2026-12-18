@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    env:
+      TCGGYM_TEST_FIXTURE: "1"
+    name: Rust tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The Tauri desktop crate (apps/desktop/src-tauri) needs system GUI libraries,
+      # so CI tests the engine, command line, app layer, importer, Wasm, server and accounts crates.
+      - name: Test
+        run: cargo test --locked -p tcggym-engine -p tcggym-cli -p tcggym-app -p tcggym-op-import -p tcggym-wasm -p tcggym-server -p tcggym-accounts
+      - name: Engine core builds for WebAssembly
+        run: ./scripts/check-wasm.sh
+
+  desktop-ui:
+    name: Desktop UI tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Vitest and build guard
+        run: npm test
+      - name: Website build and tests
+        run: npm --prefix site test

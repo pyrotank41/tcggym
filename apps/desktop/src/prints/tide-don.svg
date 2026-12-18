@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="2100" viewBox="0 0 1000 1400">
+<defs>
+    <linearGradient id="base" x2="0.3" y2="1">
+      <stop stop-color="#503a80"/><stop offset="1" stop-color="#18122c"/>
+    </linearGradient>
+    <linearGradient id="back" x2="0.15" y2="1">
+      <stop stop-color="#ffe2f4"/><stop offset="1" stop-color="#de69ad"/>
+    </linearGradient>
+    <linearGradient id="front" x2=".2" y2="1">
+      <stop stop-color="#e7e1ff"/><stop offset="1" stop-color="#a388ff"/>
+    </linearGradient>
+<radialGradient id="field" cx="50%" cy="46%" r="68%"><stop stop-color="#fffbff"/><stop offset=".26" stop-color="#fffbff"/><stop offset="1" stop-color="#ffe2f4"/></radialGradient>
+<linearGradient id="wave" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#de69ad"/><stop offset="0.54" stop-color="#efa3d4"/><stop offset="1" stop-color="#de69ad"/></linearGradient>
+<linearGradient id="wash"><stop stop-color="#e7e1ff" stop-opacity=".26"/><stop offset=".42" stop-color="#e7e1ff" stop-opacity=".80"/><stop offset=".85" stop-color="#e7e1ff" stop-opacity=".22"/></linearGradient>
+<g id="sea">
+<path d="M0 0H1000V58 C742 221 476 -60 0 160Z" fill="url(#wash)"/>
+<path d="M0 0H1000V72 C705 220 411 -10 0 78Z" fill="url(#wave)"/>
+<path d="M0 8 C441 -34 758 265 1000 104" fill="none" stroke="#a388ff" stroke-width="3"/>
+</g>
+</defs>
+<rect width="1000" height="1400" fill="url(#field)"/>
+<use href="#sea"/><use href="#sea" transform="rotate(180 500 700)"/>
+<g transform="translate(500 700) scale(.96) translate(-512 -512)"><rect x="247" y="285" width="358" height="494" rx="54" transform="rotate(-15 426 532)" fill="url(#back)"/>
+  <g transform="rotate(10 594 510)">
+    <rect x="410" y="252" width="368" height="516" rx="58" fill="url(#front)" stroke="#312449" stroke-width="34"/>
+    <path fill="#311f52" d="M594 312C608 450 632 490 742 510C632 530 608 570 594 708C580 570 556 530 446 510C556 490 580 450 594 312Z"/>
+  </g>
+</g>
+</svg>

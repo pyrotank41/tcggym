@@ -1,0 +1,21 @@
+{
+  "layout_version": 1,
+  "fit": "natural",
+  "hand_style": "row",
+  "sidebars": {
+    "left": ["opponent_hand", "log", "hand"],
+    "right": ["session", "preview", "prompt", "controls"]
+  },
+  "columns": [1, 1.333, 0.667, 0.667, 1.333, 1],
+  "rows": [1, 1, 1],
+  "zones": [
+    { "zone": "life", "col": 0, "row": 0, "row_span": 2, "draw": "stack", "overlap": 0.9, "rest": "fade", "label": false },
+    { "zone": "character", "col": 1, "row": 0, "col_span": 5, "draw": "row", "slots": 5, "overlap": 0.25, "attached": "behind", "label": false },
+    { "zone": "leader", "col": 2, "row": 1, "col_span": 2, "draw": "pile", "attached": "behind", "label": false },
+    { "zone": "stage", "col": 4, "row": 1, "draw": "pile", "attached": "behind", "rest": "fade", "label": false },
+    { "zone": "deck", "col": 5, "row": 1, "draw": "pile", "rest": "fade", "label": false },
+    { "zone": "don-deck", "col": 0, "row": 2, "draw": "pile", "rest": "fade", "label": false },
+    { "zone": "cost-area", "col": 1, "row": 2, "col_span": 4, "draw": "row", "slots": 10, "overlap": 0.9, "rest": "rotate", "label": false },
+    { "zone": "trash", "col": 5, "row": 2, "draw": "pile", "rest": "fade", "label": false }
+  ]
+}

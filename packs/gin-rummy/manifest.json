@@ -1,0 +1,11 @@
+{
+  "game": "gin-rummy",
+  "format": 0,
+  "pack_id": "gin-rummy",
+  "pack_version": "0.1.0",
+  "ruleset_version": "0.1.0",
+  "rules_source": "RULES.md",
+  "license": "AGPL-3.0-or-later",
+  "art": "own-faces",
+  "title": "Gin Rummy"
+}

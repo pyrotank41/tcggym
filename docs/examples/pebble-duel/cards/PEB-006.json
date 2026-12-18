@@ -1,0 +1,1 @@
+{"id":"PEB-006","name":"Spark Pebble","kind":"pebble","stats":{"power":1,"cost":2},"effects":[{"trigger":"on-play","actions":[{"block":"damage","counter":"life","amount":1,"who":"opponent"}]}],"text":"When played, the opponent loses 1 life.","verified":null}

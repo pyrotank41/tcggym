@@ -1,0 +1,18 @@
+{
+  "id": "TC-S02",
+  "block": "4",
+  "name": "Watchtower",
+  "kind": "stage",
+  "stats": {
+    "cost": 1
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [
+    "Wanderer"
+  ],
+  "text": "A stage with no effect.",
+  "verified": null
+}

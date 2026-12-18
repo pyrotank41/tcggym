@@ -1,0 +1,76 @@
+{
+  "id": "TC-E03",
+  "block": "4",
+  "name": "Smoke Screen",
+  "kind": "event",
+  "stats": {
+    "cost": 1
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [
+    "Crew"
+  ],
+  "effects": [
+    {
+      "trigger": "on-play",
+      "actions": [
+        {
+          "block": "grant-flag",
+          "flag": "unblockable",
+          "target": "chosen",
+          "filter": {
+            "side": "self",
+            "zones": [
+              "character",
+              "leader"
+            ],
+            "traits": {
+              "any": [
+                "Crew"
+              ]
+            }
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    },
+    {
+      "trigger": "on-taken",
+      "actions": [
+        {
+          "block": "remove",
+          "filter": {
+            "side": "opponent",
+            "zone": "character",
+            "flags": {
+              "any": [
+                "blocker"
+              ]
+            },
+            "stats": [
+              {
+                "stat": "cost",
+                "op": "<=",
+                "value": 3
+              }
+            ]
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    }
+  ],
+  "text": "Main: a Crew leader or character cannot be blocked this turn. Trigger: K.O. a blocker with cost 3 or less.",
+  "verified": null
+}

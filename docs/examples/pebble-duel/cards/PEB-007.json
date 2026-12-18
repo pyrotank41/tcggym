@@ -1,0 +1,1 @@
+{"id":"PEB-007","name":"Scout Pebble","kind":"pebble","stats":{"power":2,"cost":2},"effects":[{"trigger":"on-play","actions":[{"block":"draw","count":1}]}],"text":"When played, draw 1 card.","verified":null}

@@ -1,0 +1,115 @@
+import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
+import { useStore } from "zustand";
+import type { StoreApi } from "zustand/vanilla";
+import type { EngineClient } from "@tcggym/engine-client";
+import { createProfileStore, type ProfileState } from "../stores/profile.ts";
+import { createGameStore, type GameState } from "../stores/game.ts";
+import { createLibraryStore, type LibraryState } from "../stores/library.ts";
+import { createReplayStore, type ReplayState } from "../stores/replay.ts";
+import { createArtStore, type ArtState, type ArtTools } from "../stores/art.ts";
+import { createUpdatesStore, type Updater, type UpdatesState } from "../stores/updates.ts";
+import { ANIM_MS, createSettingsStore, type SettingsState } from "../stores/settings.ts";
+
+/**
+ * What only the shell can do: native file and folder dialogs. The dialogs are opened and
+ * remembered by the Rust side (a path the player has not picked there is refused by every
+ * command), so these return the picked path only for showing and sending back.
+ */
+export interface Platform {
+  account?: import("../components/AccountCard.tsx").Account;
+  /** Which new sign-ins the account service accepts. Absent or failing: show both. */
+  accountMethods?: import("../components/AccountCard.tsx").SignInMethods;
+  pickFolder(title: string, purpose: "pack" | "art"): Promise<string | null>;
+  pickReplayFile(): Promise<string | null>;
+  pickReplaySavePath(defaultName: string): Promise<string | null>;
+  /** Tests can supply a platform without native integrations. */
+  native: boolean;
+  /** In-app updates. Only the installed app has them; a browser preview has none. */
+  updater?: Updater;
+  /** Getting card images from the pack's art source. Only the installed app has it. */
+  art?: ArtTools;
+}
+
+export interface Services {
+  client: EngineClient;
+  platform: Platform;
+  settings: StoreApi<SettingsState>;
+  library: StoreApi<LibraryState>;
+  game: StoreApi<GameState>;
+  profile: StoreApi<ProfileState>;
+  replay: StoreApi<ReplayState>;
+  updates: StoreApi<UpdatesState>;
+  art: StoreApi<ArtState>;
+}
+
+export function createServices(client: EngineClient, platform: Platform, opts: { programDelayMs?: number } = {}): Services {
+  const settings = createSettingsStore();
+  const profile = createProfileStore();
+  if (opts.programDelayMs !== undefined) settings.setState({ programDelayMs: opts.programDelayMs });
+  return {
+    client,
+    platform,
+    settings,
+    profile,
+    library: createLibraryStore(client),
+    game: createGameStore(client, () => settings.getState().programDelayMs, () => {
+      const st = settings.getState();
+      return st.cardAnimations ? ANIM_MS[st.animSpeed] : 0;
+    }, profile, () => settings.getState().timer, () => settings.getState().allowUndo),
+    replay: createReplayStore(client),
+    updates: createUpdatesStore(platform.updater, () => settings.getState().updateServer, () => settings.getState().autoCheckUpdates),
+    art: createArtStore(platform.art, () => settings.getState().artFolder, (f) => settings.getState().set({ artFolder: f })),
+  };
+}
+
+export function useProfile<T>(sel: (s: ProfileState) => T): T {
+  return useStore(useServices().profile, sel);
+}
+
+const Ctx = createContext<Services | null>(null);
+
+export function ServicesProvider({ services, children }: { services: Services; children: ReactNode }) {
+  const theme = useStore(services.settings, (s) => s.theme);
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "system") root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", theme);
+  }, [theme]);
+  return <Ctx.Provider value={services}>{children}</Ctx.Provider>;
+}
+
+/** For parts also drawn outside the app shell (tests, stand-alone previews). */
+export function useOptionalServices(): Services | null {
+  return useContext(Ctx);
+}
+
+export function useServices(): Services {
+  const s = useContext(Ctx);
+  if (!s) throw new Error("ServicesProvider is missing");
+  return s;
+}
+
+export function useSettings<T>(sel: (s: SettingsState) => T): T {
+  return useStore(useServices().settings, sel);
+}
+export function useLibrary<T>(sel: (s: LibraryState) => T): T {
+  return useStore(useServices().library, sel);
+}
+export function useGame<T>(sel: (s: GameState) => T): T {
+  return useStore(useServices().game, sel);
+}
+export function useReplay<T>(sel: (s: ReplayState) => T): T {
+  return useStore(useServices().replay, sel);
+}
+
+export function useUpdates<T>(sel: (s: UpdatesState) => T): T {
+  return useStore(useServices().updates, sel);
+}
+
+export function useArt<T>(sel: (s: ArtState) => T): T {
+  return useStore(useServices().art, sel);
+}
+
+export function useStable<T>(f: () => T): T {
+  return useMemo(f, []); // eslint-disable-line react-hooks/exhaustive-deps
+}

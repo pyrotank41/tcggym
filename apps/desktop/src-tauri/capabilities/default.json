@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window may call the app's own commands (these need no permission entry) and nothing else: no core plugins, no dialog or file access. File dialogs are opened by the Rust side.",
+  "windows": ["main"],
+  "permissions": []
+}

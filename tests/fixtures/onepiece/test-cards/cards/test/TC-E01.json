@@ -1,0 +1,54 @@
+{
+  "id": "TC-E01",
+  "block": "4",
+  "name": "Brace",
+  "kind": "event",
+  "stats": {
+    "cost": 1
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "effects": [
+    {
+      "trigger": "on-response",
+      "window": "counter",
+      "actions": [
+        {
+          "block": "bonus",
+          "stat": "power",
+          "amount": 3000,
+          "target": "attacked-unit",
+          "duration": "until-end-of-battle"
+        }
+      ]
+    },
+    {
+      "trigger": "on-taken",
+      "actions": [
+        {
+          "block": "bonus",
+          "stat": "power",
+          "amount": 1000,
+          "target": "chosen",
+          "filter": {
+            "side": "self",
+            "zones": [
+              "character",
+              "leader"
+            ]
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    }
+  ],
+  "text": "Counter: +3000 power in this battle. Trigger: +1000 power this turn.",
+  "verified": null
+}

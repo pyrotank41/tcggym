@@ -1,0 +1,3 @@
+{"id": "TRIO-005", "name": "Test Parry", "kind": "spell", "stats": {"cost": 1},
+ "effects": [{"trigger": "on-response", "window": "guard", "actions": [{"block": "cancel-action"}]}],
+ "text": "Response to an attack: it is cancelled.", "verified": null}

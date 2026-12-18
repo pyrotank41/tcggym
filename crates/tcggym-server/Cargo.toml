@@ -1,0 +1,39 @@
+[package]
+name = "tcggym-server"
+description = "Two-seat loopback match referee and native seat client"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[features]
+default = ["host"]
+desktop-tls = ["dep:rustls"]
+host = ["desktop-tls", "dep:tcggym-accounts", "dep:tokio-postgres", "dep:postgres-native-tls", "dep:native-tls", "dep:tcggym-app", "tcggym-app/cards", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:getrandom", "dep:tokio"]
+
+[[bin]]
+name = "tcggym-server"
+required-features = ["host"]
+
+[dependencies]
+tcggym-accounts = { path = "../tcggym-accounts", optional = true }
+tokio-postgres = { version = "0.7", optional = true, features = ["with-serde_json-1"] }
+postgres-native-tls = { version = "0.5", optional = true }
+native-tls = { version = "0.2", optional = true }
+sha2 = "0.10"
+tcggym-engine = { path = "../tcggym-engine" }
+tcggym-app = { path = "../tcggym-app", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+reqwest = { version = "0.13", default-features = false }
+getrandom = { version = "0.4", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"], optional = true }
+
+[dev-dependencies]
+tcggym-engine = { path = "../tcggym-engine", features = ["leak-tests"] }
+# The load probe spreads its clients across every core of the test machine.
+tokio = { version = "1", features = ["rt-multi-thread"] }

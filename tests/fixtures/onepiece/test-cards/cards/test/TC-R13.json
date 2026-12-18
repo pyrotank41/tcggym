@@ -1,0 +1,40 @@
+{
+  "id": "TC-R13",
+  "block": "4",
+  "name": "Banner Bearer",
+  "kind": "character",
+  "stats": {
+    "cost": 1,
+    "power": 1000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "effects": [
+    {
+      "trigger": "start-of-turn",
+      "actions": [
+        {
+          "block": "give-resource",
+          "count": 1,
+          "filter": {
+            "side": "self",
+            "zones": [
+              "character",
+              "leader"
+            ]
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    }
+  ],
+  "text": "At the start of your turn: give up to 1 tired DON to your leader or a character.",
+  "verified": null
+}

@@ -1,0 +1,11 @@
+{
+  "id": "TC-DON",
+  "block": "X",
+  "name": "Test DON",
+  "kind": "don",
+  "stats": {},
+  "colors": [],
+  "traits": [],
+  "text": "A resource card.",
+  "verified": null
+}

@@ -1,0 +1,171 @@
+{
+  "id": "pebble-rules",
+  "version": "0.1.0",
+  "stats": [
+    {
+      "name": "power",
+      "min": 0
+    },
+    {
+      "name": "cost",
+      "min": 0
+    }
+  ],
+  "max_actions_per_turn": 20,
+  "zones": [
+    {
+      "name": "deck",
+      "visibility": "hidden",
+      "ordered": true
+    },
+    {
+      "name": "hand",
+      "visibility": "owner"
+    },
+    {
+      "name": "field",
+      "capacity": 3,
+      "visibility": "public",
+      "restable": true
+    },
+    {
+      "name": "discard",
+      "visibility": "public"
+    }
+  ],
+  "counters": [
+    {
+      "name": "life",
+      "initial": 5,
+      "min": 0
+    },
+    {
+      "name": "max_energy",
+      "initial": 0,
+      "min": 0,
+      "max": 4
+    },
+    {
+      "name": "energy",
+      "initial": 0,
+      "min": 0
+    }
+  ],
+  "roles": {
+    "library": "deck",
+    "hand": "hand",
+    "trash": "discard",
+    "board": "field"
+  },
+  "kinds": [
+    {
+      "name": "pebble",
+      "play_to": "field",
+      "enters_rested": false
+    },
+    {
+      "name": "trick",
+      "play_to": "discard"
+    }
+  ],
+  "deck_rules": {
+    "min_size": 10,
+    "max_size": 10,
+    "max_copies": 3
+  },
+  "setup": [
+    {
+      "step": "shuffle",
+      "zone": "deck"
+    },
+    {
+      "step": "draw",
+      "from": "deck",
+      "to": "hand",
+      "count": 3
+    }
+  ],
+  "phases": [
+    {
+      "name": "ready",
+      "auto": [
+        {
+          "step": "unrest",
+          "zone": "field"
+        }
+      ]
+    },
+    {
+      "name": "draw",
+      "auto": [
+        {
+          "step": "draw",
+          "from": "deck",
+          "to": "hand",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "energy",
+      "auto": [
+        {
+          "step": "add-counter",
+          "counter": "max_energy",
+          "amount": 1
+        },
+        {
+          "step": "copy-counter",
+          "from": "max_energy",
+          "to": "energy"
+        }
+      ]
+    },
+    {
+      "name": "main",
+      "allow": [
+        "play-card",
+        "attack"
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "kind": "play",
+      "name": "play-card",
+      "from": "hand",
+      "cost_stat": "cost",
+      "pay": "energy"
+    },
+    {
+      "kind": "attack",
+      "name": "attack",
+      "stat": "power",
+      "target_counter": "life",
+      "fresh_units_wait": true
+    }
+  ],
+  "end": {
+    "loss": [
+      {
+        "counter": "life",
+        "at_or_below": 0
+      }
+    ],
+    "deck_out": "lose",
+    "turn_limit": {
+      "turns": 40,
+      "tiebreak_counter": "life"
+    }
+  },
+  "windows": [
+    {
+      "name": "dodge-window",
+      "after": "attack",
+      "responders": "defender",
+      "from": "hand",
+      "pay": "energy",
+      "cost_stat": "cost"
+    }
+  ]
+}

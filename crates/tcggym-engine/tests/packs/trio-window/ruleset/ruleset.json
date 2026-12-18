@@ -1,0 +1,51 @@
+{
+  "id": "trio-window-rules",
+  "version": "0.1.0",
+  "players": 3,
+  "opponents": "all-others",
+  "stats": [{"name": "cost", "min": 0}, {"name": "power", "min": 0}],
+  "max_actions_per_turn": 20,
+  "zones": [
+    {"name": "deck", "visibility": "hidden", "ordered": true},
+    {"name": "hand", "visibility": "owner"},
+    {"name": "field", "capacity": 3, "visibility": "public", "restable": true},
+    {"name": "graveyard", "visibility": "public"}
+  ],
+  "counters": [
+    {"name": "life", "initial": 8, "min": 0},
+    {"name": "max_mana", "initial": 0, "min": 0, "max": 4},
+    {"name": "mana", "initial": 0, "min": 0}
+  ],
+  "roles": {"library": "deck", "hand": "hand", "trash": "graveyard", "board": "field"},
+  "kinds": [
+    {"name": "creature", "play_to": "field", "enters_rested": true},
+    {"name": "spell", "play_to": "graveyard"}
+  ],
+  "deck_rules": {"min_size": 10, "max_size": 10, "max_copies": 4},
+  "setup": [
+    {"step": "shuffle", "zone": "deck"},
+    {"step": "draw", "from": "deck", "to": "hand", "count": [3, 4, 5]}
+  ],
+  "phases": [
+    {"name": "refresh", "auto": [{"step": "unrest", "zone": "field"}]},
+    {"name": "draw", "auto": [{"step": "draw", "from": "deck", "to": "hand", "count": 1}]},
+    {"name": "mana", "auto": [
+      {"step": "add-counter", "counter": "max_mana", "amount": 1},
+      {"step": "copy-counter", "from": "max_mana", "to": "mana"}
+    ]},
+    {"name": "main", "allow": ["play-card", "attack"]},
+    {"name": "end", "auto": [{"step": "expire-bonuses"}]}
+  ],
+  "actions": [
+    {"kind": "play", "name": "play-card", "from": "hand", "pay": "mana", "cost_stat": "cost"},
+    {"kind": "attack", "name": "attack", "stat": "power", "target_counter": "life"}
+  ],
+  "windows": [
+    {"name": "guard", "after": "attack", "responders": "opponents", "from": "hand", "pay": "mana", "cost_stat": "cost"}
+  ],
+  "end": {
+    "loss": [{"counter": "life", "at_or_below": 0}],
+    "deck_out": "lose",
+    "turn_limit": {"turns": 45, "tiebreak_counter": "life"}
+  }
+}

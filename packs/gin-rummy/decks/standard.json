@@ -1,0 +1,214 @@
+{
+  "id": "standard",
+  "name": "Standard deck",
+  "cards": [
+    {
+      "id": "AS",
+      "count": 1
+    },
+    {
+      "id": "2S",
+      "count": 1
+    },
+    {
+      "id": "3S",
+      "count": 1
+    },
+    {
+      "id": "4S",
+      "count": 1
+    },
+    {
+      "id": "5S",
+      "count": 1
+    },
+    {
+      "id": "6S",
+      "count": 1
+    },
+    {
+      "id": "7S",
+      "count": 1
+    },
+    {
+      "id": "8S",
+      "count": 1
+    },
+    {
+      "id": "9S",
+      "count": 1
+    },
+    {
+      "id": "10S",
+      "count": 1
+    },
+    {
+      "id": "JS",
+      "count": 1
+    },
+    {
+      "id": "QS",
+      "count": 1
+    },
+    {
+      "id": "KS",
+      "count": 1
+    },
+    {
+      "id": "AH",
+      "count": 1
+    },
+    {
+      "id": "2H",
+      "count": 1
+    },
+    {
+      "id": "3H",
+      "count": 1
+    },
+    {
+      "id": "4H",
+      "count": 1
+    },
+    {
+      "id": "5H",
+      "count": 1
+    },
+    {
+      "id": "6H",
+      "count": 1
+    },
+    {
+      "id": "7H",
+      "count": 1
+    },
+    {
+      "id": "8H",
+      "count": 1
+    },
+    {
+      "id": "9H",
+      "count": 1
+    },
+    {
+      "id": "10H",
+      "count": 1
+    },
+    {
+      "id": "JH",
+      "count": 1
+    },
+    {
+      "id": "QH",
+      "count": 1
+    },
+    {
+      "id": "KH",
+      "count": 1
+    },
+    {
+      "id": "AD",
+      "count": 1
+    },
+    {
+      "id": "2D",
+      "count": 1
+    },
+    {
+      "id": "3D",
+      "count": 1
+    },
+    {
+      "id": "4D",
+      "count": 1
+    },
+    {
+      "id": "5D",
+      "count": 1
+    },
+    {
+      "id": "6D",
+      "count": 1
+    },
+    {
+      "id": "7D",
+      "count": 1
+    },
+    {
+      "id": "8D",
+      "count": 1
+    },
+    {
+      "id": "9D",
+      "count": 1
+    },
+    {
+      "id": "10D",
+      "count": 1
+    },
+    {
+      "id": "JD",
+      "count": 1
+    },
+    {
+      "id": "QD",
+      "count": 1
+    },
+    {
+      "id": "KD",
+      "count": 1
+    },
+    {
+      "id": "AC",
+      "count": 1
+    },
+    {
+      "id": "2C",
+      "count": 1
+    },
+    {
+      "id": "3C",
+      "count": 1
+    },
+    {
+      "id": "4C",
+      "count": 1
+    },
+    {
+      "id": "5C",
+      "count": 1
+    },
+    {
+      "id": "6C",
+      "count": 1
+    },
+    {
+      "id": "7C",
+      "count": 1
+    },
+    {
+      "id": "8C",
+      "count": 1
+    },
+    {
+      "id": "9C",
+      "count": 1
+    },
+    {
+      "id": "10C",
+      "count": 1
+    },
+    {
+      "id": "JC",
+      "count": 1
+    },
+    {
+      "id": "QC",
+      "count": 1
+    },
+    {
+      "id": "KC",
+      "count": 1
+    }
+  ]
+}

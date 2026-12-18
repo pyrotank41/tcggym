@@ -1,0 +1,15 @@
+[package]
+name = "tcggym-cli"
+description = "Terminal front end for tcggym: play random or human games, replay recordings, list card support"
+publish = false
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "tcggym"
+path = "src/main.rs"
+
+[dependencies]
+tcggym-engine = { path = "../tcggym-engine" }
+serde_json = "1.0.154"

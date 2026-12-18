@@ -1,0 +1,3 @@
+{"id": "TRIO-002", "name": "Test Sweep", "kind": "spell", "stats": {"cost": 2},
+ "effects": [{"trigger": "on-play", "actions": [{"block": "damage", "counter": "life", "amount": 2, "who": "opponent"}]}],
+ "text": "Every opponent loses 2 life.", "verified": null}

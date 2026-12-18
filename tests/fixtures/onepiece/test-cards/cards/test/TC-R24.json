@@ -1,0 +1,19 @@
+{
+  "id": "TC-R24",
+  "block": "4",
+  "name": "Giant",
+  "kind": "character",
+  "stats": {
+    "cost": 8,
+    "power": 9000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [
+    "Crew"
+  ],
+  "text": "Vanilla big body.",
+  "verified": null
+}

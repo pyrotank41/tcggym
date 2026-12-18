@@ -1,0 +1,52 @@
+{
+  "id": "TC-R16",
+  "block": "4",
+  "name": "Standard Bearer",
+  "kind": "character",
+  "stats": {
+    "cost": 4,
+    "power": 5000,
+    "counter": 1000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [
+    "Wanderer"
+  ],
+  "continuous": [
+    {
+      "conditions": [
+        {
+          "cond": "attached",
+          "op": ">=",
+          "value": 1
+        },
+        {
+          "cond": "turn",
+          "whose": "yours"
+        },
+        {
+          "cond": "rested"
+        }
+      ],
+      "filter": {
+        "side": "self",
+        "zones": [
+          "character",
+          "leader"
+        ],
+        "traits": {
+          "any": [
+            "Wanderer"
+          ]
+        }
+      },
+      "stat": "power",
+      "amount": 1000
+    }
+  ],
+  "text": "With 1 DON, on your turn, while tired: your Wanderer leaders and characters get +1000.",
+  "verified": null
+}

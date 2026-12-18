@@ -1,0 +1,66 @@
+{
+  "id": "TC-E02",
+  "block": "4",
+  "name": "Strike Order",
+  "kind": "event",
+  "stats": {
+    "cost": 4
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "effects": [
+    {
+      "trigger": "on-play",
+      "actions": [
+        {
+          "block": "remove",
+          "filter": {
+            "side": "opponent",
+            "zone": "character",
+            "stats": [
+              {
+                "stat": "power",
+                "op": "<=",
+                "value": 6000
+              }
+            ]
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    },
+    {
+      "trigger": "on-taken",
+      "actions": [
+        {
+          "block": "remove",
+          "filter": {
+            "side": "opponent",
+            "zone": "character",
+            "stats": [
+              {
+                "stat": "power",
+                "op": "<=",
+                "value": 6000
+              }
+            ]
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    }
+  ],
+  "text": "Main: K.O. up to 1 opposing character with 6000 power or less. Trigger: do the main effect.",
+  "verified": null
+}

@@ -1,0 +1,19 @@
+{
+  "id": "TC-R23",
+  "block": "4",
+  "name": "Bruiser",
+  "kind": "character",
+  "stats": {
+    "cost": 5,
+    "power": 6000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [
+    "Crew"
+  ],
+  "text": "Vanilla.",
+  "verified": null
+}

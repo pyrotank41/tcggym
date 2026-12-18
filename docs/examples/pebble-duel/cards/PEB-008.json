@@ -1,0 +1,1 @@
+{"id": "PEB-008", "name": "Dodge", "kind": "trick", "stats": {"cost": 1}, "effects": [{"trigger": "on-response", "window": "dodge-window", "actions": [{"block": "cancel-action"}]}], "text": "Response to an attack: cancel it.", "verified": null}

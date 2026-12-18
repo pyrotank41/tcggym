@@ -1,0 +1,15 @@
+{
+  "card_face_version": 1,
+  "stats": { "cost": "cost", "power": "power", "counter": "counter", "life": "life" },
+  "colors": {
+    "red": "#c0392b",
+    "green": "#2f8f5b",
+    "blue": "#2b6cb0",
+    "purple": "#7b3fa0",
+    "black": "#2d2d35",
+    "yellow": "#d9a521"
+  },
+  "resource_kinds": ["don"],
+  "terms": { "trigger": "Trigger", "trigger_none": "no Trigger" },
+  "art_covers": "whole-card"
+}

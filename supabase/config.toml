@@ -1,0 +1,46 @@
+project_id = "tcggym-accounts"
+
+[api]
+enabled = true
+schemas = ["public"]
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[auth]
+enabled = true
+site_url = "http://127.0.0.1:54321"
+additional_redirect_urls = ["http://127.0.0.1:[0-9][0-9][0-9][0-9][0-9]/tcggym/*"]
+jwt_expiry = 900
+enable_refresh_token_rotation = true
+enable_signup = true
+enable_anonymous_sign_ins = false
+
+[auth.email]
+enable_signup = true
+enable_confirmations = true
+otp_length = 6
+otp_expiry = 600
+
+[auth.email.template.confirmation]
+subject = "Your TCGgym code"
+content_path = "./supabase/templates/code.html"
+
+[auth.email.template.magic_link]
+subject = "Your TCGgym code"
+content_path = "./supabase/templates/code.html"
+
+[auth.external.discord]
+enabled = false
+client_id = "env(SUPABASE_AUTH_EXTERNAL_DISCORD_CLIENT_ID)"
+secret = "env(SUPABASE_AUTH_EXTERNAL_DISCORD_SECRET)"
+
+[auth.hook.custom_access_token]
+enabled = true
+uri = "pg-functions://postgres/public/passwordless_tokens"
+
+# The authenticated PostgREST call inside this function verifies the player's
+# JWT (including asymmetric keys) and the account_status RPC checks the session.
+[functions.onepiece-cards]
+verify_jwt = false

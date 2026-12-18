@@ -1,0 +1,827 @@
+//! Local program connections and online rooms. The webview knows a process-local ID, never a seat token.
+//! Seat frames are always filtered. Two-sided playback requires a separate
+//! authorized post-game record, reconstructed inside the native process.
+use crate::{AppState, Res, with_shell};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tcggym_engine::{Choice, Game};
+use tcggym_server::{Deck, Manifest, Position, RoomOptions, Seat, Timer, host::LocalRoom};
+
+#[derive(Default)]
+pub struct Rooms(tokio::sync::Mutex<Registry>);
+
+impl Rooms {
+    pub(crate) async fn in_room(&self) -> bool {
+        !self.0.lock().await.active.is_empty()
+    }
+}
+
+#[derive(Default)]
+struct Registry {
+    next: u32,
+    local: HashMap<u64, LocalRoom>,
+    active: HashMap<u64, (Seat, Arc<RoomCatalog>)>,
+    records: HashMap<u64, tcggym_server::RecordReplay>,
+    clocks: HashMap<u64, Checkpoint>,
+}
+
+// The board counts the clock between referee checkpoints, so an unchanged
+// position reuses a recent one instead of asking again on every poll.
+const CLOCK_REFRESH: Duration = Duration::from_millis(1900);
+
+struct Checkpoint {
+    at: Instant,
+    revision: u64,
+    clock: Value,
+    programs: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomGame {
+    requested_program: Option<String>,
+    version: String,
+    format: Option<String>,
+}
+
+// Keep the exact files used at admission until the last seat closes.
+// Changing the selected game in the library cannot affect a rematch or replay.
+struct RoomCatalog {
+    game: Arc<Game>,
+    files: Vec<(String, String)>,
+}
+
+impl RoomCatalog {
+    async fn load(
+        s: &AppState,
+        pack: &str,
+        required: Option<&Manifest>,
+        selection: Option<&RoomGame>,
+    ) -> Res<Arc<Self>> {
+        if pack != crate::game_updates::ID || required.is_some_and(|m| m.pack_id() != pack) {
+            return Err("Choose the same game as the host before joining.".into());
+        }
+        let local = with_shell(s, |app| {
+            Ok(match required {
+                Some(pin) => app.hub.version_files(pack, &pin.pack_version),
+                None => app.hub.catalog_files(pack),
+            }
+            .ok()
+            .map(|files| files.to_vec()))
+        })?;
+        let (base, format) = if let Some(pin) = required {
+            let unavailable = || {
+                format!(
+                    "This room needs game version {} and format {}. That exact game is unavailable. You haven't joined.",
+                    crate::game_updates::describe(&pin.pack_version),
+                    pin.format_id().unwrap_or("Open")
+                )
+            };
+            let files = match local {
+                Some(files) => files,
+                None => {
+                    // `R+cards.V`: fetch the rules and the card list from their per-version feeds.
+                    let rules = pin.pack_version.split('+').next().unwrap_or_default();
+                    let (data, have_rules) = with_shell(s, |app| {
+                        Ok((app.data.clone(), app.hub.version_files(pack, rules).is_ok()))
+                    })?;
+                    crate::card_data::fetch_for_room(&data, &pin.pack_version, have_rules, &crate::game_updates::Web)
+                        .await
+                        .map_err(|e| format!("{} {e}", unavailable()))?;
+                    with_shell(s, |app| {
+                        app.retain_versions()?;
+                        Ok(app.hub.version_files(pack, &pin.pack_version)?.to_vec())
+                    })?
+                }
+            };
+            (files, pin.format_id())
+        } else {
+            (
+                local.ok_or("Load the game before creating a room.")?,
+                selection.and_then(|v| v.format.as_deref()),
+            )
+        };
+        let files = tcggym_server::for_format(&base, format)?;
+        let game = Arc::new(Game::load(&files).map_err(|e| e.to_string())?);
+        if let Some(pin) = required {
+            if !pin.matches(&game) {
+                return Err(format!(
+                    "This room needs game version {} and format {}. Your copy doesn't match. You haven't joined.",
+                    crate::game_updates::describe(&pin.pack_version),
+                    pin.format_id().unwrap_or("Open")
+                ));
+            }
+        } else if selection.is_some_and(|choice| choice.version != game.manifest.pack_version) {
+            return Err(
+                "The selected game version changed. Reopen game setup before creating a room."
+                    .into(),
+            );
+        }
+        Ok(Arc::new(Self { game, files }))
+    }
+}
+
+impl Registry {
+    fn register(&mut self, seat: Seat, catalog: Arc<RoomCatalog>) -> Res<Value> {
+        // Outside local u32 game IDs.
+        self.next = self.next.checked_add(1).ok_or("No room IDs left.")?;
+        let id = u32::MAX as u64 + u64::from(self.next);
+        let board =
+            crate::hub::decorate(tcggym_app::pack_info(&catalog.game, false), &catalog.files);
+        let reply = json!({"game_id":id,"code":seat.code(),"seat":seat.number(),"board":board});
+        self.active.insert(id, (seat, catalog));
+        Ok(reply)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Programs,
+    Connect {
+        format: Option<String>,
+        pack: String,
+        deck: Deck,
+    },
+    History {
+        before: Option<String>,
+    },
+    Download {
+        code: String,
+        dest: String,
+    },
+    Enter {
+        address: String,
+        pack: String,
+        selection: Option<RoomGame>,
+        deck: Deck,
+        code: Option<String>,
+        #[serde(default)]
+        has_program_seat: bool,
+    },
+    Rematch {
+        id: u64,
+    },
+    Status {
+        id: u64,
+    },
+    Ready {
+        id: u64,
+        generation: u64,
+    },
+    ChooseProgram {
+        id: u64,
+        generation: u64,
+        program: String,
+    },
+    OpenRecord {
+        id: u64,
+    },
+    RecordFrame {
+        id: u64,
+        step: usize,
+        seat: usize,
+    },
+    Configure {
+        id: u64,
+        generation: u64,
+        deck: Deck,
+        timer: Timer,
+    },
+    Read {
+        id: u64,
+    },
+    Choose {
+        id: u64,
+        revision: u64,
+        choice: Choice,
+    },
+    Concede {
+        id: u64,
+        revision: u64,
+    },
+    Frame {
+        id: u64,
+        step: u64,
+    },
+    Close {
+        id: u64,
+    },
+}
+
+/// Creating a room for a card version the server doesn't have yet. The desktop already checked the deck
+/// against the same catalog, so a refusal at creation means the server lacks that game version.
+fn missing_cards(error: String, creating: bool, pack_version: &str) -> String {
+    match pack_version.split_once("+cards.") {
+        Some((_, version)) if creating && error == tcggym_server::MISMATCH => format!(
+            "The online server doesn't have One Piece card list {version} yet. Try again later, or play offline."
+        ),
+        _ => error,
+    }
+}
+
+fn hosted() -> bool {
+    option_env!("VITE_TCGGYM_ONLINE") == Some("1")
+}
+
+fn endpoint() -> &'static str {
+    if hosted() {
+        tcggym_server::HOSTED_ADDRESS
+    } else {
+        "127.0.0.1:8787"
+    }
+}
+
+#[tauri::command]
+pub async fn online_room(
+    s: tauri::State<'_, AppState>,
+    rooms: tauri::State<'_, Rooms>,
+    accounts: tauri::State<'_, crate::accounts::Accounts>,
+    action: Action,
+) -> Res<Value> {
+    // Only online admission needs accounts. Never borrow a bearer for a
+    // desktop listener, even in a signed-in development build.
+    let local = match &action {
+        Action::Connect { .. } => true,
+        Action::Programs
+        | Action::Enter { .. }
+        | Action::History { .. }
+        | Action::Download { .. } => false,
+        Action::Rematch { id } | Action::ChooseProgram { id, .. } | Action::OpenRecord { id } => {
+            rooms.0.lock().await.local.contains_key(id)
+        }
+        _ => return dispatch(&s, &rooms, action, None).await,
+    };
+    if local {
+        return dispatch(&s, &rooms, action, None).await;
+    }
+    if !hosted() && !cfg!(debug_assertions) {
+        return Err("Test rooms require a development build.".into());
+    }
+    let access = if let Action::Enter { address, .. } = &action {
+        let access = accounts.room_access().await?;
+        if (hosted() || access.is_some()) && address != endpoint() {
+            return Err("Use the room server configured for this build.".into());
+        }
+        if hosted() && access.is_none() {
+            return Err("Sign in to play online.".into());
+        }
+        access
+    } else if matches!(
+        action,
+        Action::Programs
+            | Action::History { .. }
+            | Action::Download { .. }
+            | Action::Rematch { .. }
+            | Action::ChooseProgram { .. }
+            | Action::OpenRecord { .. }
+    ) {
+        accounts.room_access().await?
+    } else {
+        None
+    };
+    dispatch(&s, &rooms, action, access.as_deref()).await
+}
+
+async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&str>) -> Res<Value> {
+    use Action::*;
+    const SIGN_IN: &str = "Sign in to view your online match history.";
+    match action {
+        Programs => {
+            return Ok(json!(
+                Seat::programs(endpoint(), access.ok_or("Sign in to choose a program.")?).await?
+            ));
+        }
+        History { before } => {
+            return Ok(Value::Array(
+                tcggym_server::download::history(endpoint(), access.ok_or(SIGN_IN)?, before)
+                    .await?,
+            ));
+        }
+        Download { code, dest } => {
+            let bytes =
+                tcggym_server::download::fetch(endpoint(), access.ok_or(SIGN_IN)?, &code).await?;
+            with_shell(s, |shell| shell.save_download(&dest, &bytes))?;
+            return Ok(Value::Null);
+        }
+        _ => {}
+    }
+    if let Enter {
+        address,
+        pack,
+        selection,
+        deck,
+        code,
+        has_program_seat,
+    } = action
+    {
+        let required = match &code {
+            Some(invite) => Some(Seat::room_manifest(&address, invite, access).await?),
+            None => None,
+        };
+        let catalog = RoomCatalog::load(s, &pack, required.as_ref(), selection.as_ref()).await?;
+        let game = &catalog.game;
+        if match &deck {
+            Deck::Registered(id) => game.deck_index(id).is_none(),
+            Deck::List { cards } => cards
+                .iter()
+                .any(|(id, _)| !game.card_index.contains_key(id)),
+        } {
+            return Err("Choose a deck available in this game version and format.".into());
+        }
+        let options = RoomOptions {
+            requested_program: selection.and_then(|s| s.requested_program),
+            has_program_seat,
+            ..Default::default()
+        };
+        let creating = code.is_none();
+        let seat = Seat::enter_room(&address, game, deck, code, None, access, options)
+            .await
+            .map_err(|e| missing_cards(e, creating, &game.manifest.pack_version))?;
+        return rooms.0.lock().await.register(seat, catalog);
+    }
+    let mut registry = rooms.0.lock().await;
+    let lookup = |id| {
+        registry
+            .active
+            .get(&id)
+            .map(|(seat, _)| seat)
+            .ok_or("Room closed.")
+    };
+    let polled = matches!(action, Read { .. });
+    let (id, position) = match action {
+        Connect { pack, deck, format } => {
+            let files = with_shell(s, |app| {
+                tcggym_server::for_format(app.hub.catalog_files(&pack)?, format.as_deref())
+            })?;
+            let game = Arc::new(Game::load(&files).map_err(|e| e.to_string())?);
+            let (listener, seat) = LocalRoom::open(files.clone(), deck).await?;
+            let mut reply = registry.register(seat, Arc::new(RoomCatalog { game, files }))?;
+            let id = reply["game_id"].as_u64().unwrap();
+            reply["address"] = json!(listener.address());
+            registry.local.insert(id, listener);
+            return Ok(reply);
+        }
+        Programs | Enter { .. } | History { .. } | Download { .. } => unreachable!(),
+        Rematch { id } => {
+            let (seat, catalog) = registry.active.get(&id).ok_or("Room closed.")?;
+            let catalog = catalog.clone();
+            let seat = seat.rematch(access).await?;
+            return registry.register(seat, catalog);
+        }
+        ChooseProgram {
+            id,
+            generation,
+            program,
+        } => {
+            if access.is_none() && !registry.local.contains_key(&id) {
+                return Err("Sign in before choosing a program.".into());
+            }
+            return Ok(json!(
+                lookup(id)?
+                    .ready_with_program(generation, program, access)
+                    .await?
+            ));
+        }
+        OpenRecord { id } => {
+            if access.is_none() && !registry.local.contains_key(&id) {
+                return Ok(Value::Null);
+            };
+            let (seat, catalog) = registry.active.get(&id).ok_or("Room closed.")?;
+            let record = seat.post_game_record(access).await?;
+            let replay = record.rebuild(&catalog.files)?;
+            let steps = replay.steps();
+            registry.records.insert(id, replay);
+            return Ok(json!(steps));
+        }
+        RecordFrame { id, step, seat } => {
+            if seat > 1 {
+                return Err("Unknown seat.".into());
+            }
+            let replay = registry.records.get(&id).ok_or("No post-game record.")?;
+            let (observation, log) = replay.frame(step, seat)?;
+            return Ok(
+                json!({"replay_id":id,"step":step,"observation":observation,"log":reveals(&log)}),
+            );
+        }
+        Status { id } => return Ok(json!(lookup(id)?.status().await?)),
+        Ready { id, generation } => return Ok(json!(lookup(id)?.ready(generation).await?)),
+        Configure {
+            id,
+            generation,
+            deck,
+            timer,
+        } => {
+            return Ok(json!(
+                lookup(id)?.configure_deck(generation, deck, timer).await?
+            ));
+        }
+        Close { id } => {
+            registry.records.remove(&id);
+            registry.clocks.remove(&id);
+            let removed = registry.active.remove(&id);
+            registry.local.remove(&id);
+            drop(registry);
+            if let Some((seat, _)) = removed {
+                // A connection loss is covered by server-side invitation expiry.
+                let _ = seat.cancel_invite().await;
+            }
+            return Ok(Value::Null);
+        }
+        Read { id } => match lookup(id)?.read().await? {
+            None => return Ok(Value::Null),
+            Some(pos) => (id, pos),
+        },
+        Choose {
+            id,
+            revision,
+            choice,
+        } => (id, lookup(id)?.choose(revision, choice).await?),
+        Concede { id, revision } => (id, lookup(id)?.concede(revision).await?),
+        Frame { id, step } => {
+            let pos = lookup(id)?.frame(step).await?;
+            return Ok(with_reveal(
+                &pos,
+                json!({"replay_id":id,"step":step,"log":reveals(&pos.reveals),"observation":pos.observation}),
+            ));
+        }
+    };
+    let revision = position.revision;
+    let mut result = snapshot(id, position);
+    // After a move or a new position, always ask. A receipt already confirms
+    // a move: a missed clock poll must never turn a successful move into a
+    // retry of the user's gesture.
+    let recent = registry.clocks.get(&id).filter(|c| {
+        polled && c.revision == revision && c.at.elapsed() < CLOCK_REFRESH
+    });
+    if let Some(c) = recent {
+        result["online"]["clock"] = c.clock.clone();
+        result["online"]["programs"] = c.programs.clone();
+    } else if let Ok(status) = lookup(id)?.status().await {
+        let checkpoint = Checkpoint {
+            at: Instant::now(),
+            revision,
+            clock: json!(status.clock),
+            programs: json!(status.programs),
+        };
+        result["online"]["clock"] = checkpoint.clock.clone();
+        result["online"]["programs"] = checkpoint.programs.clone();
+        registry.clocks.insert(id, checkpoint);
+    }
+    Ok(result)
+}
+
+pub(crate) fn reveals(events: &[(usize, String)]) -> Vec<Value> {
+    events
+        .iter()
+        .map(
+            |(seat, card)| json!({"seat":seat,"text":format!("Player {} revealed {card}.",seat+1)}),
+        )
+        .collect()
+}
+
+pub(crate) fn with_reveal(pos: &Position, mut reply: Value) -> Value {
+    if pos.finished()
+        && let Some(cards) = &pos.post_game_reveal
+    {
+        reply["post_game_reveal"] = json!(cards);
+    }
+    reply
+}
+
+fn snapshot(id: u64, pos: Position) -> Value {
+    let view = &pos.observation.view;
+    let turn = view.turn;
+    let outcome = if let Some(end) = &pos.timeout {
+        json!({"winner":end.winner,"reason":{"kind":"timeout","cutoff":end.cutoff,"comparison":end.comparison},"turn":turn,"decks":[]})
+    } else if let Some(seat) = pos.conceded_by {
+        json!({"winner":1-seat,"reason":{"kind":"conceded"},"turn":turn,"decks":[]})
+    } else if let Some(end) = &view.result {
+        json!({"winner":end.winner,"reason":end.reason,"turn":turn,"decks":[]})
+    } else {
+        Value::Null
+    };
+    let status = if pos.finished() {
+        "over"
+    } else if view.decision_maker == Some(view.viewer) {
+        "your-move"
+    } else {
+        "waiting-for-opponent"
+    };
+    with_reveal(
+        &pos,
+        json!({"game_id":id,"human_seat":view.viewer,"pack_id":pos.observation.pack_id,
+        "online":{"revision":pos.revision},"status":status,"observation":pos.observation,
+        "outcome":outcome,"log":reveals(&pos.reveals)}),
+    )
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use crate::DesktopApp;
+    use Action::*;
+    use tcggym_app::dto::PackSource;
+    use tcggym_server::host::Server;
+
+    #[test]
+    fn room_and_replay_address_matches_the_build_switch() {
+        let expected = match option_env!("VITE_TCGGYM_ONLINE") {
+            Some("1") => "https://tcggym-rooms.fly.dev",
+            _ => "127.0.0.1:8787",
+        };
+        assert_eq!(endpoint(), expected);
+    }
+
+    async fn run(s: &AppState, rooms: &Rooms, action: Action) -> Res<Value> {
+        dispatch(s, rooms, action, None).await
+    }
+
+    #[tokio::test]
+    async fn desktop_can_host_a_local_program_without_accounts_or_storage() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = DesktopApp::new(temp.path().to_owned());
+        app.install(&PackSource::Onepiece).unwrap();
+        let state = AppState(std::sync::Mutex::new(app));
+        let rooms = Rooms::default();
+        let opened = run(
+            &state,
+            &rooms,
+            Connect {
+                format: None,
+                pack: "onepiece-ruleset".into(),
+                deck: Deck::Registered("test-red".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!opened.to_string().contains("token"));
+        let id = opened["game_id"].as_u64().unwrap();
+        let status = run(&state, &rooms, Status { id }).await.unwrap();
+        let game = with_shell(&state, |app| app.hub.catalog("onepiece-ruleset")).unwrap();
+        let guest = Seat::enter_as(
+            opened["address"].as_str().unwrap(),
+            &game,
+            "test-green".into(),
+            Some(status["invite"].as_str().unwrap().into()),
+            Some(tcggym_server::Program {
+                program_name: "Example".into(),
+                level: "1".into(),
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+        let status = run(&state, &rooms, Status { id }).await.unwrap();
+        assert_eq!(status["program_id"], guest.code());
+        let generation = status["generation"].as_u64().unwrap();
+        guest.ready(generation).await.unwrap();
+        run(
+            &state,
+            &rooms,
+            ChooseProgram {
+                id,
+                generation,
+                program: guest.code().into(),
+            },
+        )
+        .await
+        .unwrap();
+        let start = run(&state, &rooms, Read { id }).await.unwrap();
+        assert_eq!(start["online"]["programs"][1]["program_name"], "Example");
+        assert!(run(&state, &rooms, OpenRecord { id }).await.is_err());
+        run(&state, &rooms, Concede { id, revision: 0 })
+            .await
+            .unwrap();
+        assert_eq!(run(&state, &rooms, OpenRecord { id }).await.unwrap(), 0);
+        assert!(guest.post_game_record(None).await.is_ok());
+        run(&state, &rooms, Close { id }).await.unwrap();
+        assert!(rooms.0.lock().await.local.is_empty());
+    }
+
+    #[tokio::test]
+    async fn beta_and_stable_rooms_need_the_same_rules_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = DesktopApp::new(temp.path().to_owned());
+        app.install(&PackSource::Onepiece).unwrap();
+        let mut files = tcggym_server::host::one_piece_test_files().unwrap();
+        let (_, manifest) = files.iter_mut().find(|(p, _)| p == "manifest.json").unwrap();
+        let mut data: Value = serde_json::from_str(manifest).unwrap();
+        data["pack_version"] = json!("0.1.2-beta.1");
+        *manifest = data.to_string();
+        let host = Game::load(&tcggym_server::for_format(&files, Some("standard-2026-11-27")).unwrap()).unwrap();
+        let pin = Manifest::new(&host);
+        // A copy labelled with the same beta version but different contents, like stable vs beta rules.
+        let mut other = files.clone();
+        let standard = other.iter().find(|(p, _)| p == "formats/standard-2026-11-27.json").unwrap().1.clone();
+        other.push(("formats/preview-2026-11-27.json".into(), standard.replace("standard-2026-11-27", "preview-2026-11-27")));
+        app.hub.retain(other).unwrap();
+        let state = AppState(std::sync::Mutex::new(app));
+        let Err(error) = RoomCatalog::load(&state, "onepiece-ruleset", Some(&pin), None).await else {
+            panic!("a different catalog must not join");
+        };
+        assert!(error.contains("game version 0.1.2-beta.1 (Preview cards beta)") && error.contains("doesn't match"), "{error}");
+        state.0.lock().unwrap().hub.retain(files).unwrap();
+        assert!(RoomCatalog::load(&state, "onepiece-ruleset", Some(&pin), None).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_card_version_the_server_lacks_is_named_when_creating_a_room() {
+        assert_eq!(missing_cards(tcggym_server::MISMATCH.into(), false, "0.1.1+cards.1.0.0"), tcggym_server::MISMATCH);
+        assert_eq!(missing_cards(tcggym_server::MISMATCH.into(), true, "0.1.1"), tcggym_server::MISMATCH);
+        // A referee with the rules only, and a desktop with card list 1.0.0.
+        let server = Server::from_catalogs([tcggym_server::host::one_piece_test_files().unwrap()]).unwrap().loopback_test();
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap().to_string();
+        tokio::spawn(server.serve_fixture(socket));
+        let temp = tempfile::tempdir().unwrap();
+        let feeds = crate::card_data::tests::Feeds::new();
+        feeds.publish("1.0.0", &[]);
+        crate::card_data::fetch_channel(temp.path(), None, false, &feeds).await.unwrap();
+        let mut app = DesktopApp::new(temp.path().to_owned());
+        app.install(&PackSource::Onepiece).unwrap();
+        let version = app.app.pack_info("onepiece-ruleset").unwrap().pack_version;
+        assert!(version.ends_with("+cards.1.0.0"));
+        let red: Value = serde_json::from_str(
+            &tcggym_server::host::one_piece_test_files().unwrap().iter().find(|(p, _)| p.ends_with("decks/test-red.json")).unwrap().1,
+        )
+        .unwrap();
+        let cards = red["cards"].as_array().unwrap().iter()
+            .map(|e| (if e["id"] == "TC-DON" { "DON".to_owned() } else { e["id"].as_str().unwrap().to_owned() }, e["count"].as_u64().unwrap() as u32))
+            .collect();
+        let state = AppState(std::sync::Mutex::new(app));
+        let rooms = Rooms::default();
+        let error = run(&state, &rooms, Enter {
+            address,
+            pack: "onepiece-ruleset".into(),
+            selection: Some(RoomGame { requested_program: None, version, format: Some("standard-2026-11-27".into()) }),
+            deck: Deck::List { cards },
+            code: None,
+            has_program_seat: false,
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error, "The online server doesn't have One Piece card list 1.0.0 yet. Try again later, or play offline.");
+    }
+
+    #[tokio::test]
+    async fn two_desktops_play_and_read_only_personal_frames() {
+        let server = Server::public_packs().unwrap().loopback_test();
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap().to_string();
+        tokio::spawn(server.serve_fixture(socket));
+        let temp = tempfile::tempdir().unwrap();
+        let desktop = |name: &str| {
+            let mut app = DesktopApp::new(temp.path().join(name));
+            app.install(&PackSource::Onepiece).unwrap();
+            (AppState(std::sync::Mutex::new(app)), Rooms::default())
+        };
+        let (a, host) = desktop("a");
+        let (b, guest) = desktop("b");
+        let enter = |code| Enter {
+            address: address.clone(),
+            pack: "onepiece-ruleset".into(),
+            selection: Some(RoomGame {
+                requested_program: None,
+                version: "0.1.1".into(),
+                format: Some("standard-2026-11-27".into()),
+            }),
+            deck: Deck::Registered("test-red".into()),
+            code,
+            has_program_seat: false,
+        };
+        let mut stale = enter(None);
+        if let Enter {
+            selection: Some(selection),
+            ..
+        } = &mut stale
+        {
+            selection.version = "other".into();
+        }
+        assert!(
+            run(&a, &host, stale)
+                .await
+                .unwrap_err()
+                .contains("version changed")
+        );
+        let created = run(&a, &host, enter(None)).await.unwrap();
+        assert_eq!(created["board"]["pack_version"], "0.1.1");
+        assert_eq!(created["board"]["ruleset_version"], "0.1.0");
+        let (wrong, wrong_rooms) = desktop("wrong");
+        let mut files = tcggym_server::host::one_piece_test_files().unwrap();
+        for (path, content) in &mut files {
+            if matches!(path.as_str(), "manifest.json" | "ruleset/ruleset.json") {
+                let mut data: Value = serde_json::from_str(content).unwrap();
+                if path == "manifest.json" {
+                    data["pack_version"] = json!("0.2.0");
+                    data["ruleset_version"] = json!("0.2.0");
+                } else {
+                    data["version"] = json!("0.2.0");
+                }
+                *content = data.to_string();
+            }
+        }
+        let mut mismatched = files.clone();
+        let (_, manifest) = mismatched
+            .iter_mut()
+            .find(|(p, _)| p == "manifest.json")
+            .unwrap();
+        let mut data: Value = serde_json::from_str(manifest).unwrap();
+        data["pack_version"] = json!("0.1.1");
+        *manifest = data.to_string();
+        wrong.0.lock().unwrap().hub.retain(mismatched).unwrap();
+        let error = run(
+            &wrong,
+            &wrong_rooms,
+            enter(Some(created["code"].as_str().unwrap().into())),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("game version 0.1.1") && error.contains("standard-2026-11-27"));
+        assert!(wrong_rooms.0.lock().await.active.is_empty());
+        let id = created["game_id"].as_u64().unwrap();
+        assert!(run(&a, &host, Read { id }).await.unwrap().is_null());
+        let joined = run(
+            &b,
+            &guest,
+            enter(Some(created["code"].as_str().unwrap().into())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(joined["game_id"], id);
+        // Switch the library while the room is open. The match and the next
+        // deal still use the catalog chosen when the invitation was made.
+        a.0.lock().unwrap().hub.install(files).unwrap();
+        assert!(run(&a, &host, Frame { id, step: 0 }).await.is_err());
+        let clients = [(&a, &host), (&b, &guest)];
+        let setup = run(&a, &host, Status { id }).await.unwrap();
+        assert_eq!(setup["clock"]["timer"]["preset"], "store");
+        let g = setup["generation"].as_u64().unwrap();
+        for (app, rooms) in clients {
+            run(app, rooms, Ready { id, generation: g }).await.unwrap();
+        }
+        let first = run(&a, &host, Read { id }).await.unwrap();
+        assert!(first.get("post_game_reveal").is_none());
+        let actor = first["observation"]["view"]["decision_maker"]
+            .as_u64()
+            .unwrap() as usize;
+        let (app, rooms) = clients[actor];
+        let start = run(app, rooms, Read { id }).await.unwrap();
+        let choice =
+            serde_json::from_value(start["observation"]["view"]["legal_choices"][0].clone())
+                .unwrap();
+        run(
+            app,
+            rooms,
+            Choose {
+                id,
+                revision: 0,
+                choice,
+            },
+        )
+        .await
+        .unwrap();
+        let receipt = run(app, rooms, Concede { id, revision: 1 }).await.unwrap();
+        assert!(receipt["post_game_reveal"]["deck"].is_array());
+        for (viewer, (app, rooms)) in clients.into_iter().enumerate() {
+            let end = run(app, rooms, Read { id }).await.unwrap();
+            assert_eq!(end["outcome"]["winner"], 1 - actor);
+            assert_eq!(end["status"], "over");
+            assert!(end["outcome"].get("seed").is_none() && end.get("final_zones").is_none());
+            let frame = run(app, rooms, Frame { id, step: 0 }).await.unwrap();
+            assert_eq!(frame["observation"]["view"]["viewer"], viewer);
+            assert!(frame.get("post_game_reveal").is_none());
+            let step = end["online"]["revision"].as_u64().unwrap();
+            let last = run(app, rooms, Frame { id, step }).await.unwrap();
+            let cards = &end["post_game_reveal"];
+            assert!(!cards["deck"].as_array().unwrap().is_empty());
+            assert!(cards["hand"].is_array() && cards["life"].is_array());
+            assert_eq!(last["post_game_reveal"], *cards);
+            for value in [created.clone(), end, frame, last] {
+                assert!(!value.to_string().contains("\"seed\""));
+                assert!(!value.to_string().contains("token"));
+            }
+        }
+        let next = run(&a, &host, Rematch { id }).await.unwrap();
+        assert_eq!(
+            next["board"]["pack_version"],
+            created["board"]["pack_version"]
+        );
+        assert_eq!(next["board"]["ruleset_version"], "0.1.0");
+        assert_eq!(
+            a.0.lock()
+                .unwrap()
+                .hub
+                .catalog("onepiece-ruleset")
+                .unwrap()
+                .ruleset
+                .version,
+            "0.2.0"
+        );
+    }
+}

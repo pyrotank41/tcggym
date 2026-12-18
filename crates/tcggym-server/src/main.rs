@@ -1,0 +1,129 @@
+use std::{net::Ipv4Addr, time::Duration};
+use tcggym_engine::Rng;
+use tcggym_server::{
+    Deck, Program, RoomOptions, Seat,
+    host::{Server, alerts},
+};
+use tokio::net::TcpListener;
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [mode, code, pack, deck, rest @ ..] = args.as_slice()
+        && mode == "program"
+        && rest.len() <= 1
+    {
+        let address = rest.first().map_or("127.0.0.1:8787", String::as_str);
+        let packs = Server::public_packs()?;
+        let access = std::env::var("TCGGYM_PROGRAM_ACCESS").ok();
+        let required =
+            Seat::room_manifest(address, &code.to_uppercase(), access.as_deref()).await?;
+        let game = packs
+            .matching_game(&required)
+            .filter(|g| &g.manifest.pack_id == pack)
+            .ok_or("The exact game version and format are unavailable.")?;
+        let program = Seat::enter_room(
+            address,
+            &game,
+            Deck::Registered(deck.clone()),
+            Some(code.to_uppercase()),
+            Some(Program {
+                program_name: "random".into(),
+                level: "rookie".into(),
+            }),
+            access.as_deref(),
+            RoomOptions::default(),
+        )
+        .await?;
+        println!("Connection ID {}", program.code());
+        let mut rng = Rng::new(getrandom::u64().map_err(|_| "No entropy")?);
+        loop {
+            let Some(position) = program.read().await? else {
+                let s = program.status().await?;
+                if !s.started && s.joined == [true; 2] && !s.ready[program.number()] {
+                    program.ready(s.generation).await?;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            };
+            if position.finished() {
+                return Ok(());
+            }
+            if !position.observation.view.legal_choices.is_empty() {
+                program.program_step(&position, &mut rng).await?;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+    if args.len() > 1 {
+        return Err("Expected [PORT] or program CODE PACK DECK [ADDRESS]".into());
+    }
+    let port = args.first().map_or("8787", String::as_str).parse::<u16>()?;
+    let server = Server::public_packs()?;
+    let server = match (
+        std::env::var("TCGGYM_SUPABASE_PROJECT_REF"),
+        std::env::var("TCGGYM_SUPABASE_PUBLISHABLE_KEY"),
+    ) {
+        (Ok(project), Ok(key)) => server.verified(
+            tcggym_accounts::Project::new(&project, &key)
+                .map_err(|_| "Invalid account configuration.")?,
+        ),
+        #[cfg(all(debug_assertions, room_dev))]
+        (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent))
+            if std::env::var("TCGGYM_LOOPBACK_TEST").as_deref() == Ok("1") =>
+        {
+            server.loopback_test()
+        }
+        _ => return Err("Account configuration required.".into()),
+    };
+    let url = std::env::var("TCGGYM_DATABASE_URL")
+        .map_err(|_| "Set TCGGYM_DATABASE_URL for the dedicated referee login.")?;
+    let ca = std::env::var_os("TCGGYM_DATABASE_CA_FILE")
+        .map(std::fs::read)
+        .transpose()?;
+    let hosted = std::env::var("TCGGYM_ROOM_HOSTED").as_deref() == Ok("1");
+    let server = match server.postgres(&url, ca.as_deref()).await {
+        Ok(server) => server,
+        Err(_) => {
+            if hosted {
+                alerts::stopped().await;
+            }
+            return Err("Cannot open verified Postgres storage. Check TLS, login, migration and writer lock.".into());
+        }
+    };
+    let (server, bind) = if hosted {
+        let rooms = std::env::var("TCGGYM_MAX_ROOMS")?.parse()?;
+        let connections = std::env::var("TCGGYM_MAX_CONNECTIONS")?.parse()?;
+        (server.hosted(rooms, connections)?, Ipv4Addr::UNSPECIFIED)
+    } else if cfg!(all(debug_assertions, room_dev))
+        && std::env::var("TCGGYM_LOOPBACK_TEST").as_deref() == Ok("1")
+        && std::env::var_os("TCGGYM_MAX_ROOMS").is_some()
+    {
+        // Measure capacity locally with the hosted limits.
+        #[cfg(all(debug_assertions, room_dev))]
+        let server = server.loopback_limits(
+            std::env::var("TCGGYM_MAX_ROOMS")?.parse()?,
+            std::env::var("TCGGYM_MAX_CONNECTIONS")?.parse()?,
+            // Optionally lift the request budget to find the next limit.
+            std::env::var("TCGGYM_LOOPBACK_REQUESTS")
+                .ok()
+                .map(|n| n.parse())
+                .transpose()?,
+        );
+        (server, Ipv4Addr::LOCALHOST)
+    } else {
+        (server, Ipv4Addr::LOCALHOST)
+    };
+    let listener = TcpListener::bind((bind, port)).await?;
+    println!("TCGgym rooms on {}", listener.local_addr()?);
+    if hosted {
+        alerts::start();
+    }
+    if let Err(error) = server.serve(listener).await {
+        if hosted {
+            alerts::stopped().await;
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}

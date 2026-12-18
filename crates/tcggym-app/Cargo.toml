@@ -1,0 +1,28 @@
+[package]
+name = "tcggym-app"
+publish = false
+description = "App-facing session layer over tcggym-engine (used by the desktop shell); no UI and no Tauri code in here"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+build = "build.rs"
+
+[features]
+# Public card releases (signature, package checks, combining with rules). The desktop and room server use it; the browser build doesn't.
+cards = ["dep:base64", "dep:minisign-verify", "dep:semver", "dep:sha2", "dep:tar"]
+
+[dependencies]
+tcggym-engine = { path = "../tcggym-engine" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+base64 = { version = "0.22", optional = true }
+minisign-verify = { version = "0.2", optional = true }
+semver = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+tar = { version = "0.4", optional = true }
+
+[build-dependencies]
+tcggym-engine = { path = "../tcggym-engine" }
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"

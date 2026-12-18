@@ -1,0 +1,29 @@
+{
+  "id": "TC-R12",
+  "block": "4",
+  "name": "Watcher",
+  "kind": "character",
+  "stats": {
+    "cost": 2,
+    "power": 2000,
+    "counter": 1000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "effects": [
+    {
+      "trigger": "on-opponent-attack",
+      "actions": [
+        {
+          "block": "draw",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "text": "When an opponent attacks: draw 1 card.",
+  "verified": null
+}

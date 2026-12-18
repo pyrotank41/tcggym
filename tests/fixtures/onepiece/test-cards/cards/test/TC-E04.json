@@ -1,0 +1,44 @@
+{
+  "id": "TC-E04",
+  "block": "4",
+  "name": "Refocus",
+  "kind": "event",
+  "stats": {
+    "cost": 1
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "effects": [
+    {
+      "trigger": "on-response",
+      "window": "counter",
+      "actions": [
+        {
+          "block": "bonus",
+          "stat": "power",
+          "amount": 2000,
+          "target": "attacked-unit",
+          "duration": "until-end-of-battle"
+        },
+        {
+          "block": "ready-resources",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "trigger": "on-taken",
+      "actions": [
+        {
+          "block": "ready-resources",
+          "count": 2
+        }
+      ]
+    }
+  ],
+  "text": "Counter: +2000 power in this battle, then set 1 DON active. Trigger: set 2 DON active.",
+  "verified": null
+}

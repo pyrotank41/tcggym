@@ -1,0 +1,41 @@
+{
+  "id": "TC-L02",
+  "block": "4",
+  "name": "Admiral Vale",
+  "kind": "leader",
+  "stats": {
+    "power": 5000,
+    "life": 5
+  },
+  "colors": [
+    "green"
+  ],
+  "traits": [
+    "Navy"
+  ],
+  "attributes": [
+    "strike",
+    "special"
+  ],
+  "effects": [
+    {
+      "trigger": "activate",
+      "once_per_turn": "card",
+      "cost": {
+        "rest": "cost-area",
+        "amount": 3,
+        "discard": {
+          "count": 1
+        }
+      },
+      "actions": [
+        {
+          "block": "ready",
+          "target": "self"
+        }
+      ]
+    }
+  ],
+  "text": "Once per turn, activate: rest 3 DON and trash a card from your hand to make this leader active.",
+  "verified": null
+}

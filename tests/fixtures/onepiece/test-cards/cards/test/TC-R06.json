@@ -1,0 +1,52 @@
+{
+  "id": "TC-R06",
+  "block": "4",
+  "name": "Rallying Drummer",
+  "kind": "character",
+  "stats": {
+    "cost": 3,
+    "power": 5000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [
+    "Crew"
+  ],
+  "effects": [
+    {
+      "trigger": "on-attack",
+      "conditions": [
+        {
+          "cond": "attached",
+          "op": ">=",
+          "value": 1
+        }
+      ],
+      "actions": [
+        {
+          "block": "bonus",
+          "stat": "power",
+          "amount": 1000,
+          "target": "chosen",
+          "filter": {
+            "side": "self",
+            "zones": [
+              "character",
+              "leader"
+            ],
+            "other_than_source": true
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    }
+  ],
+  "text": "Needs a DON on it. When it attacks, it picks a different leader or character of yours to get +1000 power for the turn.",
+  "verified": null
+}

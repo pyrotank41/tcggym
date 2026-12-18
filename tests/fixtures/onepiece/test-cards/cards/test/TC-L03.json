@@ -1,0 +1,18 @@
+{
+  "id": "TC-L03",
+  "block": "4",
+  "name": "Quiet Harbor",
+  "kind": "leader",
+  "stats": {
+    "power": 5000,
+    "life": 4
+  },
+  "colors": [
+    "red"
+  ],
+  "traits": [
+    "Crew"
+  ],
+  "text": "A leader with 4 life and no effect.",
+  "verified": null
+}

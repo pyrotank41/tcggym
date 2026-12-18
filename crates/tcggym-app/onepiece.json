@@ -1,0 +1,15 @@
+{
+  "id": "onepiece-ruleset",
+  "title": "One Piece",
+  "repo": "https://github.com/pyrotank41/tcggym-onepiece",
+  "version": "0.1.1",
+  "commit": "05d4b1a83273bfd09055c834eaf153c5041214be",
+  "sha256": "c8f4b0887e16ac53e93c38b82c0756bef47047a1338c3c6b73ac00f804a02ffc",
+  "url": "https://github.com/pyrotank41/tcggym-onepiece/releases/download/v0.1.1/tcggym-onepiece-v0.1.1.tar",
+  "feed": "https://github.com/pyrotank41/tcggym-onepiece/releases/latest/download/onepiece.json",
+  "beta_feed": "https://github.com/pyrotank41/tcggym-onepiece/releases/download/beta/onepiece-beta.json",
+  "bundled_sha256": {
+    "0.1.0": "86ccaa93ef900d73bfb8111f8d4523a78cb332a8327e1d004a490ad01db80512",
+    "0.1.1": "f6569a51bf92a5e438e64404e15816fc51791f774ec22141605c786f1696ab13"
+  }
+}

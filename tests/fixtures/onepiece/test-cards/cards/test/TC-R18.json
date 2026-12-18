@@ -1,0 +1,52 @@
+{
+  "id": "TC-R18",
+  "block": "4",
+  "name": "Mirror Mage",
+  "kind": "character",
+  "stats": {
+    "cost": 5,
+    "power": 6000,
+    "counter": 1000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [
+    "Wanderer"
+  ],
+  "effects": [
+    {
+      "trigger": "on-play",
+      "actions": [
+        {
+          "block": "ready",
+          "filter": {
+            "side": "self",
+            "zone": "character",
+            "rested": true,
+            "traits": {
+              "any": [
+                "Wanderer"
+              ]
+            },
+            "stats": [
+              {
+                "stat": "cost",
+                "op": "<=",
+                "value": 5
+              }
+            ]
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    }
+  ],
+  "text": "On play: set up to 1 tired Wanderer character with cost 5 or less active.",
+  "verified": null
+}

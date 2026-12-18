@@ -1,0 +1,28 @@
+.art-library, .art-folder {
+  font-size: 14px; line-height: 1.45; color: var(--text); font-variant-numeric: tabular-nums;
+}
+.art-library { display: grid; gap: 12px; }
+.art-library p { margin: 5px 0; color: var(--muted); }
+.art-library strong, .art-library label { font-weight: 650; color: var(--text); }
+.art-coverage, .art-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.art-coverage { justify-content: space-between; gap: 3px 10px; }
+.art-coverage span, .art-library .art-result { color: var(--accent); font-weight: 600; }
+.art-library progress {
+  display: block; width: 100%; height: 6px; border: 0; border-radius: 4px;
+  overflow: hidden; accent-color: var(--accent); background: var(--surface-2);
+}
+.art-library progress::-webkit-progress-bar { background: var(--surface-2); }
+.art-library progress::-webkit-progress-value { background: var(--accent); }
+.art-library [role=status] progress { margin: 8px 0; }
+.art-library input {
+  width: 100%; min-width: 100px; flex: 1; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 7px; padding: 9px 10px; margin-block: 5px;
+}
+.art-library summary, .art-folder summary { width: fit-content; cursor: pointer; font-weight: 600; color: var(--accent); }
+.art-library summary:hover, .art-folder summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.art-library .missing-art { max-height: 120px; overflow: auto; padding: 6px; user-select: text; }
+.art-library .art-link .art-actions { margin-top: 12px; }
+.art-credit { border-top: 1px solid var(--border); padding-top: 12px; font-size: 13px; }
+.art-credit p { margin: 3px 0; }
+.art-folder { margin-top: 10px; }
+.art-folder[open] summary { margin-bottom: 8px; }

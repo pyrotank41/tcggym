@@ -1,0 +1,67 @@
+{
+  "id": "TC-E05",
+  "block": "4",
+  "name": "Pin Down",
+  "kind": "event",
+  "stats": {
+    "cost": 2
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "effects": [
+    {
+      "trigger": "on-play",
+      "actions": [
+        {
+          "block": "rest",
+          "filter": {
+            "side": "opponent",
+            "zone": "character"
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    },
+    {
+      "trigger": "on-taken",
+      "actions": [
+        {
+          "block": "play",
+          "filter": {
+            "side": "self",
+            "zone": "hand",
+            "traits": {
+              "any": [
+                "Wanderer"
+              ]
+            },
+            "stats": [
+              {
+                "stat": "cost",
+                "op": "<=",
+                "value": 2
+              }
+            ]
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          },
+          "cost": {
+            "free": true
+          }
+        }
+      ]
+    }
+  ],
+  "text": "Main: rest up to 1 opposing character. Trigger: play a Wanderer with cost 2 or less from hand.",
+  "verified": null
+}

@@ -1,0 +1,75 @@
+{
+  "id": "test-green",
+  "name": "Test green (navy)",
+  "format": "cr-1.2.1",
+  "cards": [
+    {
+      "id": "TC-L02",
+      "count": 1
+    },
+    {
+      "id": "TC-DON",
+      "count": 10
+    },
+    {
+      "id": "TC-R10",
+      "count": 4
+    },
+    {
+      "id": "TC-R13",
+      "count": 4
+    },
+    {
+      "id": "TC-R14",
+      "count": 4
+    },
+    {
+      "id": "TC-R15",
+      "count": 4
+    },
+    {
+      "id": "TC-R16",
+      "count": 4
+    },
+    {
+      "id": "TC-R17",
+      "count": 3
+    },
+    {
+      "id": "TC-R18",
+      "count": 3
+    },
+    {
+      "id": "TC-R19",
+      "count": 3
+    },
+    {
+      "id": "TC-R20",
+      "count": 3
+    },
+    {
+      "id": "TC-R21",
+      "count": 3
+    },
+    {
+      "id": "TC-R22",
+      "count": 3
+    },
+    {
+      "id": "TC-S02",
+      "count": 3
+    },
+    {
+      "id": "TC-E04",
+      "count": 3
+    },
+    {
+      "id": "TC-E05",
+      "count": 3
+    },
+    {
+      "id": "TC-R23",
+      "count": 3
+    }
+  ]
+}

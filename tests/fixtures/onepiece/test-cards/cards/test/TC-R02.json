@@ -1,0 +1,20 @@
+{
+  "id": "TC-R02",
+  "block": "4",
+  "name": "Bulwark",
+  "kind": "character",
+  "stats": {
+    "cost": 2,
+    "power": 4000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "flags": [
+    "blocker"
+  ],
+  "text": "Blocker.",
+  "verified": null
+}

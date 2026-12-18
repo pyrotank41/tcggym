@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Never accepts a database URL. Start and tear down our own small TLS cluster.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --serve && $1 != --desktop ) ]]; then
+  echo "Usage: $0 [--serve|--desktop]" >&2
+  exit 2
+fi
+pg=${PG_BIN:-$(pg_config --bindir)}
+tmp=$(mktemp -d /tmp/tcggym-pg.XXXXXXXX)
+data=$tmp/data
+cleanup() {
+  if [[ -f "$data/postmaster.pid" ]]; then
+    "$pg/pg_ctl" -D "$data" -m fast -w stop >/dev/null
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+unset TCGGYM_ROOM_PACKS
+unset PGHOST PGHOSTADDR PGDATABASE PGSERVICE PGUSER PGOPTIONS PGPASSWORD PGPASSFILE
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+nice -n 12 "$pg/initdb" -D "$data" -U postgres -E UTF8 --locale=C --auth-local=trust --auth-host=reject >/dev/null
+cat > "$data/pg_hba.conf" <<'EOF'
+local all postgres trust
+hostssl postgres tcggym_referee 127.0.0.1/32 scram-sha-256
+EOF
+(
+  cd "$tmp"
+  openssl req -new -newkey rsa:2048 -nodes -x509 -days 1 -sha256 -subj '/CN=Temporary local test CA' -keyout ca.key -out ca.pem 2>cert.log
+  openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout server.key -out server.csr 2>>cert.log
+  printf '%s\n' 'subjectAltName=DNS:localhost,IP:127.0.0.1' 'extendedKeyUsage=serverAuth' 'basicConstraints=CA:FALSE' > extensions
+  openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -sha256 -extfile extensions -out server.pem 2>>cert.log
+)
+cat >> "$data/postgresql.conf" <<EOF
+listen_addresses = '127.0.0.1'
+port = $port
+unix_socket_directories = '$tmp'
+ssl = on
+ssl_cert_file = '$tmp/server.pem'
+ssl_key_file = '$tmp/server.key'
+shared_buffers = '16MB'
+max_connections = 8
+max_parallel_workers = 0
+jit = off
+EOF
+nice -n 12 "$pg/pg_ctl" -D "$data" -l "$tmp/postgres.log" -w start >/dev/null
+admin() { "$pg/psql" -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p "$port" -d postgres -U postgres "$@"; }
+for file in supabase/tests/room-fixture.sql supabase/migrations/*.sql supabase/seed.sql supabase/tests/{accounts,game}.sql; do
+  admin -f "$file"
+  echo "PASS $file"
+done
+python3 scripts/test-invite-player.py | admin >/dev/null
+echo "PASS scripts/test-invite-player.py"
+export local_pw=$(openssl rand -hex 24)
+admin <<'SQL'
+\getenv pw local_pw
+alter role tcggym_referee password :'pw';
+SQL
+export TCGGYM_TEST_DATABASE_URL="postgresql://tcggym_referee:$local_pw@localhost:$port/postgres?sslmode=require"
+unset local_pw
+export TCGGYM_TEST_CA="$tmp/ca.pem"
+if [[ ${1:-} == --serve ]]; then
+  unset TCGGYM_SUPABASE_PROJECT_REF TCGGYM_SUPABASE_PUBLISHABLE_KEY
+  export TCGGYM_LOOPBACK_TEST=1 TCGGYM_DATABASE_URL="$TCGGYM_TEST_DATABASE_URL" TCGGYM_DATABASE_CA_FILE="$TCGGYM_TEST_CA"
+  nice -n 12 cargo run --offline --locked -j 2 -p tcggym-server
+  exit
+fi
+export TCGGYM_TEST_PLAYERS=$(admin -Atc "select string_agg(public_id,',' order by user_id) from public.accounts")
+if [[ ${1:-} == --desktop ]]; then
+  export TCGGYM_TEST_DOWNLOADS="$tmp/downloads"
+  mkdir "$TCGGYM_TEST_DOWNLOADS"
+fi
+nice -n 12 cargo test --offline --locked -j 2 -p tcggym-server --lib -- --ignored --nocapture --test-threads=1
+admin -f supabase/tests/game-summaries.sql
+echo 'PASS supabase/tests/game-summaries.sql'
+if [[ ${1:-} == --desktop ]]; then
+  unset TCGGYM_TEST_DATABASE_URL TCGGYM_TEST_PLAYERS TCGGYM_TEST_CA
+  nice -n 12 cargo test --offline --locked -j 2 -p tcggym-desktop --lib downloaded_files_open_offline -- --ignored --test-threads=1
+fi

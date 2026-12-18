@@ -1,0 +1,159 @@
+{
+  "id": "onepiece-core",
+  "version": "0.1.0",
+  "players": 2,
+  "stats": [
+    { "name": "cost", "fixed_zero": true },
+    { "name": "power", "min": -100000 },
+    { "name": "counter", "highest": true },
+    { "name": "life" }
+  ],
+  "max_actions_per_turn": 400,
+  "fixed_point_conditions": true,
+  "order_phase_expiries": true,
+  "shuffle_start_effect_decks": true,
+  "zones": [
+    { "name": "deck", "visibility": "hidden", "ordered": true },
+    { "name": "hand", "visibility": "owner" },
+    { "name": "trash", "visibility": "public", "ordered": true },
+    { "name": "life", "visibility": "hidden", "ordered": true,
+      "damage_zone": { "to": "hand", "triggers": true, "check_in": "damage-check", "reveal_to": "resolving", "finish_to": "trash", "face_up_open": true } },
+    { "name": "leader", "visibility": "public", "restable": true },
+    { "name": "character", "visibility": "public", "ordered": true, "restable": true, "capacity": 5 },
+    { "name": "stage", "visibility": "public", "restable": true, "capacity": 1 },
+    { "name": "don-deck", "visibility": "public", "ordered": true },
+    { "name": "cost-area", "visibility": "public", "restable": true },
+    { "name": "resolving", "visibility": "public" },
+    { "name": "damage-check", "visibility": "owner" }
+  ],
+  "counters": [],
+  "roles": {
+    "library": "deck",
+    "hand": "hand",
+    "trash": "trash",
+    "board": "character",
+    "leader": "leader",
+    "resources": "don-deck",
+    "stage": "stage"
+  },
+  "kinds": [
+    { "name": "leader", "play_to": "leader", "start_zone": "leader" },
+    { "name": "character", "play_to": "character" },
+    { "name": "event", "play_to": "trash" },
+    { "name": "stage", "play_to": "stage" },
+    { "name": "don", "play_to": "cost-area", "start_zone": "don-deck" }
+  ],
+  "deck_rules": {
+    "min_size": 61,
+    "max_size": 61,
+    "max_copies": 4,
+    "kind_limits": [
+      { "kind": "leader", "min": 1, "max": 1, "max_copies": 1 },
+      { "kind": "don", "min": 10, "max": 10, "max_copies": 10 }
+    ],
+    "colors_match_leader": true,
+    "copies_by_name": false,
+    "default_format": "cr-1.2.1"
+  },
+  "replace_on_play": "trash",
+  "replace_zones": ["character", "stage"],
+  "replace_silent": true,
+  "select_protected": true,
+  "reveal_secret_moves": true,
+  "reveal_ordered_hand_moves": true,
+  "select_before_resolving": true,
+  "reveal_ends_with_effect": true,
+  "scoped_reveals": true,
+  "reveal_ends_with_cost": true,
+  "self_move_trigger_public_destination": true,
+  "deck_lists": "secret",
+  "trigger_order": "choose",
+  "trigger_priority": "turn-player-first",
+  "wait_for_effect": true,
+  "battle_end_steps": true,
+  "damage_one_at_a_time": true,
+  "dealer_reactions_before_taken": true,
+  "flags": [
+    { "name": "blocker", "meaning": "keyword" },
+    { "name": "rush", "meaning": "haste" },
+    { "name": "double-attack", "meaning": "double-hit" },
+    { "name": "banish", "meaning": "banish" },
+    { "name": "unblockable", "meaning": "unblockable" },
+    { "name": "cannot-block", "meaning": "cannot-block" },
+    { "name": "cannot-attack", "meaning": "cannot-attack" },
+    { "name": "cannot-be-koed-in-battle", "meaning": "cannot-be-destroyed-in-battle" },
+    { "name": "cannot-be-koed-by-effects", "meaning": "cannot-be-destroyed-by-effects" },
+    { "name": "rush-character", "meaning": "haste-units" },
+    { "name": "can-attack-active", "meaning": "attack-any-unit" },
+    { "name": "stays-rested", "meaning": "skip-refresh" },
+    { "name": "cannot-be-koed-by-opponent-effects", "meaning": "cannot-be-destroyed-by-opponent-effects" },
+    { "name": "cannot-be-removed-by-opponent-effects", "meaning": "cannot-leave-by-opponent-effects" },
+    { "name": "cannot-be-rested", "meaning": "cannot-be-rested" },
+    { "name": "cannot-be-rested-by-opponent-effects", "meaning": "cannot-be-rested-by-opponent-effects" },
+    { "name": "effects-negated", "meaning": "effects-negated" },
+    { "name": "cannot-be-played-by-effects", "meaning": "no-play-by-effect" },
+    { "name": "attack-trash-2", "meaning": "attack-cost-discard", "amount": 2 },
+    { "name": "attribute-strike", "meaning": "attribute", "attribute": "strike" },
+    { "name": "attribute-slash", "meaning": "attribute", "attribute": "slash" },
+    { "name": "attribute-ranged", "meaning": "attribute", "attribute": "ranged" },
+    { "name": "attribute-special", "meaning": "attribute", "attribute": "special" },
+    { "name": "attribute-wisdom", "meaning": "attribute", "attribute": "wisdom" }
+  ],
+  "turn_rules": [
+    { "seat": "all", "turn": 1, "no_attack": true },
+    { "seat": "first-player", "turn": 1, "no_draw": true }
+  ],
+  "setup": [
+    { "step": "shuffle", "zone": "deck" },
+    { "step": "first-player", "mode": "flip-choice" },
+    { "step": "start-effects" },
+    { "step": "draw", "from": "deck", "to": "hand", "count": 5 },
+    { "step": "mulligan" },
+    { "step": "fill-damage", "stat": "life" }
+  ],
+  "phases": [
+    { "name": "start", "auto": [ { "step": "expire-bonuses" } ] },
+    { "name": "refresh",
+      "auto": [
+        { "step": "return-attached", "scope": "active" },
+        { "step": "unrest", "zone": "cost-area" },
+        { "step": "unrest", "zone": "character" },
+        { "step": "unrest", "zone": "leader" },
+        { "step": "unrest", "zone": "stage" }
+      ] },
+    { "name": "draw", "auto": [ { "step": "draw", "from": "deck", "to": "hand", "count": 1 } ] },
+    { "name": "don",
+      "auto": [
+        { "step": "draw", "from": "don-deck", "to": "cost-area", "count": 2,
+          "schedule": [ { "seat": "first-player", "turn": 1, "count": 1 } ] }
+      ] },
+    { "name": "main", "allow": ["play-card", "attach", "attack", "activate"] },
+    { "name": "end" }
+  ],
+  "actions": [
+    { "kind": "play", "name": "play-card", "from": "hand", "pay_rest": "cost-area", "cost_stat": "cost" },
+    { "kind": "attach", "name": "attach", "pool": "cost-area", "stat": "power", "bonus": 1000, "max_per_unit": 10,
+      "owner_turn_only": true, "from_ready": true, "returns_rested": true },
+    { "kind": "attack", "name": "attack", "stat": "power", "player_damage": 1,
+      "target_filter": { "rested": true }, "target_player": false, "target_leader": true,
+      "fresh_units_wait": true,
+      "battle": { "on_tie": "attacker-survives", "attacker_destroyable": false } },
+    { "kind": "activate", "name": "activate" }
+  ],
+  "windows": [
+    { "name": "block", "after": "attack", "responders": "defender", "skip_if_unblockable": true,
+      "close_after_redirect": true, "skip_if_only_pass": true,
+      "redirect": { "filter": { "side": "self", "zones": ["character", "leader"], "flags": { "any": ["blocker"] }, "rested": false },
+                    "rest": true, "limit": 1, "allow_current_board_target": true },
+      "from": "hand", "pay_rest": "cost-area", "cost_stat": "cost" },
+    { "name": "counter", "after": "attack", "responders": "defender", "finish_if_battle_interrupted": true,
+      "counter": { "from": "hand", "to": "trash", "stat": "counter", "unit_recipients": true },
+      "from": "hand", "pay_rest": "cost-area", "cost_stat": "cost" }
+  ],
+  "end": {
+    "loss": [],
+    "deck_out": "on-empty",
+    "last_damage": "survive-on-last",
+    "turn_limit": { "turns": 200, "tiebreak_zone": "life" }
+  }
+}

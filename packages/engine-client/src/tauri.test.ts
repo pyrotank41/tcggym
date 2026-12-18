@@ -1,0 +1,87 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const calls: unknown[][] = [];
+let reply: () => Promise<unknown> = async () => null;
+// A plain function (not vi.fn) so a text rejection is not tracked as an unhandled error.
+const invoke = Object.assign((...a: unknown[]) => (calls.push(a), reply()), {
+  mockResolvedValue: (v: unknown) => void (reply = async () => v),
+  mockRejectedText: (t: string) => void (reply = () => Promise.reject(t)),
+  mockReset: () => void ((calls.length = 0), (reply = async () => null)),
+  lastCall: () => calls[calls.length - 1],
+});
+vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => invoke(...a) }));
+
+import { TauriClient } from "./tauri.ts";
+
+describe("TauriClient", () => {
+  beforeEach(() => invoke.mockReset());
+
+  it("calls the Rust commands with the argument names they declare", async () => {
+    invoke.mockResolvedValue(null);
+    const c = new TauriClient();
+    await c.choose(3, { type: "pass" });
+    expect(invoke.lastCall()).toEqual(["choose", { gameId: 3, choice: { type: "pass" } }]);
+    await c.startGame({ pack_id: "p", decks: ["a", "b"], human_seat: 0 });
+    expect(invoke.lastCall()).toEqual(["start_game", { request: { pack_id: "p", decks: ["a", "b"], human_seat: 0 } }]);
+    await c.loadPack({ kind: "onepiece" });
+    expect(invoke.lastCall()).toEqual(["load_pack", { source: { kind: "onepiece" } }]);
+    await c.exportReplay(2);
+    expect(invoke.lastCall()).toEqual(["export_replay", { gameId: 2, dest: null }]);
+    await c.replayFrame(1, 4, 1);
+    expect(invoke.lastCall()).toEqual(["replay_frame", { replayId: 1, step: 4, seat: 1 }]);
+    await c.cardArt("p", "/art", "X-1");
+    expect(invoke.lastCall()).toEqual(["card_art", { packId: "p", folder: "/art", cardId: "X-1" }]);
+    await c.programMove(9);
+    expect(invoke.lastCall()).toEqual(["program_move", { gameId: 9 }]);
+  });
+
+  it("keeps practice bookmarks with the local referee", async () => {
+    const c = new TauriClient();
+    const key = "f".repeat(32);
+    for (const type of ["checkpoint", "rewind"] as const) {
+      await c[type](10, key);
+      expect(invoke.lastCall()).toEqual([type, { gameId: 10, key }]);
+    }
+  });
+
+  it("sends displayed room revisions without a viewer, seed or seat token", async () => {
+    const c = new TauriClient();
+    const id = 0x100000000;
+    const selection = { version: "0.1.0", format: "cr-1.2.1" };
+    await c.enterRoom("127.0.0.1:8787", "onepiece-ruleset", "test-red", undefined, false, selection);
+    await c.enterRoom("127.0.0.1:8787", "onepiece-ruleset", "test-red", undefined, true);
+    await c.roomPosition(id);
+    await c.choose(id, { type: "pass" }, 7);
+    await c.concede(id, 8);
+    await c.replayFrame(id, 3, 1);
+    await c.closeGame(id);
+    expect(calls).toEqual([
+      { type: "enter", address: "127.0.0.1:8787", pack: "onepiece-ruleset", deck: "test-red", code: null, selection, has_program_seat: false },
+      { type: "enter", address: "127.0.0.1:8787", pack: "onepiece-ruleset", deck: "test-red", code: null, has_program_seat: true },
+      { type: "read", id }, { type: "choose", id, revision: 7, choice: { type: "pass" } },
+      { type: "concede", id, revision: 8 }, { type: "frame", id, step: 3 }, { type: "close", id },
+    ].map(action => ["online_room", { action }]));
+  });
+
+  it("keeps a named ready choice and post-game frames separate from live play", async () => {
+    const c = new TauriClient();
+    const id = 0x100000000;
+    await c.readyRoom(id, 3);
+    await c.readyRoom(id, 3, "sample-4");
+    await c.openRoomRecord(id);
+    await c.roomRecordFrame(id, 7, 1);
+    expect(calls).toEqual([
+      { type: "ready", id, generation: 3 },
+      { type: "choose_program", id, generation: 3, program: "sample-4" },
+      { type: "open_record", id },
+      { type: "record_frame", id, step: 7, seat: 1 },
+    ].map(action => ["online_room", { action }]));
+  });
+
+  it("turns a text rejection into an Error", async () => {
+    invoke.mockRejectedText("it is not your move");
+    const err = await new TauriClient().programMove(1).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe("it is not your move");
+  });
+});

@@ -1,0 +1,54 @@
+{
+  "id": "TC-R08",
+  "block": "4",
+  "name": "Snare",
+  "kind": "character",
+  "stats": {
+    "cost": 3,
+    "power": 3000,
+    "counter": 1000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "effects": [
+    {
+      "trigger": "on-play",
+      "actions": [
+        {
+          "block": "remove",
+          "filter": {
+            "side": "opponent",
+            "zone": "character",
+            "rested": true,
+            "stats": [
+              {
+                "stat": "cost",
+                "op": "<=",
+                "value": 3
+              }
+            ]
+          },
+          "chooser": "self",
+          "pick": {
+            "min": 0,
+            "max": 1
+          }
+        }
+      ]
+    },
+    {
+      "trigger": "on-taken",
+      "actions": [
+        {
+          "block": "play",
+          "source": "self"
+        }
+      ]
+    }
+  ],
+  "text": "On play: K.O. up to 1 tired opposing character with cost 3 or less. Trigger: play this card.",
+  "verified": null
+}

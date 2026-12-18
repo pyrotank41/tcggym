@@ -1,0 +1,12 @@
+{
+  "game": "onepiece",
+  "format": 0,
+  "pack_id": "onepiece-ruleset",
+  "pack_version": "0.1.1",
+  "ruleset_version": "0.1.0",
+  "rules_source": "Written from the publisher's comprehensive rules, version 1.2.1 (last updated 8/28/2026), PDF SHA-256 4709b6327b396ffa3cff9f773adfa560d4be66a3162aa4176b4523a552161bd0. See README.md.",
+  "license": "AGPL-3.0-or-later",
+  "art": "player-source",
+  "title": "One Piece",
+  "min_engine": "0.1.40"
+}

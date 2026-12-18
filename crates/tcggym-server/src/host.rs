@@ -1,0 +1,1770 @@
+//! A single writer publishes each transition only after its Postgres commit.
+pub mod alerts;
+mod capacity;
+mod clock;
+mod limits;
+mod local;
+pub use local::LocalRoom;
+mod refs;
+mod store;
+use super::*;
+use clock::Clock;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{
+    Response, StatusCode as Status,
+    body::{Bytes, Incoming},
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+use tcggym_engine::{Game, State};
+use tokio::{
+    net::TcpListener,
+    sync::{Mutex as AsyncMutex, Semaphore},
+};
+
+type Result<T> = std::result::Result<T, Status>;
+const SEAT_LIFETIME_MS: u64 = 3_600_000;
+const INVALID: Status = Status::UNPROCESSABLE_ENTITY;
+const FULL: Status = Status::SERVICE_UNAVAILABLE;
+/// An idle reused connection closes after this. Fly's proxy keeps idle
+/// connections to the app for about 4 seconds, so the app rarely closes first.
+const IDLE: Duration = Duration::from_secs(15);
+/// Reading and answering one request, as each connection allowed before reuse.
+const REQUEST_TIME: Duration = Duration::from_secs(5);
+/// A sign-in check that takes longer counts as the account service in trouble,
+/// so the reply says so within the request time.
+const ACCOUNT_TIME: Duration = Duration::from_secs(4);
+
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| FULL)?;
+    Ok(bytes)
+}
+
+fn code() -> Result<String> {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    Ok(random::<12>()?
+        .into_iter()
+        .map(|x| ALPHABET[(x & 31) as usize] as char)
+        .collect())
+}
+
+fn token() -> Result<String> {
+    Ok(random::<32>()?.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[derive(Default, Clone)]
+struct Stream {
+    first: usize,
+    frames: Vec<Arc<Position>>,
+    refs: refs::References,
+    receipts: HashMap<u64, Receipt>,
+}
+
+impl PostGameReveal {
+    fn from_opponent(state: &State, opponent: usize) -> Self {
+        let game = state.game();
+        let recipe = &game.decks[game.deck_index(&state.deck_names()[opponent]).unwrap()];
+        let mut deck: Vec<_> = recipe
+            .cards
+            .iter()
+            .map(|&i| game.cards[i].id.clone())
+            .collect();
+        deck.sort_unstable();
+        let save = state.save();
+        let ids = |zone: usize| {
+            let mut cards: Vec<_> = save.players[opponent].zones[zone]
+                .iter()
+                .map(|card| card.card.clone())
+                .collect();
+            cards.sort_unstable();
+            cards
+        };
+        Self {
+            deck,
+            hand: ids(game.ruleset.roles.hand),
+            life: game.ruleset.damage_zone.map(ids).unwrap_or_default(),
+        }
+    }
+}
+
+impl Stream {
+    fn record(&mut self, state: &State, viewer: usize, acted: bool, meta: &Meta) {
+        let conceded_by = meta.conceded_by;
+        let timeout = meta.timeout.clone();
+        let mut observation = state.observe(viewer);
+        // Keep the other deck private even when its recipe is public.
+        observation.decks[1 - viewer] = None;
+        // The engine save fingerprint covers both private recipes. Only
+        // the public catalog fingerprint belongs in the seat protocol.
+        observation.pack_hash = meta.manifest.catalog.clone();
+        let finished = timeout.is_some() || state.is_over() || conceded_by.is_some();
+        if finished {
+            observation.view.legal_choices.clear();
+            observation.view.decision_maker = None;
+            observation.view.prompt = None;
+        }
+        let mut references = self.refs.clone();
+        references.translate(&mut observation);
+        // While the other player is deciding, changes within the effect
+        // queue alone must not produce updates or advance a public cursor.
+        if !finished
+            && !acted
+            && self.frames.last().is_some_and(|last| {
+                last.observation.view == observation.view
+                    && last.observation.known_order == observation.known_order
+                    && last.observation.known_top == observation.known_top
+            })
+        {
+            return;
+        }
+        // Only the engine's public reveal events survive across turns.
+        // Other marks can disappear, so count reveals alone, including copies.
+        let previous = self.frames.last();
+        let mut reveals = previous.map_or_else(Vec::new, |last| last.reveals.clone());
+        record::append_reveals(&mut reveals, previous.map(|p| &p.observation), &observation);
+        self.refs = references;
+        self.frames.push(Arc::new(Position {
+            post_game_reveal: (finished && meta.post_game_reveal && meta.program_seat.is_none())
+                .then(|| PostGameReveal::from_opponent(state, 1 - viewer)),
+            reveals,
+            revision: (self.first + self.frames.len()) as u64,
+            observation,
+            conceded_by,
+            timeout,
+        }));
+    }
+
+    fn receipt(&self, id: u64) -> Result<Arc<Position>> {
+        let receipt = self.receipts.get(&id).ok_or(Status::NOT_FOUND)?;
+        let index = receipt.frame.checked_sub(self.first).ok_or(FULL)?;
+        self.frames.get(index).cloned().ok_or(FULL)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Member {
+    #[serde(skip)] // authoritative account links live in the indexed SQL columns
+    owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program_id: Option<String>,
+    digest: [u8; 32],
+    deck: Deck,
+    program: Option<Program>,
+}
+
+fn digest(bytes: impl AsRef<[u8]>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Target {
+    id: String,
+    account: String,
+    person: String,
+    created: u64,
+    pending: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Meta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<Target>,
+    // A vacant program seat stays reserved across ready expiry and rematch.
+    program_seat: Option<usize>,
+    // Pre-existing rooms never agreed to a reveal.
+    #[serde(default)]
+    post_game_reveal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chosen_program: Option<String>,
+    manifest: Manifest,
+    members: [Option<Member>; 2],
+    invite: Option<String>,
+    rematch_code: String,
+    generation: u64,
+    ready: [bool; 2],
+    ready_until: Option<u64>,
+    changed: u64,
+    clock: Clock,
+    private_revision: u64,
+    conceded_by: Option<usize>,
+    timeout: Option<Timeout>,
+}
+
+type PackFiles = Arc<Vec<(String, String)>>;
+
+impl Meta {
+    fn match_game(&self, base: &Arc<Game>, files: &PackFiles) -> Result<Arc<Game>> {
+        let decks = self.members.each_ref().map(|m| m.as_ref().map(|m| &m.deck));
+        record::match_game(base, files, &self.manifest, decks).map_err(|_| INVALID)
+    }
+}
+
+#[derive(Clone)]
+struct Room {
+    files: PackFiles,
+    game: Arc<Game>,
+    meta: Meta,
+    state: Option<State>,
+    streams: [Stream; 2],
+    // Held from reading the room until its change is committed and
+    // published. Commits for different rooms overlap; one room's never do.
+    turn: Arc<AsyncMutex<()>>,
+}
+
+impl Room {
+    fn new(
+        game: Arc<Game>,
+        files: PackFiles,
+        manifest: Manifest,
+        invite: Option<String>,
+        program_seat: Option<usize>,
+        post_game_reveal: bool,
+        now: u64,
+    ) -> Result<Self> {
+        let meta = Meta {
+            target: None,
+            program_seat,
+            post_game_reveal: program_seat.is_none() && post_game_reveal,
+            chosen_program: None,
+            manifest,
+            members: Default::default(),
+            invite,
+            rematch_code: code()?,
+            generation: 0,
+            ready: [false; 2],
+            ready_until: None,
+            changed: now,
+            clock: Clock::new(
+                if program_seat.is_some() {
+                    Timer::Off
+                } else {
+                    Timer::Store
+                },
+                now,
+            ),
+            private_revision: 0,
+            conceded_by: None,
+            timeout: None,
+        };
+        Ok(Self {
+            game,
+            files,
+            meta,
+            state: None,
+            streams: Default::default(),
+            turn: Default::default(),
+        })
+    }
+    // The durable command log supplies older replies. Advance only the private
+    // buffer offset, preserving each seat's wire numbering and idempotency.
+    fn compact(&mut self) {
+        for stream in &mut self.streams {
+            let evicted = stream.frames.len().saturating_sub(4);
+            stream.frames.drain(..evicted);
+            stream.first += evicted;
+        }
+    }
+
+    fn old_reply(&self, viewer: usize, request: &Request) -> Result<Option<usize>> {
+        let stream = &self.streams[viewer];
+        let frame = match request {
+            Request::Frame { revision, .. } if self.ended() => {
+                usize::try_from(*revision).map_err(|_| INVALID)?
+            }
+            Request::Receipt { id, .. } => stream.receipts.get(id).ok_or(Status::NOT_FOUND)?.frame,
+            Request::Play { command, .. } => {
+                let Some(r) = stream.receipts.get(&command.id) else {
+                    return Ok(None);
+                };
+                if r.fingerprint != digest(json(command)?) {
+                    return Err(Status::CONFLICT);
+                }
+                r.frame
+            }
+            _ => return Ok(None),
+        };
+        Ok((frame < stream.first).then_some(frame))
+    }
+
+    fn ended(&self) -> bool {
+        self.streams[0].frames.last().is_some_and(|p| p.finished())
+    }
+    fn expired(&self, now: u64) -> bool {
+        // Keep active matches, including ones waiting on a private prompt.
+        let age = now.saturating_sub(self.meta.changed);
+        (self.state.is_none() && age >= 600_000) || (self.ended() && age >= SEAT_LIFETIME_MS)
+    }
+    fn seat(&self, key: &Key) -> Result<usize> {
+        let hash = digest(&key.token);
+        self.meta
+            .members
+            .iter()
+            .position(|p| p.as_ref().is_some_and(|m| m.digest == hash))
+            .ok_or(Status::FORBIDDEN)
+    }
+    fn reset(&mut self, now: u64) {
+        let m = &mut self.meta;
+        m.chosen_program = None;
+        m.generation += 1;
+        m.ready = [false; 2];
+        m.ready_until = None;
+        m.changed = now;
+    }
+    fn join(&mut self, seat: usize, member: Member, now: u64) -> Result<()> {
+        let m = &mut self.meta;
+        if self.state.is_some() || m.members[seat].is_some() {
+            return Err(Status::CONFLICT);
+        }
+        if member.program.is_some() != (m.program_seat == Some(seat)) {
+            return Err(Status::FORBIDDEN);
+        }
+        if member.owner.is_some() && m.members.iter().flatten().any(|p| p.owner == member.owner) {
+            return Err(Status::FORBIDDEN);
+        }
+        if let Some(t) = &mut m.target {
+            if seat != 1
+                || member.owner.as_ref() != Some(&t.account)
+                || member.program_id.as_ref() != Some(&t.id)
+                || m.members[0].as_ref().and_then(|p| p.owner.as_ref()) != Some(&t.person)
+            {
+                return Err(Status::FORBIDDEN);
+            }
+            t.pending = false;
+        }
+        m.members[seat] = Some(member);
+        m.match_game(&self.game, &self.files)?;
+        if m.members.iter().all(Option::is_some) {
+            m.invite = None;
+        }
+        if m.program_seat.is_some() {
+            m.clock = Clock::new(Timer::Off, now);
+        }
+        self.reset(now);
+        Ok(())
+    }
+    fn status(&self, viewer: usize) -> RoomStatus {
+        let m = &self.meta;
+        let due = self.state.as_ref().and_then(State::decision_maker);
+        let me = m.members[viewer].as_ref().unwrap();
+        let chosen_by = if m.program_seat == Some(viewer)
+            && me.owner.is_some()
+            && me.program_id.is_some()
+            && me.program_id == m.chosen_program
+            && m.ready[1 - viewer]
+        {
+            m.members[1 - viewer].as_ref().and_then(|p| p.owner.clone())
+        } else {
+            None
+        };
+        RoomStatus {
+            chosen_by,
+            post_game_reveal: m.post_game_reveal,
+            program_id: m.members[1 - viewer]
+                .as_ref()
+                .and_then(|p| p.program_id.clone()),
+            own_deck: m.members[viewer].as_ref().unwrap().deck.clone(),
+            manifest: m.manifest.clone(),
+            generation: m.generation,
+            joined: m.members.each_ref().map(Option::is_some),
+            ready: m.ready,
+            programs: m
+                .members
+                .each_ref()
+                .map(|p| p.as_ref().and_then(|p| p.program.clone())),
+            invite: m.invite.clone(),
+            started: self.state.is_some(),
+            clock: m.clock.view.clone(),
+            time_budget_ms: if !self.ended() && due == Some(viewer) {
+                m.clock.budget()
+            } else {
+                None
+            },
+        }
+    }
+    fn deal(&mut self, seed: u64) -> Result<()> {
+        let m = &self.meta;
+        let game = m.match_game(&self.game, &self.files)?;
+        if m.members.iter().any(Option::is_none) {
+            return Err(INVALID);
+        }
+        let decks = record::deck_ids(m.members.each_ref().map(|m| &m.as_ref().unwrap().deck));
+        self.state = Some(State::new(game, seed, &decks).map_err(|_| INVALID)?);
+        self.record(None);
+        Ok(())
+    }
+    fn confirm(
+        &mut self,
+        viewer: usize,
+        generation: u64,
+        manifest: Manifest,
+        now: u64,
+    ) -> Result<()> {
+        let m = &mut self.meta;
+        if self.state.is_some()
+            || generation != m.generation
+            || manifest != m.manifest
+            || m.members.iter().any(Option::is_none)
+        {
+            return Err(Status::CONFLICT);
+        }
+        m.ready[viewer] = true;
+        m.ready_until.get_or_insert(now + 90_000);
+        if m.ready == [true; 2] {
+            m.clock = Clock::new(m.clock.view.timer, now);
+            m.ready_until = None;
+            m.changed = now;
+            self.deal(u64::from_le_bytes(random()?))?;
+        }
+        Ok(())
+    }
+    fn advance(&mut self, now: u64) -> Result<()> {
+        if self.ended() {
+            return Ok(());
+        }
+        if let Some(state) = &self.state {
+            if let Some(end) = self.meta.clock.advance(state, now) {
+                self.meta.timeout = Some(end);
+                self.meta.changed = now;
+                self.meta.private_revision += 1;
+                self.record(None);
+            }
+        } else if self.meta.ready_until.is_some_and(|limit| now >= limit) {
+            let missed = usize::from(self.meta.ready[0]);
+            self.meta.invite = Some(code()?);
+            self.meta.members[missed] = None;
+            // A rotated code still reserves the program seat, but never
+            // re-advertises an admitted request or a previous person's ID.
+            if missed == 0 {
+                self.meta.target = None;
+            }
+            self.meta.clock = Clock::new(
+                if self.meta.program_seat.is_some() {
+                    Timer::Off
+                } else {
+                    Timer::Store
+                },
+                now,
+            );
+            self.reset(now);
+        }
+        Ok(())
+    }
+    fn record(&mut self, actor: Option<usize>) {
+        let state = self.state.as_ref().unwrap();
+        for (viewer, stream) in self.streams.iter_mut().enumerate() {
+            stream.record(state, viewer, actor == Some(viewer), &self.meta);
+        }
+    }
+    fn play(
+        &mut self,
+        viewer: usize,
+        command: Command,
+        now: u64,
+        recorded_timeout: Option<Timeout>,
+    ) -> Result<Arc<Position>> {
+        let stream = &self.streams[viewer];
+        let fingerprint = digest(json(&command)?);
+        if let Some(original) = stream.receipts.get(&command.id) {
+            if original.fingerprint != fingerprint {
+                return Err(Status::CONFLICT);
+            }
+            return stream.receipt(command.id);
+        }
+        let pos = stream.frames.last().ok_or(Status::CONFLICT)?;
+        if pos.revision != command.revision || pos.finished() {
+            return Err(Status::CONFLICT);
+        }
+        let state = self.state.as_mut().ok_or(Status::CONFLICT)?;
+        match command.decision {
+            Decision::Choose(choice) => {
+                if state.decision_maker() != Some(viewer) {
+                    return Err(Status::FORBIDDEN);
+                }
+                let i = pos
+                    .observation
+                    .view
+                    .legal_choices
+                    .iter()
+                    .position(|c| *c == choice)
+                    .ok_or(INVALID)?;
+                let original = *state.legal_choices().get(i).ok_or(INVALID)?;
+                let before = state.card_places();
+                let turn = state.turn();
+                let shuffled = state
+                    .apply_tracking_shuffles(original)
+                    .map_err(|_| INVALID)?;
+                for stream in &mut self.streams {
+                    stream.refs.forget(&shuffled);
+                }
+                self.meta.timeout =
+                    recorded_timeout.or_else(|| self.meta.clock.after_move(state, turn, before));
+            }
+            Decision::Concede | Decision::Abandon => self.meta.conceded_by = Some(viewer),
+        }
+        self.meta.changed = now;
+        self.meta.private_revision += 1;
+        self.record(Some(viewer));
+        let stream = &mut self.streams[viewer];
+        stream.receipts.insert(
+            command.id,
+            Receipt {
+                command,
+                fingerprint,
+                private_revision: self.meta.private_revision,
+                elapsed_ms: self.meta.clock.view.elapsed_ms,
+                frame: stream.first + stream.frames.len() - 1,
+            },
+        );
+        stream.receipt(command.id)
+    }
+
+    // Shared allowlist for the in-memory referee and the durable online record.
+    fn record_bytes(&self) -> Result<Vec<u8>> {
+        if !self.ended() || self.meta.program_seat.is_none() {
+            return Err(Status::NOT_FOUND);
+        }
+        let meta = &self.meta;
+        let state = self.state.as_ref().ok_or(FULL)?;
+        let mut choices = state.replay().choices.into_iter();
+        let mut receipts = self
+            .streams
+            .iter()
+            .enumerate()
+            .flat_map(|(seat, s)| s.receipts.values().map(move |r| (seat, r)))
+            .collect::<Vec<_>>();
+        receipts.sort_by_key(|(_, r)| r.private_revision);
+        let mut commands = Vec::with_capacity(receipts.len());
+        for (seat, r) in receipts {
+            let engine_choice = match r.command.decision {
+                Decision::Choose(_) => Some(choices.next().ok_or(FULL)?),
+                _ => None,
+            };
+            commands.push(RecordedCommand {
+                revision: r.private_revision,
+                seat,
+                id: r.command.id.to_string(),
+                decision_revision: r.command.revision,
+                elapsed_ms: r.elapsed_ms,
+                decision: r.command.decision,
+                engine_choice,
+            });
+        }
+        if choices.next().is_some() {
+            return Err(FULL);
+        }
+        let decks = meta
+            .members
+            .each_ref()
+            .map(|p| p.as_ref().unwrap().deck.clone());
+        let game = state.game();
+        let card_ids = record::deck_ids(decks.each_ref()).map(|id| {
+            let deck = &game.decks[game.deck_index(id).unwrap()];
+            deck.cards
+                .iter()
+                .map(|&i| game.cards[i].id.clone())
+                .collect()
+        });
+        let body = json(&PostGameRecord {
+            version: 1,
+            manifest: meta.manifest.clone(),
+            timer: meta.clock.view.timer,
+            seed: state.seed().to_string(),
+            decks,
+            card_ids,
+            commands,
+            revision: meta.private_revision,
+            result: self.result().ok_or(FULL)?,
+            final_hash: state.state_hash(),
+        })?;
+        if body.len() > RESPONSE_LIMIT {
+            return Err(FULL);
+        }
+        Ok(body)
+    }
+
+    fn request(&mut self, viewer: usize, req: Request, now: u64) -> Result<Vec<u8>> {
+        let due = self.state.as_ref().and_then(State::decision_maker);
+        self.meta.clock.contact(viewer, now, due);
+        let stream = &self.streams[viewer];
+        match req {
+            Request::Read { .. } => json(&stream.frames.last().map(Arc::as_ref)),
+            Request::Frame { revision, .. } => {
+                if !self.ended() {
+                    return Err(Status::CONFLICT);
+                }
+                json(
+                    stream
+                        .frames
+                        .get(
+                            usize::try_from(revision)
+                                .map_err(|_| INVALID)?
+                                .checked_sub(stream.first)
+                                .ok_or(INVALID)?,
+                        )
+                        .ok_or(INVALID)?
+                        .as_ref(),
+                )
+            }
+            Request::Play { command, .. } => json(self.play(viewer, command, now, None)?.as_ref()),
+            Request::Receipt { id, .. } => json(stream.receipt(id)?.as_ref()),
+            Request::Replace { mut key } => {
+                key.token = token()?;
+                self.meta.members[viewer].as_mut().unwrap().digest = digest(&key.token);
+                json(&key)
+            }
+            Request::Status { .. } => json(&self.status(viewer)),
+            Request::Ready {
+                chosen_program,
+                manifest,
+                generation,
+                ..
+            } => {
+                if let Some(program) = chosen_program {
+                    let m = &mut self.meta;
+                    if m.ready[viewer]
+                        || m.program_seat != Some(1 - viewer)
+                        || m.members[1 - viewer]
+                            .as_ref()
+                            .and_then(|p| p.program_id.as_ref())
+                            != Some(&program)
+                    {
+                        return Err(Status::FORBIDDEN);
+                    }
+                    m.chosen_program = Some(program);
+                }
+                self.confirm(viewer, generation, manifest, now)?;
+                json(&self.status(viewer))
+            }
+            Request::Configure {
+                generation,
+                deck,
+                timer,
+                ..
+            } => {
+                if self.state.is_some() || generation != self.meta.generation {
+                    return Err(Status::CONFLICT);
+                }
+                if matches!(timer,Timer::Custom{minutes} if !(1..=180).contains(&minutes)) {
+                    return Err(INVALID);
+                }
+                self.meta.members[viewer].as_mut().unwrap().deck = deck;
+                self.meta.match_game(&self.game, &self.files)?;
+                self.meta.clock = Clock::new(timer, now);
+                self.reset(now);
+                json(&self.status(viewer))
+            }
+            Request::Programs
+            | Request::ProgramInvites
+            | Request::CancelInvite { .. }
+            | Request::RoomManifest { .. }
+            | Request::Enter { .. }
+            | Request::Rematch { .. }
+            | Request::Download { .. }
+            | Request::History { .. }
+            | Request::PostGameRecord { .. }
+            | Request::Replay { .. } => unreachable!(),
+        }
+    }
+}
+
+fn json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    serde_json::to_vec(value).map_err(|_| FULL)
+}
+
+#[derive(Clone)]
+struct Receipt {
+    command: Command,
+    fingerprint: [u8; 32],
+    private_revision: u64,
+    elapsed_ms: u64,
+    frame: usize,
+}
+
+#[derive(Clone)]
+enum Gate {
+    #[cfg(test)]
+    Fixture(Vec<String>),
+    Local {
+        invite: String,
+    },
+    Closed,
+    Accounts(Arc<tcggym_accounts::Verifier>),
+    #[cfg(all(debug_assertions, room_dev))]
+    LoopbackTest,
+}
+
+impl Gate {
+    fn testing(&self) -> bool {
+        match self {
+            #[cfg(all(debug_assertions, room_dev))]
+            Self::LoopbackTest => true,
+            #[cfg(test)]
+            Self::Fixture(_) => true,
+            _ => false,
+        }
+    }
+
+    async fn admit(&self, bearer: Option<&str>) -> Result<Option<String>> {
+        use tcggym_accounts::{Error, Feature};
+        match self {
+            Self::Local { .. } if bearer.is_none() => Ok(None),
+            Self::Local { .. } | Self::Closed => Err(Status::UNAUTHORIZED),
+            #[cfg(test)]
+            Self::Fixture(ids) => bearer
+                .and_then(|s| s.strip_prefix("fixture-"))
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| ids.get(n))
+                .cloned()
+                .map(Some)
+                .ok_or(Status::UNAUTHORIZED),
+            Self::Accounts(verifier) => verifier
+                .authorize(bearer.ok_or(Status::UNAUTHORIZED)?, Feature::Online)
+                .await
+                .map(Some)
+                .map_err(|e| match e {
+                    // The account service is down: report trouble, not busy.
+                    Error::Unavailable => {
+                        alerts::note(alerts::Kind::Accounts);
+                        Status::BAD_GATEWAY
+                    }
+                    _ => Status::UNAUTHORIZED,
+                }),
+            #[cfg(all(debug_assertions, room_dev))]
+            Self::LoopbackTest if bearer.is_none() => Ok(None),
+            #[cfg(all(debug_assertions, room_dev))]
+            Self::LoopbackTest => Err(Status::UNAUTHORIZED),
+        }
+    }
+}
+
+impl Request {
+    fn key(&self) -> Option<&Key> {
+        match self {
+            Self::CancelInvite { key }
+            | Self::Status { key }
+            | Self::Configure { key, .. }
+            | Self::Ready { key, .. }
+            | Self::Read { key }
+            | Self::Frame { key, .. }
+            | Self::Receipt { key, .. }
+            | Self::Replace { key }
+            | Self::Play { key, .. }
+            | Self::Rematch { key } => Some(key),
+            Self::Programs
+            | Self::ProgramInvites
+            | Self::RoomManifest { .. }
+            | Self::Enter { .. }
+            | Self::Download { .. }
+            | Self::History { .. }
+            | Self::Replay { .. }
+            | Self::PostGameRecord { .. } => None,
+        }
+    }
+}
+
+struct Budget {
+    start: Instant,
+    left: usize,
+    limit: usize,
+}
+impl Budget {
+    fn take(&mut self) -> Result<()> {
+        if self.start.elapsed() >= Duration::from_secs(1) {
+            self.start = Instant::now();
+            self.left = self.limit;
+        }
+        // The shared budget is server capacity, not one player's rate.
+        self.left = self
+            .left
+            .checked_sub(1)
+            .ok_or_else(|| alerts::busy(alerts::Kind::Connections))?;
+        Ok(())
+    }
+}
+
+struct Catalog {
+    game: Arc<Game>,
+    files: PackFiles,
+    original: bool,
+}
+
+#[derive(Clone)]
+pub struct Server {
+    gate: Gate,
+    start: Instant,
+    base: u64,
+    store: Option<Arc<store::Store>>,
+    catalogs: Arc<Vec<Catalog>>,
+    rooms: Arc<AsyncMutex<HashMap<String, Room>>>,
+    budget: Arc<Mutex<Budget>>,
+    line: Arc<Mutex<capacity::Line>>,
+    metrics: Arc<Mutex<capacity::Metrics>>,
+    hosted: bool,
+    max_rooms: usize,
+    connections: usize,
+    auth_slots: Arc<Semaphore>,
+    in_flight: Arc<Semaphore>,
+    idle: Duration,
+}
+
+/// The same pinned release used by the desktop.
+pub fn one_piece_test_files() -> std::result::Result<Vec<(String, String)>, String> {
+    Ok(tcggym_app::ONEPIECE_FILES
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect())
+}
+
+/// Every card release in `dir`, verified. Any invalid entry is an error naming it.
+pub fn card_releases(
+    dir: &std::path::Path,
+    key: &tcggym_app::cards::PublicKey,
+) -> std::result::Result<Vec<tcggym_app::cards::Cards>, String> {
+    let releases = tcggym_app::cards::read_releases(dir, key, env!("CARGO_PKG_VERSION")).map_err(|bad| {
+        let (path, error) = &bad[0];
+        format!("Invalid card release {}: {error}", path.display())
+    })?;
+    if releases.is_empty() {
+        return Err(format!("No card releases in {}.", dir.display()));
+    }
+    Ok(releases)
+}
+
+/// Each rules version alone and with each card release, through the same combine as the desktop,
+/// so `pack_hash` and the room Manifest agree. An operator-supplied catalog with the same version wins.
+pub fn with_cards(
+    rules: Vec<Vec<(String, String)>>,
+    cards: &[tcggym_app::cards::Cards],
+) -> std::result::Result<Vec<Vec<(String, String)>>, String> {
+    let version = |files: &[(String, String)]| {
+        files
+            .iter()
+            .find(|(p, _)| p == "manifest.json")
+            .and_then(|(_, m)| serde_json::from_str::<serde_json::Value>(m).ok())
+            .and_then(|m| m["pack_version"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let all: Vec<Vec<(String, String)>> = rules
+        .into_iter()
+        .map(|mut files| {
+            // Match the desktop archive reader for unpacked releases.
+            for (name, _) in &mut files {
+                if let Some(path) = name.strip_prefix("test-cards/") {
+                    *name = path.to_owned();
+                }
+            }
+            files
+        })
+        .collect();
+    let mut combined = Vec::new();
+    for files in all.iter().filter(|f| !version(f).contains('+')) {
+        for release in cards {
+            // Like the desktop: a combination below `min_rules` or one that doesn't load is skipped, not fatal.
+            match release.combine(files) {
+                Ok(Some(files)) if Game::load(&files).is_ok() => {
+                    if !all.iter().any(|f| version(f) == version(&files)) {
+                        combined.push(files);
+                    }
+                }
+                Ok(None) => eprintln!(
+                    "card release {} needs newer rules than {}; skipped",
+                    release.manifest.version,
+                    version(files)
+                ),
+                _ => eprintln!(
+                    "card release {} does not load with rules {}; skipped",
+                    release.manifest.version,
+                    version(files)
+                ),
+            }
+        }
+    }
+    Ok(all.into_iter().chain(combined).collect())
+}
+
+impl Server {
+    /// The pinned rules, plus releases the operator unpacked (`TCGGYM_ROOM_PACKS`), each alone and
+    /// combined with every public card release under `TCGGYM_CARD_RELEASES` (`<V>/{signed.json, cards.tar}`,
+    /// verified with the app's pinned key). A bad card release stops the start.
+    pub fn public_packs() -> std::result::Result<Self, String> {
+        let mut versions = vec![one_piece_test_files()?];
+        // Only the operator can specify previously verified, unpacked releases.
+        if let Some(paths) = std::env::var_os("TCGGYM_ROOM_PACKS").filter(|s| !s.is_empty()) {
+            for path in std::env::split_paths(&paths) {
+                versions.push(tcggym_app::files::read_pack_files(&path)?);
+            }
+        }
+        let cards = match std::env::var_os("TCGGYM_CARD_RELEASES").filter(|s| !s.is_empty()) {
+            Some(dir) => card_releases(std::path::Path::new(&dir), &tcggym_app::cards::pinned_key()?)?,
+            None => Vec::new(),
+        };
+        Self::from_catalogs(with_cards(versions, &cards)?)
+    }
+
+    /// Inputs come from the host's trusted installation, never the seat API.
+    /// Keep the bytes and their compiled game together for the referee's lifetime.
+    pub fn from_catalogs(
+        versions: impl IntoIterator<Item = Vec<(String, String)>>,
+    ) -> std::result::Result<Self, String> {
+        let mut catalogs = Vec::new();
+        for mut files in versions {
+            // Match the desktop archive reader for unpacked releases.
+            for (name, _) in &mut files {
+                if let Some(path) = name.strip_prefix("test-cards/") {
+                    *name = path.to_owned();
+                }
+            }
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            if files.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                return Err("Duplicate file in game release.".into());
+            }
+            let game = Game::load(&files).map_err(|e| e.to_string())?;
+            if game.ruleset.players != 2 {
+                return Err("Expected a two-seat game.".into());
+            }
+            let manifest = Manifest::new(&game);
+            if catalogs.iter().any(|c: &Catalog| manifest.matches(&c.game)) {
+                return Err("Duplicate game catalog.".into());
+            }
+            let formats: Vec<_> = game
+                .formats
+                .iter()
+                .filter(|f| f.effective_on.is_some() && Some(&f.id) != manifest.format.as_ref())
+                .map(|f| f.id.clone())
+                .collect();
+            let files = Arc::new(files);
+            catalogs.push(Catalog {
+                game: Arc::new(game),
+                files: files.clone(),
+                original: true,
+            });
+            for id in formats {
+                let variant = for_format(&files, Some(&id))?;
+                let game = Game::load(&variant).map_err(|e| e.to_string())?;
+                catalogs.push(Catalog {
+                    game: Arc::new(game),
+                    files: Arc::new(variant),
+                    original: false,
+                });
+            }
+        }
+        if catalogs.is_empty() {
+            return Err("No games installed.".into());
+        }
+        Ok(Self {
+            gate: Gate::Closed,
+            start: Instant::now(),
+            base: 0,
+            store: None,
+            catalogs: Arc::new(catalogs),
+            rooms: Arc::default(),
+            line: Default::default(),
+            metrics: Default::default(),
+            hosted: false,
+            max_rooms: 64,
+            connections: 32,
+            auth_slots: Arc::new(Semaphore::new(24)),
+            in_flight: Arc::new(Semaphore::new(32)),
+            idle: IDLE,
+            budget: Arc::new(Mutex::new(Budget {
+                start: Instant::now(),
+                left: 128,
+                limit: 128,
+            })),
+        })
+    }
+
+    fn catalog(&self, required: &Manifest) -> Option<&Catalog> {
+        self.catalogs.iter().find(|c| required.matches(&c.game))
+    }
+
+    pub fn matching_game(&self, required: &Manifest) -> Option<Arc<Game>> {
+        self.catalog(required).map(|c| c.game.clone())
+    }
+
+    /// A bare pack ID is safe only when it resolves to a single installed game.
+    pub fn game(&self, pack: &str) -> Option<&Game> {
+        let mut found = self
+            .catalogs
+            .iter()
+            .filter(|c| c.original && c.game.manifest.pack_id == pack);
+        let one = found.next()?;
+        found.next().is_none().then_some(&one.game)
+    }
+
+    pub fn verified(mut self, project: tcggym_accounts::Project) -> Self {
+        assert!(self.store.is_none());
+        self.gate = Gate::Accounts(Arc::new(tcggym_accounts::Verifier::new(project)));
+        self
+    }
+
+    #[cfg(all(debug_assertions, room_dev))]
+    pub fn loopback_test(mut self) -> Self {
+        assert!(self.store.is_none());
+        self.gate = Gate::LoopbackTest;
+        self
+    }
+
+    /// Explicit opt-in only after account verification and a real writer lock.
+    pub fn hosted(mut self, max_rooms: usize, connections: usize) -> std::io::Result<Self> {
+        if !matches!(self.gate, Gate::Accounts(_))
+            || self.store.is_none()
+            || !(1..=250).contains(&max_rooms)
+            || !(32..=512).contains(&connections)
+        {
+            return Err(std::io::Error::other("Invalid hosted room configuration."));
+        }
+        self.hosted = true;
+        Ok(self.limits(max_rooms, connections))
+    }
+
+    /// Developer load tests only: hosted room, socket and request limits
+    /// on a loopback test referee.
+    #[cfg(all(debug_assertions, room_dev))]
+    pub fn loopback_limits(
+        self,
+        max_rooms: usize,
+        connections: usize,
+        requests: Option<usize>,
+    ) -> Self {
+        assert!(self.gate.testing() && self.store.is_some());
+        let server = self.limits(max_rooms, connections);
+        if let Some(limit) = requests {
+            *server.budget.lock().unwrap() = Budget {
+                start: Instant::now(),
+                left: limit,
+                limit,
+            };
+        }
+        server
+    }
+
+    fn limits(mut self, max_rooms: usize, connections: usize) -> Self {
+        self.in_flight = Arc::new(Semaphore::new(connections));
+        self.max_rooms = max_rooms;
+        self.connections = connections;
+        // Two positions and two status polls every 750ms, plus moves and retries.
+        let limit = (max_rooms * 8).max(512);
+        self.budget = Arc::new(Mutex::new(Budget {
+            start: Instant::now(),
+            left: limit,
+            limit,
+        }));
+        self
+    }
+
+    fn now(&self) -> u64 {
+        self.base + self.start.elapsed().as_millis() as u64
+    }
+
+    async fn persist(&self, id: &str, prior: Option<&Room>, room: &Room, now: u64) -> Result<()> {
+        if let Some(store) = &self.store {
+            let start = Instant::now();
+            let result = store.commit(id, prior, room, now).await;
+            if self.hosted {
+                self.metrics.lock().unwrap().write(start, result.is_ok());
+            }
+            // A failed save is trouble, not capacity: the desktop says so.
+            result.map_err(|_| Status::INTERNAL_SERVER_ERROR)?;
+        }
+        Ok(())
+    }
+
+    async fn tick(&self) -> Result<()> {
+        let mut rooms = self.rooms.lock().await;
+        let now = self.now();
+        let occupied = !rooms.is_empty();
+        // A room with a change in flight is left for the next tick. A request
+        // that takes the turn later must wait for this lock before reading.
+        let busy: std::collections::HashSet<String> = rooms
+            .iter()
+            .filter(|(_, r)| r.turn.try_lock().is_err())
+            .map(|(id, _)| id.clone())
+            .collect();
+        // Keep a small number of recently completed seat sessions hot.
+        // The durable log can reconstitute an evicted session on demand.
+        if self.store.is_some() {
+            let mut done: Vec<_> = rooms
+                .iter()
+                .filter(|(id, r)| r.ended() && !busy.contains(*id))
+                .map(|(id, r)| (r.meta.changed, id.clone()))
+                .collect();
+            done.sort_unstable();
+            for (_, id) in done.iter().rev().skip(8) {
+                rooms.remove(id);
+            }
+        }
+        let mut abandoned = Vec::new();
+        let mut active = Vec::new();
+        for (id, room) in rooms.iter_mut() {
+            if busy.contains(id) {
+                continue;
+            }
+            if room.expired(now) {
+                if room.state.is_none() {
+                    abandoned.push(id.as_str());
+                }
+            } else if !room.ended() && (room.state.is_some() || room.meta.ready_until.is_some()) {
+                let mut next = room.clone();
+                next.advance(now)?;
+                if next.ended() || next.meta.generation != room.meta.generation {
+                    self.persist(id, Some(room), &next, now).await?;
+                } else {
+                    active.push((id.as_str(), json(&next.meta)?, next.meta.private_revision));
+                }
+                *room = next;
+            }
+        }
+        if let Some(store) = &self.store {
+            if store.closed() {
+                return Err(FULL);
+            }
+            if occupied || store.has_recovered_sessions() {
+                store
+                    .checkpoint(&active, &abandoned, now)
+                    .await
+                    .map_err(|_| FULL)?;
+            }
+        }
+        rooms.retain(|id, room| !room.expired(now) || busy.contains(id));
+        Ok(())
+    }
+
+    /// Take the turn of every room this request may change, in a fixed order,
+    /// before it reads them. A finished room is restored first so that all
+    /// requests for it share one turn.
+    async fn turns(&self, request: &Request) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>> {
+        let mut rooms = self.rooms.lock().await;
+        let now = self.now();
+        let mut ids = Vec::new();
+        if let Some(key) = request.key() {
+            if let Some(store) = &self.store
+                && !rooms.contains_key(&key.code)
+            {
+                if store.closed() {
+                    return Err(FULL);
+                }
+                // Never deserialize a stranger's replay just because a
+                // caller knows a room code.
+                let mut room = store.for_key(self, key, now).await?;
+                if self.hosted {
+                    room.compact();
+                }
+                rooms.insert(key.code.clone(), room);
+            }
+            ids.push(key.code.clone());
+            if let Request::Rematch { key } = request
+                && let Some(old) = rooms.get(&key.code)
+            {
+                ids.push(old.meta.rematch_code.clone());
+            }
+        }
+        if let Request::Enter {
+            code: Some(invite), ..
+        } = request
+            && let Some((id, _)) = rooms
+                .iter()
+                .find(|(_, r)| r.meta.invite.as_ref() == Some(invite) && !r.expired(now))
+        {
+            ids.push(id.clone());
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let turns: Vec<_> = ids
+            .iter()
+            .filter_map(|id| rooms.get(id))
+            .map(|r| r.turn.clone())
+            .collect();
+        drop(rooms);
+        let mut held = Vec::with_capacity(turns.len());
+        for turn in turns {
+            held.push(turn.lock_owned().await);
+        }
+        Ok(held)
+    }
+
+    async fn handle(&self, request: Request, owner: Option<String>) -> Result<Vec<u8>> {
+        if let Gate::Local { invite } = &self.gate {
+            match &request {
+                Request::Enter {
+                    code: Some(code),
+                    program: Some(_),
+                    ..
+                } if code == invite => {}
+                Request::Enter { .. }
+                | Request::Rematch { .. }
+                | Request::History { .. }
+                | Request::Download { .. }
+                | Request::Replay { .. } => return Err(Status::FORBIDDEN),
+                Request::PostGameRecord { code, key } => {
+                    return self.local_record(code, key.as_ref()).await;
+                }
+                _ => {}
+            }
+        }
+        if matches!(request, Request::ProgramInvites | Request::Programs) {
+            let account = owner.as_ref().ok_or(Status::UNAUTHORIZED)?;
+            let store = self.store.as_ref().ok_or(Status::FORBIDDEN)?;
+            if matches!(request, Request::Programs) {
+                return json(&store.programs().await?);
+            }
+            let program = store.program(account).await?.ok_or(Status::FORBIDDEN)?;
+            let rooms = self.rooms.lock().await;
+            let now = self.now();
+            let mut list = rooms
+                .values()
+                .filter_map(|r| {
+                    let t = r.meta.target.as_ref()?;
+                    let code = r.meta.invite.as_ref()?;
+                    let person = r.meta.members[0].as_ref()?.owner.as_ref()?;
+                    (t.pending
+                        && t.account == *account
+                        && t.id == program
+                        && t.person == *person
+                        && r.meta.members[1].is_none()
+                        && !r.expired(now))
+                    .then_some((t.created, code, person, &r.meta.manifest))
+                })
+                .collect::<Vec<_>>();
+            list.sort_unstable_by_key(|&(created, code, ..)| (created, code));
+            return json(
+                &list
+                    .into_iter()
+                    .take(25)
+                    .map(|(_, code, person, m)| ProgramInvite {
+                        code: code.clone(),
+                        public_id: person.clone(),
+                        manifest: m.clone(),
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if let Request::PostGameRecord { code, key } = &request {
+            let owner = owner.ok_or(Status::UNAUTHORIZED)?;
+            return self
+                .store
+                .as_ref()
+                .ok_or(FULL)?
+                .record(self, code, key.as_ref(), &owner)
+                .await;
+        }
+        if matches!(
+            request,
+            Request::History { .. } | Request::Download { .. } | Request::Replay { .. }
+        ) {
+            let owner = owner.ok_or(Status::UNAUTHORIZED)?;
+            return self
+                .store
+                .as_ref()
+                .ok_or(FULL)?
+                .archive(self, request, &owner)
+                .await;
+        }
+        let _turns = self.turns(&request).await?;
+        let mut rooms = self.rooms.lock().await;
+        let now = self.now();
+        if self.store.as_ref().is_some_and(|s| s.closed()) {
+            return Err(FULL);
+        }
+        let mut target = None;
+        let (id, mut room, seat, mut member) = match request {
+            Request::CancelInvite { key } => {
+                let room = rooms.get(&key.code).ok_or(Status::NOT_FOUND)?;
+                if room.seat(&key)? != 0 || room.meta.target.is_none() || room.state.is_some() {
+                    return Err(Status::FORBIDDEN);
+                }
+                self.store
+                    .as_ref()
+                    .ok_or(FULL)?
+                    .checkpoint(&[], &[&key.code], now)
+                    .await
+                    .map_err(|_| FULL)?;
+                rooms.remove(&key.code);
+                return json(&());
+            }
+            Request::RoomManifest { code } => {
+                let room = rooms
+                    .values()
+                    .find(|r| r.meta.invite.as_ref() == Some(&code) && !r.expired(now))
+                    .ok_or(Status::NOT_FOUND)?;
+                return json(&room.meta.manifest);
+            }
+            Request::Enter {
+                requested_program,
+                has_program_seat,
+                post_game_reveal,
+                manifest,
+                deck,
+                code: invite,
+                program,
+            } => {
+                let catalog = self.catalog(&manifest).ok_or(INVALID)?;
+                if let Some(b) = &program {
+                    for label in [&b.program_name, &b.level] {
+                        if label.is_empty()
+                            || label.len() > 48
+                            || !label
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b" ._-".contains(&c))
+                        {
+                            return Err(INVALID);
+                        }
+                    }
+                }
+                let program_id = match (&self.store, &owner) {
+                    (Some(store), Some(id)) => store.program(id).await?,
+                    _ => None,
+                };
+                if program_id.is_some() && program.is_none() {
+                    return Err(Status::FORBIDDEN);
+                }
+                if let Some(id) = requested_program {
+                    if invite.is_some()
+                        || !has_program_seat
+                        || program.is_some()
+                        || program_id.is_some()
+                    {
+                        return Err(Status::FORBIDDEN);
+                    }
+                    let person = owner.clone().ok_or(Status::UNAUTHORIZED)?;
+                    let account = self
+                        .store
+                        .as_ref()
+                        .ok_or(Status::FORBIDDEN)?
+                        .program_account(&id)
+                        .await?;
+                    target = Some(Target {
+                        id,
+                        account,
+                        person,
+                        created: now,
+                        pending: true,
+                    });
+                }
+                let mut member = Member {
+                    program_id,
+                    owner,
+                    digest: [0; 32],
+                    deck,
+                    program,
+                };
+                if let Some(invite) = invite {
+                    let (id, room) = rooms
+                        .iter()
+                        .find(|(_, r)| r.meta.invite.as_ref() == Some(&invite) && !r.expired(now))
+                        .ok_or(Status::NOT_FOUND)?;
+                    // The turn taken for this invite is held, so the room
+                    // cannot be free here unless it is a different room.
+                    if room.turn.try_lock().is_ok() {
+                        return Err(Status::CONFLICT);
+                    }
+                    if post_game_reveal.is_some()
+                        || (has_program_seat && room.meta.program_seat.is_none())
+                    {
+                        return Err(Status::CONFLICT);
+                    }
+                    if room.meta.manifest != manifest {
+                        return Err(Status::CONFLICT);
+                    }
+                    let seat = room
+                        .meta
+                        .members
+                        .iter()
+                        .position(Option::is_none)
+                        .ok_or(Status::CONFLICT)?;
+                    if matches!(self.gate, Gate::Local { .. }) {
+                        // The two clients can compare this ID after the invitation is consumed.
+                        member.program_id = Some(id.clone());
+                    }
+                    (id.clone(), room.clone(), seat, member)
+                } else {
+                    let id = code()?;
+                    if rooms.contains_key(&id) {
+                        return Err(FULL);
+                    }
+                    (
+                        id.clone(),
+                        Room::new(
+                            catalog.game.clone(),
+                            catalog.files.clone(),
+                            manifest,
+                            Some(id),
+                            if member.program.is_some() {
+                                Some(0)
+                            } else {
+                                has_program_seat.then_some(1)
+                            },
+                            post_game_reveal.unwrap_or(true),
+                            now,
+                        )?,
+                        0,
+                        member,
+                    )
+                }
+            }
+            Request::Rematch { key } => {
+                let old = rooms.get(&key.code).ok_or(Status::NOT_FOUND)?;
+                let seat = old.seat(&key)?;
+                let member = old.meta.members[seat].clone().unwrap();
+                if owner != member.owner {
+                    return Err(Status::FORBIDDEN);
+                }
+                if !old.ended() {
+                    return Err(Status::CONFLICT);
+                }
+                let id = old.meta.rematch_code.clone();
+                let room = match rooms.get(&id) {
+                    Some(room)
+                        if room.meta.manifest == old.meta.manifest
+                            && room.meta.program_seat == old.meta.program_seat =>
+                    {
+                        room.clone()
+                    }
+                    Some(_) => return Err(Status::CONFLICT),
+                    None => Room::new(
+                        old.game.clone(),
+                        old.files.clone(),
+                        old.meta.manifest.clone(),
+                        None,
+                        old.meta.program_seat,
+                        old.meta.post_game_reveal,
+                        now,
+                    )?,
+                };
+                (id, room, seat, member)
+            }
+            other => {
+                let key = other.key().ok_or(INVALID)?;
+                let id = key.code.clone();
+                let room = rooms
+                    .get_mut(&id)
+                    .filter(|r| !r.expired(now))
+                    .ok_or(Status::NOT_FOUND)?;
+                let viewer = room.seat(key)?;
+                if self.hosted
+                    && let Some(frame) = room.old_reply(viewer, &other)?
+                {
+                    let ended = room.ended();
+                    drop(rooms);
+                    return self
+                        .store
+                        .as_ref()
+                        .ok_or(FULL)?
+                        .old_reply(self, &id, viewer, frame, ended)
+                        .await;
+                }
+                if matches!(
+                    other,
+                    Request::Ready {
+                        chosen_program: Some(_),
+                        ..
+                    }
+                ) && !matches!(self.gate, Gate::Local { .. })
+                    && (owner.is_none()
+                        || room.meta.members[viewer].as_ref().unwrap().owner != owner)
+                {
+                    return Err(Status::FORBIDDEN);
+                }
+                let mut next = room.clone();
+                next.advance(now)?;
+                // Expiry and timeout win even if the incoming action is stale.
+                if next.ended() != room.ended() || next.meta.generation != room.meta.generation {
+                    let prior = room.clone();
+                    drop(rooms);
+                    self.persist(&id, Some(&prior), &next, now).await?;
+                    rooms = self.rooms.lock().await;
+                    let room = rooms.get_mut(&id).ok_or(FULL)?;
+                    *room = next.clone();
+                    room.seat(key)?;
+                }
+                if let Gate::Local { invite } = &self.gate
+                    && next.meta.invite.as_ref().is_some_and(|s| s != invite)
+                {
+                    return Err(Status::NOT_FOUND);
+                }
+                let read = matches!(
+                    other,
+                    Request::Read { .. }
+                        | Request::Status { .. }
+                        | Request::Frame { .. }
+                        | Request::Receipt { .. }
+                );
+                let body = next.request(viewer, other, now)?;
+                if body.len() > RESPONSE_LIMIT {
+                    return Err(FULL);
+                }
+                // Publish only after the commit. The turn keeps this room
+                // unchanged meanwhile, while other rooms read and commit.
+                if !read {
+                    let prior = rooms.get(&id).ok_or(FULL)?.clone();
+                    drop(rooms);
+                    self.persist(&id, Some(&prior), &next, now).await?;
+                    rooms = self.rooms.lock().await;
+                }
+                if self.hosted {
+                    next.compact();
+                }
+                *rooms.get_mut(&id).ok_or(FULL)? = next;
+                return Ok(body);
+            }
+        };
+        if !rooms.contains_key(&id) {
+            // Only waiting and unfinished rooms hold a slot. Finished rooms
+            // stay in memory briefly for replies; expired lobbies are
+            // already abandoned and are removed at the next tick.
+            let active = rooms
+                .values()
+                .filter(|r| !r.ended() && !r.expired(now))
+                .count();
+            let free = if self.hosted && capacity::pressure() {
+                0
+            } else {
+                self.max_rooms.saturating_sub(active)
+            };
+            if self.hosted {
+                // Only a new room reaches this point, never a join.
+                limits::open_rooms(&rooms, &member, now)?;
+                self.line.lock().map_err(|_| FULL)?.offer(
+                    member.owner.as_deref().ok_or(Status::UNAUTHORIZED)?,
+                    now,
+                    free,
+                )?;
+            } else if free == 0 {
+                return Err(FULL);
+            }
+        }
+        let token = token()?;
+        member.digest = digest(&token);
+        room.join(seat, member, now)?;
+        if target.is_some() {
+            room.meta.target = target;
+        }
+        self.persist(&id, rooms.get(&id), &room, now).await?;
+        rooms.insert(id.clone(), room);
+        json(&Admission {
+            key: Key { code: id, token },
+            seat,
+        })
+    }
+
+    async fn receive(&self, req: hyper::Request<Incoming>) -> Result<Vec<u8>> {
+        if self.hosted && req.method() == hyper::Method::GET && req.uri() == "/healthz" {
+            return if self.store.as_ref().is_some_and(|s| !s.closed()) {
+                Ok(b"true".to_vec())
+            } else {
+                Err(FULL)
+            };
+        }
+        self.budget.lock().map_err(|_| FULL)?.take()?;
+        if req.method() != hyper::Method::POST
+            || req.uri() != PATH
+            || req.headers().contains_key("origin")
+            || req
+                .headers()
+                .get("content-type")
+                .is_none_or(|h| h != "application/json")
+        {
+            return Err(Status::BAD_REQUEST);
+        }
+        let (head, body) = req.into_parts();
+        let bytes = Limited::new(body, REQUEST_LIMIT)
+            .collect()
+            .await
+            .map_err(|_| Status::PAYLOAD_TOO_LARGE)?
+            .to_bytes();
+        let request = serde_json::from_slice(&bytes).map_err(|_| Status::BAD_REQUEST)?;
+        // Reserve space for active seats. Do not queue more admissions or
+        // replay reconstruction work behind a full set of pending writes.
+        if self.hosted
+            && matches!(
+                request,
+                Request::Enter { .. }
+                    | Request::RoomManifest { .. }
+                    | Request::Rematch { .. }
+                    | Request::Download { .. }
+                    | Request::PostGameRecord { .. }
+                    | Request::Replay { .. }
+            )
+            && self.in_flight.available_permits() < self.connections / 4
+        {
+            return Err(alerts::busy(alerts::Kind::Connections));
+        }
+        let owner = if matches!(
+            request,
+            Request::ProgramInvites
+                | Request::Programs
+                | Request::RoomManifest { .. }
+                | Request::Enter { .. }
+                | Request::Rematch { .. }
+                | Request::Download { .. }
+                | Request::History { .. }
+                | Request::PostGameRecord { .. }
+                | Request::Ready {
+                    chosen_program: Some(_),
+                    ..
+                }
+                | Request::Replay { .. }
+        ) {
+            let bearer = head
+                .headers
+                .get("authorization")
+                .map(|h| {
+                    h.to_str()
+                        .ok()
+                        .and_then(|s| s.strip_prefix("Bearer "))
+                        .ok_or(Status::UNAUTHORIZED)
+                })
+                .transpose()?;
+            let _permit = if self.hosted {
+                limits::per_ip(&head.headers, self.now())?;
+                Some(
+                    self.auth_slots
+                        .try_acquire()
+                        .map_err(|_| alerts::busy(alerts::Kind::Connections))?,
+                )
+            } else {
+                None
+            };
+            tokio::time::timeout(ACCOUNT_TIME, self.gate.admit(bearer))
+                .await
+                .map_err(|_| {
+                    alerts::note(alerts::Kind::Accounts);
+                    Status::BAD_GATEWAY
+                })??
+        } else {
+            None
+        };
+        // A timed-out socket must not cancel an in-flight commit between
+        // the database acknowledgement and publishing its in-memory state.
+        let server = self.clone();
+        let permit = self
+            .in_flight
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| alerts::busy(alerts::Kind::Connections))?;
+        let body = tokio::spawn(async move {
+            let _permit = permit;
+            server.handle(request, owner).await
+        })
+        .await
+        .map_err(|_| FULL)??;
+        if body.len() > RESPONSE_LIMIT {
+            return Err(FULL);
+        }
+        Ok(body)
+    }
+
+    pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
+        if self.store.is_none() {
+            return Err(std::io::Error::other("Room storage is required."));
+        }
+        self.listen(listener).await
+    }
+
+    /// The desktop IPC test has no storage. Never used by the referee binary.
+    #[cfg(all(debug_assertions, room_dev))]
+    pub async fn serve_fixture(self, listener: TcpListener) -> std::io::Result<()> {
+        if !self.gate.testing() {
+            return Err(std::io::Error::other("Fixture gate required."));
+        }
+        self.listen(listener).await
+    }
+
+    async fn listen(self, listener: TcpListener) -> std::io::Result<()> {
+        if !self.hosted && listener.local_addr()?.ip() != Ipv4Addr::LOCALHOST {
+            return Err(std::io::Error::other("Loopback only."));
+        }
+        let slots = Arc::new(Semaphore::new(self.connections));
+        let mut report = Instant::now();
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            while connections.try_join_next().is_some() {}
+            let (socket, _) = tokio::select! {
+                result=listener.accept()=>result?,
+                _ = interval.tick() => {
+                    self.tick().await.map_err(|_| std::io::Error::other("Room checkpoint failed."))?;
+                    if self.hosted && report.elapsed()>=Duration::from_secs(5) {
+                        let rooms=self.rooms.lock().await.values().filter(|r| !r.ended()).count();
+                        let mut metrics=self.metrics.lock().unwrap();
+                        if rooms>0 || metrics.requests>1 || metrics.rejected>0 { metrics.report(rooms); }
+                        report=Instant::now();
+                    }
+                    if matches!(self.gate, Gate::Local { .. }) && self.rooms.lock().await.is_empty() {
+                        return Ok(());
+                    }
+                    continue;
+                }
+            };
+            let Ok(permit) = slots.clone().try_acquire_owned() else {
+                let _=socket.try_write(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 60\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                self.metrics.lock().unwrap().rejected += 1;
+                alerts::note(alerts::Kind::Connections);
+                continue;
+            };
+            let server = self.clone();
+            if self.hosted {
+                let mut counters = self.metrics.lock().unwrap();
+                counters.peak = counters
+                    .peak
+                    .max(self.connections - slots.available_permits());
+            }
+            // Reuse connections while sockets are plentiful. Near the cap,
+            // answer once and close, so idle connections never crowd out
+            // players who need a new one.
+            let reuse = slots.available_permits() >= self.connections / 4;
+            connections.spawn(async move {
+                let _permit = permit;
+                let service = service_fn(|request| async {
+                    // A commit finishes in its own task even if this reply
+                    // times out, and a retry finds its receipt.
+                    let (status, body) =
+                        match tokio::time::timeout(REQUEST_TIME, server.receive(request)).await {
+                            Ok(Ok(body)) => (Status::OK, body),
+                            Ok(Err(status)) => (status, vec![]),
+                            Err(_) => (FULL, vec![]),
+                        };
+                    if server.hosted {
+                        let mut counters = server.metrics.lock().unwrap();
+                        counters.requests += 1;
+                        counters.rejected += usize::from(!status.is_success());
+                    }
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(status)
+                            .header("Content-Type", "application/json")
+                            .header("Cache-Control", "no-store")
+                            .body(Full::new(Bytes::from(body)))
+                            .unwrap(),
+                    )
+                });
+                // The header timer also closes an idle reused connection.
+                let conn = http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(if reuse { server.idle } else { REQUEST_TIME })
+                    .max_buf_size(16384)
+                    .max_headers(32)
+                    .keep_alive(reuse)
+                    .serve_connection(TokioIo::new(socket), service);
+                if reuse {
+                    let _ = conn.await;
+                } else {
+                    let _ = tokio::time::timeout(REQUEST_TIME, conn).await;
+                }
+            });
+        }
+    }
+}
+
+#[cfg(all(test, room_dev, debug_assertions))]
+mod tests;

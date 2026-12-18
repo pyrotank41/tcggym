@@ -1,0 +1,66 @@
+{
+  "id": "TC-R07",
+  "block": "4",
+  "name": "Hexer",
+  "kind": "character",
+  "stats": {
+    "cost": 2,
+    "power": 2000,
+    "counter": 1000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [
+    "Crew"
+  ],
+  "effects": [
+    {
+      "trigger": "on-attack",
+      "conditions": [
+        {
+          "cond": "attached",
+          "op": ">=",
+          "value": 2
+        }
+      ],
+      "actions": [
+        {
+          "block": "grant-flag",
+          "flag": "cannot-block",
+          "target": "chosen",
+          "filter": {
+            "side": "opponent",
+            "zone": "character",
+            "flags": {
+              "any": [
+                "blocker"
+              ]
+            },
+            "stats": [
+              {
+                "stat": "power",
+                "op": ">=",
+                "value": 5000
+              }
+            ]
+          },
+          "chooser": "all",
+          "duration": "until-end-of-battle"
+        }
+      ]
+    },
+    {
+      "trigger": "on-taken",
+      "actions": [
+        {
+          "block": "play",
+          "source": "self"
+        }
+      ]
+    }
+  ],
+  "text": "With 2 DON: when attacking, big blockers cannot block this battle. Trigger: play this card.",
+  "verified": null
+}

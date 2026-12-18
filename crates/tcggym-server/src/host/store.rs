@@ -1,0 +1,739 @@
+//! A direct Postgres session holds the single-writer lock. The durable log
+//! contains choices, never observations or serialized engine state.
+use super::*;
+use native_tls::{Certificate, TlsConnector};
+use postgres_native_tls::MakeTlsConnector;
+use serde_json::{Value, json as value};
+use tokio_postgres::{
+    Client, Config, Row, Statement,
+    config::{Host, SslMode},
+};
+type DbResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+// One prepared execution, one implicit transaction and one network round trip.
+// A failed receipt insert rolls back both the match and the uptime watermark.
+const WRITE: &str = "
+with changed as (
+ insert into game.matches as m
+ (id,player0,player1,has_program_seat,seed,setup,revision,result,started_at,finished_at)
+ values ($1,$2,$3,$4,$5,$6,$7,$8,case when $5::bigint is not null then now() end,
+         case when $8::jsonb is not null then now() end)
+ on conflict(id) do update set
+  player0=$2, player1=$3, seed=$5, setup=$6, revision=$7, result=$8,
+  started_at=coalesce(m.started_at,excluded.started_at), updated_at=now(),
+  finished_at=excluded.finished_at
+ where m.revision=$9 and m.has_program_seat=$4 and m.finished_at is null and m.abandoned_at is null
+ returning id,started_at
+), event as (
+ insert into game.commands
+ (match_id,revision,seat,command_id,decision_revision,decision,fingerprint,reply_frame,elapsed_ms)
+ select id,$7,$10,$11,$12,$13,$14,$15,$16 from changed where $10::smallint is not null
+), summary as (
+ insert into game.summaries
+ (match_id,player0,player1,has_program_seat,decks,leaders,result,turn_count,elapsed_ms,timer,manifest,started_at,finished_at)
+ select id,$2,$3,$4,$18::jsonb->'decks',$18->'leaders',$8,($18->>'turn_count')::bigint,
+        $16,$18->'timer',$18->'manifest',started_at,now()
+ from changed where $8 is not null
+), watermark as (
+ update game.referee set uptime_ms=greatest(uptime_ms,$17),
+  last_finish_ms=case when $8::jsonb is not null then greatest(last_finish_ms,$17) else last_finish_ms end
+ where exists(select from changed)
+)
+select id from changed";
+
+const HEADER: &str = "select id,player0,player1,seed,setup,revision,result,
+    to_char(finished_at at time zone 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as finished from game.matches";
+const CHECKPOINT: &str = "
+with live as (
+ update game.matches m set setup=c.setup, updated_at=now()
+ from unnest($1::text[],$2::bytea[],$5::int[]) c(id,setup,revision)
+ where m.id=c.id and m.revision=c.revision and m.finished_at is null and m.abandoned_at is null
+), expired as (
+ update game.matches set abandoned_at=now() where id=any($3::text[]) and seed is null
+)
+update game.referee set uptime_ms=greatest(uptime_ms,$4)";
+
+struct CachedReplay {
+    code: String,
+    room: Room,
+    // One file at a time. Never reuse the other recipient's bytes.
+    file: Option<(usize, String)>,
+}
+
+pub(super) struct Store {
+    pub(super) db: Client,
+    write: Statement,
+    checkpoint: Statement,
+    // Finished games are lazy-loaded. Persist uptime across successive idle
+    // restarts until their seat keys have all expired.
+    recovered_until: AtomicU64,
+    // Bound seek costs for sequential archive frames. Account membership
+    // is checked in SQL even on cache hits.
+    cache: AsyncMutex<Option<CachedReplay>>,
+    #[cfg(test)]
+    pub fail_before_commit: std::sync::atomic::AtomicBool,
+}
+
+impl Server {
+    pub async fn postgres(mut self, url: &str, root_pem: Option<&[u8]>) -> DbResult<Self> {
+        if matches!(self.gate, Gate::Closed) {
+            return Err("Account gate required.".into());
+        }
+        let mut config: Config = url.parse()?;
+        if config.get_user().and_then(|u| u.split('.').next()) != Some("tcggym_referee")
+            || config.get_ssl_mode() == SslMode::Disable
+            || !matches!(config.get_hosts(), [Host::Tcp(_)])
+        {
+            return Err("Expected a dedicated referee TLS login.".into());
+        }
+        if self.gate.testing()
+            && (!matches!(config.get_hosts(),[Host::Tcp(h)] if h=="127.0.0.1" || h=="localhost")
+                || config.get_hostaddrs().iter().any(|ip| !ip.is_loopback()))
+        {
+            return Err("Developer rooms require disposable loopback Postgres.".into());
+        }
+        config
+            .ssl_mode(SslMode::Require)
+            .connect_timeout(Duration::from_secs(5));
+        let mut tls = TlsConnector::builder();
+        if let Some(pem) = root_pem {
+            tls.disable_built_in_roots(true)
+                .add_root_certificate(Certificate::from_pem(pem)?);
+        }
+        let (db, connection) = config.connect(MakeTlsConnector::new(tls.build()?)).await?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        db.batch_execute(
+            "set statement_timeout='4s'; set search_path=pg_catalog; set synchronous_commit=on",
+        )
+        .await?;
+        let r = db
+            .query_one(
+                "select uptime_ms,test_only,pg_try_advisory_lock(874310901,1),last_finish_ms
+            from game.referee where current_user='tcggym_referee' and session_user=current_user",
+                &[],
+            )
+            .await?;
+        if r.get::<_, bool>(1) != self.gate.testing() || !r.get::<_, bool>(2) {
+            return Err("Wrong database mode or another referee is active.".into());
+        }
+        self.base = r.get::<_, i64>(0).try_into()?;
+        let recovered_until = r
+            .get::<_, Option<i64>>(3)
+            .map(|t| t as u64 + SEAT_LIFETIME_MS)
+            .filter(|&until| until > self.base)
+            .unwrap_or_default();
+        let store = Store {
+            recovered_until: recovered_until.into(),
+            write: db.prepare(WRITE).await?,
+            checkpoint: db.prepare(CHECKPOINT).await?,
+            db,
+            cache: AsyncMutex::new(None),
+            #[cfg(test)]
+            fail_before_commit: false.into(),
+        };
+        let mut rooms = HashMap::new();
+        for row in store
+            .db
+            .query(
+                &format!("{HEADER} where finished_at is null and abandoned_at is null"),
+                &[],
+            )
+            .await?
+        {
+            let mut room = store.rebuild(&self, &row).await?;
+            if room.state.is_some() && !room.ended() {
+                room.meta.clock.resume(self.base);
+            }
+            if matches!(self.gate, Gate::Accounts(_)) {
+                room.compact();
+            }
+            rooms.insert(row.get(0), room);
+        }
+        self.rooms = Arc::new(AsyncMutex::new(rooms));
+        self.store = Some(Arc::new(store));
+        self.start = Instant::now();
+        Ok(self)
+    }
+}
+
+impl Room {
+    fn download(&self, viewer: usize, finished_at: String, both: bool) -> Result<String> {
+        if !self.ended() {
+            return Err(Status::NOT_FOUND);
+        }
+        // Include board labels for generic playback without the pack. Never
+        // embed a catalog, recipe, ban list, card art or source location.
+        let mut board = tcggym_app::pack_info(&self.game, false);
+        board.cards.clear();
+        board.decks.clear();
+        board.formats.clear();
+        board.layout = None;
+        board.card_face = None;
+        board.art_source = None;
+        board.art = "own-faces".into();
+        let details = download::Details {
+            manifest: self.meta.manifest.clone(),
+            timer: self.meta.clock.view.timer,
+            seat: viewer,
+            finished_at,
+            result: self.result().ok_or(FULL)?,
+            board: value!(board),
+        };
+        if !both {
+            let views = [self.streams[viewer]
+                .frames
+                .iter()
+                .map(Arc::as_ref)
+                .collect::<Vec<_>>()];
+            return download::Replay { details, views }
+                .encode()
+                .map_err(|_| FULL);
+        }
+        // Match RecordReplay's engine-choice timeline, including decisions
+        // invisible to the other seat. The saved file needs no deal seed.
+        let state = self.state.as_ref().ok_or(FULL)?;
+        let mut current = State::new(state.game().clone(), state.seed(), &state.deck_names())
+            .map_err(|_| FULL)?;
+        let mut views: [Vec<Position>; 2] = Default::default();
+        for step in 0..=state.history().len() {
+            if step > 0 {
+                current.apply(state.history()[step - 1]).map_err(|_| FULL)?;
+            }
+            let last = step == state.history().len();
+            for (seat, stream) in views.iter_mut().enumerate() {
+                let mut observation = current.observe(seat);
+                let mut reveals = stream.last().map_or_else(Vec::new, |p| p.reveals.clone());
+                record::append_reveals(
+                    &mut reveals,
+                    stream.last().map(|p| &p.observation),
+                    &observation,
+                );
+                if last {
+                    observation.view.legal_choices.clear();
+                    observation.view.decision_maker = None;
+                    observation.view.prompt = None;
+                }
+                stream.push(Position {
+                    revision: step as u64,
+                    observation,
+                    reveals,
+                    post_game_reveal: None,
+                    timeout: if last {
+                        self.meta.timeout.clone()
+                    } else {
+                        None
+                    },
+                    conceded_by: self.meta.conceded_by.filter(|_| last),
+                });
+            }
+        }
+        download::Replay { details, views }
+            .encode()
+            .map_err(|_| FULL)
+    }
+
+    // Only at completion. Count cards by public ID so a custom deck and its
+    // registered equivalent group together regardless of input order.
+    fn summary(&self) -> DbResult<Option<Value>> {
+        if !self.ended() {
+            return Ok(None);
+        }
+        let state = self.state.as_ref().ok_or("Missing final state.")?;
+        let game = state.game();
+        let mut decks = Vec::new();
+        let mut leaders = Vec::new();
+        for name in state.deck_names() {
+            let deck = &game.decks[game.deck_index(&name).ok_or("Missing recipe.")?];
+            let mut counts = std::collections::BTreeMap::new();
+            let mut leader = None;
+            for &i in &deck.cards {
+                let card = &game.cards[i];
+                *counts.entry(&card.id).or_insert(0u32) += 1;
+                if game.ruleset.kinds[card.kind].name == "leader" {
+                    leader = Some(&card.id);
+                }
+            }
+            decks.push(counts);
+            leaders.push(leader);
+        }
+        Ok(Some(value!({
+            "decks": decks, "leaders": leaders, "turn_count": state.turn(),
+            "timer": self.meta.clock.view.timer, "manifest": self.meta.manifest
+        })))
+    }
+
+    pub(super) fn result(&self) -> Option<Value> {
+        let frame = self.streams[0].frames.last()?;
+        if let Some(seat) = frame.conceded_by {
+            let abandoned = self.streams[seat]
+                .receipts
+                .values()
+                .any(|r| matches!(r.command.decision, Decision::Abandon));
+            let reason = if abandoned { "abandoned" } else { "conceded" };
+            return Some(value!({"winner":1-seat,"reason":reason}));
+        }
+        if let Some(timeout) = &frame.timeout {
+            return Some(value!(timeout));
+        }
+        frame
+            .observation
+            .view
+            .result
+            .as_ref()
+            .map(|result| value!(result))
+    }
+}
+
+impl Store {
+    pub async fn programs(&self) -> Result<Vec<String>> {
+        self.db
+            .query("select id from game.programs order by id limit 100", &[])
+            .await
+            .map(|rows| rows.iter().map(|r| r.get(0)).collect())
+            .map_err(|_| FULL)
+    }
+
+    pub async fn program_account(&self, id: &str) -> Result<String> {
+        self.db
+            .query_opt("select account_id from game.programs where id=$1", &[&id])
+            .await
+            .map_err(|_| FULL)?
+            .map(|r| r.get(0))
+            .ok_or(Status::FORBIDDEN)
+    }
+
+    pub async fn program(&self, owner: &str) -> Result<Option<String>> {
+        self.db
+            .query_opt(
+                "select id from game.programs where account_id=$1",
+                &[&owner],
+            )
+            .await
+            .map(|r| r.map(|r| r.get(0)))
+            .map_err(|_| FULL)
+    }
+
+    pub async fn record(
+        &self,
+        server: &Server,
+        code: &str,
+        key: Option<&Key>,
+        owner: &str,
+    ) -> Result<Vec<u8>> {
+        if key.is_some_and(|k| k.code != code) {
+            return Err(Status::FORBIDDEN);
+        }
+        let query = format!(
+            "{HEADER} where id=$1 and finished_at is not null and has_program_seat
+            and expires_at > now() and (player0=$2 or player1=$2)"
+        );
+        let row = self
+            .db
+            .query_opt(&query, &[&code, &owner])
+            .await
+            .map_err(|_| FULL)?
+            .ok_or(Status::NOT_FOUND)?;
+        let viewer = usize::from(row.get::<_, Option<&str>>("player1") == Some(owner));
+        let meta: Meta = serde_json::from_slice(row.get("setup")).map_err(|_| FULL)?;
+        let program = meta.program_seat.ok_or(Status::FORBIDDEN)?;
+        let hash = key.map(|k| digest(&k.token));
+        if hash.is_some_and(|h| meta.members[viewer].as_ref().is_none_or(|p| p.digest != h))
+            || (viewer == program
+                && (key.is_none()
+                    || meta.chosen_program.is_none()
+                    || server.now().saturating_sub(meta.changed) >= SEAT_LIFETIME_MS))
+        {
+            return Err(Status::FORBIDDEN);
+        }
+
+        // Reuse the same validated reconstruction as crash recovery. Produce a
+        // new allowlisted payload, never the database row or a live session.
+        let room = self.rebuild(server, &row).await.map_err(|_| FULL)?;
+        let body = room.record_bytes()?;
+        // Recheck current credentials and commit the audit before returning
+        // any bytes, even for a previously logged request.
+        self.log_release(server, code, owner, hash).await?;
+        Ok(body)
+    }
+
+    async fn log_release(
+        &self,
+        server: &Server,
+        code: &str,
+        owner: &str,
+        hash: Option<[u8; 32]>,
+    ) -> Result<()> {
+        let ok = self
+            .db
+            .query_one(
+                "select game.release_record($1,$2,$3,$4)",
+                &[
+                    &code,
+                    &owner,
+                    &hash.map(|h| value!(h)),
+                    &(server.now() as i64),
+                ],
+            )
+            .await
+            .map_err(|_| FULL)?
+            .get::<_, bool>(0);
+        if !ok {
+            return Err(Status::FORBIDDEN);
+        }
+        Ok(())
+    }
+
+    pub fn closed(&self) -> bool {
+        self.db.is_closed()
+    }
+    pub async fn commit(
+        &self,
+        id: &str,
+        previous: Option<&Room>,
+        room: &Room,
+        now: u64,
+    ) -> DbResult<()> {
+        let m = &room.meta;
+        let setup = serde_json::to_vec(m)?;
+        if let Some(previous) = previous.filter(|p| p.ended()) {
+            // The only post-game mutation is key rotation. An identical
+            // command retry already has an immutable receipt.
+            if previous
+                .meta
+                .members
+                .each_ref()
+                .map(|p| p.as_ref().map(|p| p.digest))
+                != m.members.each_ref().map(|p| p.as_ref().map(|p| p.digest))
+            {
+                self.db.query_one(
+                    "update game.matches set setup=$2 where id=$1 and finished_at is not null returning id",
+                    &[&id, &setup],
+                ).await?;
+            }
+            return Ok(());
+        }
+        let prior = previous.map_or(-1, |p| p.meta.private_revision as i32);
+        let revision = i32::try_from(m.private_revision)?;
+        let owners = m
+            .members
+            .each_ref()
+            .map(|p| p.as_ref().and_then(|p| p.owner.as_deref()));
+        let has_program_seat = m.program_seat.is_some();
+        let seed = room.state.as_ref().map(|s| s.seed() as i64);
+        let event = room.streams.iter().enumerate().find_map(|(seat, s)| {
+            s.receipts
+                .values()
+                .find(|r| revision > prior && r.private_revision == m.private_revision)
+                .map(|r| (seat, r))
+        });
+        let seat = event.map(|(seat, _)| seat as i16);
+        let receipt = event.map(|(_, r)| r);
+        let cmd = receipt.map(|r| r.command);
+        let decision = cmd.map(|c| serde_json::to_vec(&c.decision)).transpose()?;
+        let fingerprint = receipt.map(|r| r.fingerprint.as_slice());
+        // Force the receipt constraint to fail inside the transaction.
+        #[cfg(test)]
+        let fingerprint = if self.fail_before_commit.load(Ordering::Relaxed) {
+            None
+        } else {
+            fingerprint
+        };
+        self.db
+            .query_one(
+                &self.write,
+                &[
+                    &id,
+                    &owners[0],
+                    &owners[1],
+                    &has_program_seat,
+                    &seed,
+                    &setup,
+                    &revision,
+                    &room.result(),
+                    &prior,
+                    &seat,
+                    &cmd.map(|c| c.id as i64),
+                    &cmd.map(|c| c.revision as i32),
+                    &decision,
+                    &fingerprint,
+                    &receipt.map(|r| r.frame as i32),
+                    &(m.clock.view.elapsed_ms as i64),
+                    &(now as i64),
+                    &room.summary()?,
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub fn has_recovered_sessions(&self) -> bool {
+        self.recovered_until.load(Ordering::Relaxed) != 0
+    }
+
+    pub async fn checkpoint(
+        &self,
+        active: &[(&str, Vec<u8>, u64)],
+        abandoned: &[&str],
+        now: u64,
+    ) -> DbResult<()> {
+        let ids = active.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
+        let meta = active
+            .iter()
+            .map(|(_, m, _)| m.as_slice())
+            .collect::<Vec<_>>();
+        // A clock checkpoint never overwrites a newer committed move.
+        let revisions = active
+            .iter()
+            .map(|(.., r)| i32::try_from(*r))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        self.db
+            .execute(
+                &self.checkpoint,
+                &[&ids, &meta, &abandoned, &(now as i64), &revisions],
+            )
+            .await?;
+        if now >= self.recovered_until.load(Ordering::Relaxed) {
+            self.recovered_until.store(0, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    async fn rebuild(&self, server: &Server, row: &Row) -> DbResult<Room> {
+        let id: &str = row.get("id");
+        let mut saved: Meta = serde_json::from_slice(row.get("setup"))?;
+        for (i, m) in saved.members.iter_mut().enumerate() {
+            if let Some(member) = m {
+                member.owner = row.get(i + 1);
+            }
+        }
+        let catalog = server
+            .catalog(&saved.manifest)
+            .ok_or("The recorded game version and format are not installed.")?;
+        if saved.program_seat.is_some_and(|i| i > 1)
+            || saved.members.iter().enumerate().any(|(i, p)| {
+                p.as_ref()
+                    .is_some_and(|p| p.program.is_some() != (saved.program_seat == Some(i)))
+            })
+            || saved.private_revision != row.get::<_, i32>("revision") as u64
+        {
+            return Err("Incompatible game record.".into());
+        }
+        let mut room = Room {
+            game: catalog.game.clone(),
+            files: catalog.files.clone(),
+            meta: saved.clone(),
+            state: None,
+            streams: Default::default(),
+            turn: Default::default(),
+        };
+        if let Some(seed) = row.get::<_, Option<i64>>("seed") {
+            // Never run a wall clock during reconstruction. The saved clock
+            // replaces this one below, and the saved ruling is authoritative
+            // even if it occurred mid-effect.
+            room.meta.private_revision = 0;
+            room.meta.clock = Clock::new(Timer::Off, 0);
+            room.meta.conceded_by = None;
+            room.meta.timeout = None;
+            room.deal(seed as u64).map_err(|_| "Invalid deal.")?;
+            let rows = self.db.query(
+                "select revision,seat,command_id,decision_revision,decision,fingerprint,reply_frame,elapsed_ms
+                 from game.commands where match_id=$1 and revision <= $2 order by revision",
+                &[&id,&(saved.private_revision as i32)],
+            ).await?;
+            for event in rows {
+                let revision = event.get::<_, i32>(0) as u64;
+                let seat = event.get::<_, i16>(1) as usize;
+                let command = Command {
+                    id: event.get::<_, i64>(2) as u64,
+                    revision: event.get::<_, i32>(3) as u64,
+                    decision: serde_json::from_slice(event.get(4))?,
+                };
+                let timeout = if revision == saved.private_revision {
+                    saved.timeout.clone()
+                } else {
+                    None
+                };
+                let reply = room
+                    .play(seat, command, 0, timeout)
+                    .map_err(|_| "Cannot replay decision.")?;
+                let receipt = room.streams[seat]
+                    .receipts
+                    .get_mut(&command.id)
+                    .ok_or("Missing receipt.")?;
+                receipt.elapsed_ms = event.get::<_, i64>(7).try_into()?;
+                if receipt.private_revision != revision
+                    || receipt.fingerprint.as_slice() != event.get::<_, &[u8]>(5)
+                    || reply.revision != event.get::<_, i32>(6) as u64
+                {
+                    return Err("Invalid receipt.".into());
+                }
+            }
+            // A timeout between choices has no client command or receipt.
+            if saved.timeout.is_some()
+                && room.meta.private_revision + 1 == saved.private_revision
+                && !room.ended()
+            {
+                room.meta.timeout = saved.timeout.clone();
+                room.meta.private_revision += 1;
+                room.record(None);
+            }
+        }
+        if room.meta.private_revision != saved.private_revision
+            || room.result() != row.get::<_, Option<Value>>("result")
+        {
+            return Err("Incomplete game log.".into());
+        }
+        room.meta = saved;
+        Ok(room)
+    }
+
+    // The caller checked the current seat key and receipt fingerprint while
+    // holding the room lock. Rebuild one old reply without blocking live rooms.
+    pub async fn old_reply(
+        &self,
+        server: &Server,
+        code: &str,
+        viewer: usize,
+        frame: usize,
+        ended: bool,
+    ) -> Result<Vec<u8>> {
+        let mut cache = self.cache.lock().await;
+        let render =
+            |room: &Room| json(room.streams[viewer].frames.get(frame).ok_or(FULL)?.as_ref());
+        if let Some(hit) = cache.as_ref().filter(|r| r.code == code) {
+            return render(&hit.room);
+        }
+        let row = self
+            .db
+            .query_one(
+                &format!("{HEADER} where id=$1 and (expires_at is null or expires_at>now())"),
+                &[&code],
+            )
+            .await
+            .map_err(|_| FULL)?;
+        let room = self.rebuild(server, &row).await.map_err(|_| FULL)?;
+        let reply = render(&room)?;
+        if ended {
+            *cache = Some(CachedReplay {
+                code: code.into(),
+                room,
+                file: None,
+            });
+        }
+        Ok(reply)
+    }
+
+    pub async fn for_key(&self, server: &Server, key: &Key, now: u64) -> Result<Room> {
+        let row = self
+            .db
+            .query_opt(
+                &format!("{HEADER} where id=$1 and finished_at is not null"),
+                &[&key.code],
+            )
+            .await
+            .map_err(|_| FULL)?
+            .ok_or(Status::NOT_FOUND)?;
+        let m: Meta = serde_json::from_slice(row.get("setup")).map_err(|_| FULL)?;
+        if now.saturating_sub(m.changed) >= SEAT_LIFETIME_MS {
+            return Err(Status::NOT_FOUND);
+        }
+        if !m
+            .members
+            .iter()
+            .flatten()
+            .any(|p| p.digest == digest(&key.token))
+        {
+            return Err(Status::FORBIDDEN);
+        }
+        self.rebuild(server, &row).await.map_err(|_| FULL)
+    }
+
+    pub async fn archive(&self, server: &Server, request: Request, owner: &str) -> Result<Vec<u8>> {
+        match request {
+            Request::History { before } => {
+                let rows = self
+                    .db
+                    .query(
+                        r#"select match_id,player1=$1,has_program_seat,result,
+                        to_char(finished_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                        replay_available,pack
+                       from game.history where (player0=$1 or player1=$1)
+                       and ($2::text is null or (finished_at,match_id)<(
+                           select finished_at,match_id from game.history
+                           where match_id=$2 and (player0=$1 or player1=$1)))
+                       order by finished_at desc,match_id desc limit 50"#,
+                        &[&owner, &before],
+                    )
+                    .await
+                    .map_err(|_| FULL)?;
+                let games = rows
+                    .into_iter()
+                    .map(|r| {
+                        value!({
+                            "code": r.get::<_, &str>(0),
+                            "pack": r.get::<_, Option<&str>>(6),
+                            "seat": usize::from(r.get::<_, Option<bool>>(1) == Some(true)),
+                            "has_program_seat": r.get::<_, bool>(2),
+                            "replay_available": r.get::<_, bool>(5),
+                            "result": r.get::<_, Value>(3),
+                            "finished_at": r.get::<_, &str>(4)
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json(&games)
+            }
+            Request::Replay { ref code, .. } | Request::Download { ref code, .. } => {
+                let query = format!(
+                    "{HEADER} where id=$1 and finished_at is not null and expires_at > now() and (player0=$2 or player1=$2)"
+                );
+                let row = self
+                    .db
+                    .query_opt(&query, &[&code, &owner])
+                    .await
+                    .map_err(|_| FULL)?
+                    .ok_or(Status::NOT_FOUND)?;
+                let viewer = usize::from(row.get::<_, Option<&str>>("player1") == Some(owner));
+                let mut cache = self.cache.lock().await;
+                if cache.as_ref().is_none_or(|entry| entry.code != *code) {
+                    *cache = Some(CachedReplay {
+                        code: code.clone(),
+                        room: self.rebuild(server, &row).await.map_err(|_| FULL)?,
+                        file: None,
+                    });
+                }
+                let entry = cache.as_mut().unwrap();
+                if let Request::Download { offset, .. } = request {
+                    let room = &entry.room;
+                    let both = room.meta.program_seat == Some(1 - viewer)
+                        && room.meta.chosen_program.as_ref().is_some_and(|chosen| {
+                            room.meta.members[1 - viewer]
+                                .as_ref()
+                                .and_then(|m| m.program_id.as_ref())
+                                == Some(chosen)
+                        });
+                    if entry.file.as_ref().is_none_or(|(seat, _)| *seat != viewer) {
+                        entry.file =
+                            Some((viewer, room.download(viewer, row.get("finished"), both)?));
+                    }
+                    if both {
+                        self.log_release(server, code, owner, None).await?;
+                    }
+                    let file = &entry.file.as_ref().unwrap().1;
+                    return json(&download::chunk(file, offset).ok_or(INVALID)?);
+                }
+                let Request::Replay { revision, .. } = request else {
+                    unreachable!()
+                };
+                let stream = &entry.room.streams[viewer];
+                let position = stream
+                    .frames
+                    .get(usize::try_from(revision).map_err(|_| INVALID)?)
+                    .ok_or(INVALID)?;
+                json(&value!({"last_revision":stream.frames.len()-1,"position":position.as_ref()}))
+            }
+            _ => Err(INVALID),
+        }
+    }
+}

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "tcggym",
+  "version": "0.2.0",
+  "identifier": "org.tcggym.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "TCG Gym",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1100,
+        "minHeight": 720
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "category": "Game",
+    "shortDescription": "Practice trading card games on your computer",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlDRDMxQTQwODA0QkU3Q0EKUldUSzUwdUFRQnJUbklmZDhueGpSdHk5OXJLYnZxYzZWYWM1eTZmYlhsSFNjOTZzY1I5OXVweGUK",
+      "endpoints": [
+        "https://github.com/pyrotank41/tcggym/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "dangerousInsecureTransportProtocol": false
+    }
+  }
+}

@@ -1,0 +1,3 @@
+{"id": "TRIO-006", "name": "Test Brace", "kind": "spell", "stats": {"cost": 1},
+ "effects": [{"trigger": "on-response", "window": "guard", "actions": [{"block": "bonus", "stat": "power", "amount": 3, "target": "attacked-unit"}]}],
+ "text": "Response to an attack: the attacked unit gets +3 power.", "verified": null}

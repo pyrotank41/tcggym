@@ -1,0 +1,43 @@
+# build output
+target/
+dist/
+.tools
+apps/desktop/src-tauri/gen/
+node_modules/
+.vite/
+*.tsbuildinfo
+coverage/
+
+# local runs and recordings
+*.replay.json
+*.log
+
+# editor and OS files
+.DS_Store
+**/.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# secrets and signing material (never commit)
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.p8
+*.pfx
+*.sig
+updater.key
+updater.password
+
+# private data: card catalogues, private packs, official documents, release bundles
+tcggym-private/
+private-packs/
+update-feed/
+*.pdf
+*.zip
+*.tar.gz
+*.tcgcards
+*.tcgart
+**/storage-*.json

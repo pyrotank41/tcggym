@@ -1,0 +1,37 @@
+{
+  "id": "TC-R19",
+  "block": "4",
+  "name": "Tide Warden",
+  "kind": "character",
+  "stats": {
+    "cost": 2,
+    "power": 3000,
+    "counter": 1000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "effects": [
+    {
+      "trigger": "on-attack",
+      "conditions": [
+        {
+          "cond": "attached",
+          "op": ">=",
+          "value": 1
+        }
+      ],
+      "actions": [
+        {
+          "block": "rest-resources",
+          "count": 1,
+          "who": "opponent"
+        }
+      ]
+    }
+  ],
+  "text": "With 1 DON: when attacking, rest up to 1 of the opponent's DON.",
+  "verified": null
+}

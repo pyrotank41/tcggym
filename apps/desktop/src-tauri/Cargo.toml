@@ -1,0 +1,50 @@
+[package]
+name = "tcggym-desktop"
+description = "tcggym desktop app (Tauri shell around tcggym-app)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+default-run = "tcggym-desktop"
+
+[lib]
+name = "tcggym_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tcggym-server = { path = "../../../crates/tcggym-server" }
+
+tcggym-accounts = { path = "../../../crates/tcggym-accounts", default-features = false }
+base64 = "0.22"
+getrandom = "0.4"
+httparse = "1"
+keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
+open = "5.4"
+tcggym-app = { path = "../../../crates/tcggym-app", features = ["cards"] }
+tcggym-engine = { path = "../../../crates/tcggym-engine" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "=2.14.1"
+url = "2"
+flate2 = "1"
+tar = "0.4"
+zip = { version = "9.7.3", default-features = false }
+sha2 = "0.10"
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+semver = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "sync", "net", "io-util"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+ring = "0.17"
+minisign-verify = "0.2"
+
+[dev-dependencies]
+blake2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }

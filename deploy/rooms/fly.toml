@@ -1,0 +1,38 @@
+app = "tcggym-rooms"
+primary_region = "ord"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  strategy = "immediate"
+
+[env]
+  TCGGYM_ROOM_HOSTED = "1"
+  TCGGYM_CARD_RELEASES = "/srv/card-releases"
+  TCGGYM_DATABASE_CA_FILE = "/etc/tcggym-ca.crt"
+  TCGGYM_MAX_ROOMS = "30"
+  TCGGYM_MAX_CONNECTIONS = "96"
+  MALLOC_ARENA_MAX = "2"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  # Count requests and stay just above TCGGYM_MAX_CONNECTIONS so the referee, not the proxy, answers when busy.
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 80
+    hard_limit = 100
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "15s"
+    timeout = "4s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1024mb"

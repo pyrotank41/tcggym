@@ -1,0 +1,16 @@
+{
+  "name": "tcggym",
+  "private": true,
+  "version": "0.2.0",
+  "license": "AGPL-3.0-or-later",
+  "author": "Karan Singh Kochar",
+  "workspaces": ["apps/desktop", "packages/engine-client"],
+  "scripts": {
+    "dev": "npm run tauri dev -w @tcggym/desktop",
+    "test": "npm run test -w @tcggym/engine-client && npm run test -w @tcggym/desktop && node --test --test-concurrency=1 scripts/check-dist-clean.test.mjs scripts/public-language.test.mjs scripts/public-cards.test.mjs scripts/card-issuer.test.mjs scripts/release.test.mjs",
+    "check:public": "node --test scripts/public-language.test.mjs scripts/public-cards.test.mjs",
+    "typecheck": "npm run typecheck -w @tcggym/engine-client && npm run typecheck -w @tcggym/desktop",
+    "build:ui": "npm run build -w @tcggym/desktop",
+    "tauri": "npm run tauri -w @tcggym/desktop --"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "gin-rummy",
+  "version": "0.1.0",
+  "players": 2,
+  "family": {
+    "name": "knock-rummy",
+    "hand_size": 10,
+    "knock_limit": 10,
+    "gin_bonus": 25,
+    "undercut_bonus": 25,
+    "line_bonus": 25,
+    "game_bonus": 100,
+    "shutout_game_bonus": 200,
+    "target_score": 100,
+    "void_at_stock": 2,
+    "layoff_after_gin": false
+  }
+}

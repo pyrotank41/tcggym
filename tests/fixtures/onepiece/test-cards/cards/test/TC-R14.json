@@ -1,0 +1,42 @@
+{
+  "id": "TC-R14",
+  "block": "4",
+  "name": "Sage",
+  "kind": "character",
+  "stats": {
+    "cost": 1,
+    "power": 1000,
+    "counter": 1000
+  },
+  "colors": [
+    "red",
+    "green"
+  ],
+  "traits": [],
+  "effects": [
+    {
+      "trigger": "activate",
+      "cost": {
+        "tire_self": true,
+        "rest": "cost-area",
+        "amount": 1
+      },
+      "actions": [
+        {
+          "block": "look-top",
+          "count": 5,
+          "filter": {
+            "traits": {
+              "any": [
+                "Wanderer"
+              ]
+            }
+          },
+          "order_rest": true
+        }
+      ]
+    }
+  ],
+  "text": "Activate: tire this card and 1 DON: look at 5, reveal and take a Wanderer, bottom the rest in any order.",
+  "verified": null
+}

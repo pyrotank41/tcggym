@@ -1,0 +1,192 @@
+name: Release desktop
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'pyrotank41/tcggym' && !github.event.repository.private && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Check tag, release inputs and public sources
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          node scripts/release.mjs check . "$GITHUB_REF_NAME"
+          sh scripts/check-no-keys-staged.sh
+          npm ci
+          npm run check:public
+          npm run typecheck
+          npm test
+          python3 -B scripts/test_card_storage.py
+          npm --prefix site test
+      - name: Test with the published game archive
+        run: |
+          rustup default stable
+          cargo test --locked --workspace --exclude tcggym-desktop
+
+  package:
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    # Both the Vite beforeBuildCommand and Cargo inherit the Tauri job's environment.
+    env:
+      VITE_TCGGYM_ONLINE: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: universal-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: |
+          rustup default stable
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+          npm ci
+          mkdir downloads
+      - name: Configure invited sign-in and card downloads
+        env:
+          PROJECT_REF: ${{ secrets.TCGGYM_SUPABASE_PROJECT_REF }}
+          PUBLISHABLE_KEY: ${{ secrets.TCGGYM_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$PROJECT_REF" =~ ^[a-z0-9]+$ ]]
+          [[ "$PUBLISHABLE_KEY" =~ ^sb_publishable_[A-Za-z0-9_-]+$ ]]
+          printf 'TCGGYM_SUPABASE_PROJECT_REF=%s\nTCGGYM_SUPABASE_PUBLISHABLE_KEY=%s\n' \
+            "$PROJECT_REF" "$PUBLISHABLE_KEY" >> "$GITHUB_ENV"
+      - name: Sign, notarize and staple universal Mac app
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${APPLE_CERTIFICATE:?}" "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_SIGNING_IDENTITY:?}"
+          : "${APPLE_API_ISSUER:?}" "${APPLE_API_KEY_CONTENT:?}" "${TAURI_SIGNING_PRIVATE_KEY:?}"
+          [[ "$APPLE_API_KEY" =~ ^[A-Z0-9]+$ && "$APPLE_TEAM_ID" =~ ^[A-Z0-9]+$ ]]
+          [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application: "*" ($APPLE_TEAM_ID)" ]]
+          keydir=$(mktemp -d "$RUNNER_TEMP/apple.XXXXXXXX")
+          trap 'rm -rf "$keydir"' EXIT
+          export APPLE_API_KEY_PATH="$keydir/AuthKey_$APPLE_API_KEY.p8"
+          (umask 077; printf '%s\n' "$APPLE_API_KEY_CONTENT" > "$APPLE_API_KEY_PATH")
+          unset APPLE_API_KEY_CONTENT
+          npm run tauri -- build --ci --target universal-apple-darwin --bundles app -- --locked
+          rm -f "$APPLE_API_KEY_PATH"
+          app=target/universal-apple-darwin/release/bundle/macos/tcggym.app
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/tcggym-desktop"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
+          # Tauri normally staples during notarization. Check the actual ticket.
+          xcrun stapler validate "$app" || xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl -a -vv -t execute "$app"
+          ditto -c -k --keepParent "$app" downloads/TCGgym-mac-universal.zip
+          unzip -tq downloads/TCGgym-mac-universal.zip
+          # Repack after stapling and sign the exact bytes the updater downloads.
+          COPYFILE_DISABLE=1 tar -czf downloads/TCGgym.app.tar.gz -C "$(dirname "$app")" tcggym.app
+          node_modules/.bin/tauri signer sign --app-version "${GITHUB_REF_NAME#v}" downloads/TCGgym.app.tar.gz
+          mkdir "$keydir/check"
+          tar -xzf downloads/TCGgym.app.tar.gz -C "$keydir/check"
+          xcrun stapler validate "$keydir/check/tcggym.app"
+          codesign --verify --deep --strict "$keydir/check/tcggym.app"
+      - name: Build unsigned Windows x64 NSIS installer with signed update
+        if: runner.os == 'Windows'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?}"
+          npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+          shopt -s nullglob
+          installers=(target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe)
+          [[ ${#installers[@]} == 1 && $(head -c 2 "${installers[0]}") == MZ ]]
+          cp "${installers[0]}" downloads/TCGgym-windows-x64-setup.exe
+          cp "${installers[0]}.sig" downloads/TCGgym-windows-x64-setup.exe.sig
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.target }}
+          path: downloads/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: downloads
+      - name: Verify platform signatures and build updater manifest
+        run: |
+          node scripts/release.mjs assemble downloads "$GITHUB_REF_NAME"
+          npm ci --ignore-scripts
+      - name: Sign updater manifest and verify against the pinned public key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node_modules/.bin/tauri signer sign --app-version "${GITHUB_REF_NAME#v}" downloads/latest.json
+          node scripts/release.mjs verify downloads "$GITHUB_REF_NAME"
+      - name: Publish completed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd downloads && sha256sum * > ../SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "TCGgym ${GITHUB_REF_NAME#v}" --notes-file RELEASE_NOTES.md downloads/* SHA256SUMS
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+      - name: Verify both live website downloads
+        working-directory: site
+        run: |
+          # GitHub may need a moment to update the latest-release redirects.
+          for delay in 0 5 15 30; do
+            sleep "$delay"
+            if npm run check:release; then exit 0; fi
+          done
+          exit 1

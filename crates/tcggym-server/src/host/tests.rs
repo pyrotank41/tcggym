@@ -1,0 +1,3505 @@
+use super::*;
+use crate::record::CUSTOM_IDS;
+use tokio::task::JoinHandle;
+
+async fn listen(server: &Server, port: u16) -> (String, JoinHandle<std::io::Result<()>>) {
+    *server.budget.lock().unwrap() = Budget {
+        start: Instant::now(),
+        left: 20000,
+        limit: 20000,
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    (addr, tokio::spawn(server.clone().listen(listener)))
+}
+
+async fn pair(address: &str, pack: &Game, decks: [&str; 2]) -> [Seat; 2] {
+    let host = Seat::enter(address, pack, decks[0].into(), None)
+        .await
+        .unwrap();
+    assert!(host.read().await.unwrap().is_none());
+    let guest = Seat::enter(address, pack, decks[1].into(), Some(host.code().into()))
+        .await
+        .unwrap();
+    assert!(host.admission.key.token != guest.admission.key.token);
+    let g = host.status().await.unwrap().generation;
+    host.ready(g).await.unwrap();
+    guest.ready(g).await.unwrap();
+    [host, guest]
+}
+
+async fn post(seat: &Seat, bytes: Vec<u8>) -> reqwest::Response {
+    seat.client
+        .post(&seat.endpoint)
+        .header("Content-Type", "application/json")
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn wire(seat: &Seat) -> Bytes {
+    let req = Request::Read {
+        key: seat.admission.key.clone(),
+    };
+    let reply = post(seat, serde_json::to_vec(&req).unwrap()).await;
+    assert_eq!(reply.status(), Status::OK);
+    reply.bytes().await.unwrap()
+}
+
+fn expected_reveal(state: &State, viewer: usize) -> PostGameReveal {
+    let other = 1 - viewer;
+    let game = state.game();
+    let recipe = game
+        .decks
+        .iter()
+        .find(|d| d.id == state.deck_names()[other])
+        .unwrap();
+    let mut deck = recipe
+        .cards
+        .iter()
+        .map(|&i| game.cards[i].id.clone())
+        .collect::<Vec<_>>();
+    let mut zones = tcggym_app::dto::FinalZones::from_finished(state).remove(other);
+    deck.sort();
+    zones.hand.sort();
+    zones.life.sort();
+    PostGameReveal {
+        deck,
+        hand: zones.hand,
+        life: zones.life,
+    }
+}
+
+fn assert_no_deal(bytes: &[u8]) {
+    let text = std::str::from_utf8(bytes).unwrap();
+    for field in ["seed", "rng", "commands", "card_ids", "final_zones"] {
+        assert!(!text.contains(&format!(r#""{field}":"#)), "leaked {field}");
+    }
+}
+
+// Compare actual live and replay responses against an independent history
+// built by varying only the other seat's hidden cards at every transition.
+async fn check_view(
+    server: &Server,
+    seat: &Seat,
+    twin: &mut Stream,
+    state: &State,
+    acted: bool,
+    conceded: Option<usize>,
+) -> Position {
+    let viewer = seat.number();
+    let before = wire(seat).await;
+    let pos: Position = serde_json::from_slice(&before).unwrap();
+    assert_eq!(before.as_ref(), serde_json::to_vec(&pos).unwrap());
+    assert_eq!(pos.observation.decks[1 - viewer], None);
+    assert_eq!(pos.observation.view.viewer, viewer);
+    let alt = tcggym_engine::view::vary_opponent_hidden(state, viewer);
+    assert_no_deal(&before);
+    let mut meta = server.rooms.lock().await[seat.code()].meta.clone();
+    assert_eq!(meta.conceded_by, conceded);
+    assert!(meta.post_game_reveal);
+    meta.post_game_reveal = false;
+    twin.record(&alt, viewer, acted, &meta);
+    // Only the independently computed, permitted final lists can differ.
+    if state.is_over() || conceded.is_some() {
+        Arc::get_mut(twin.frames.last_mut().unwrap())
+            .unwrap()
+            .post_game_reveal = Some(expected_reveal(state, viewer));
+    } else {
+        assert!(pos.post_game_reveal.is_none());
+    }
+    assert_eq!(pos.revision as usize + 1, twin.frames.len());
+    let swap = |stream: &mut Stream| {
+        let mut rooms = server.rooms.try_lock().unwrap();
+        std::mem::swap(
+            stream,
+            &mut rooms.get_mut(seat.code()).unwrap().streams[viewer],
+        );
+    };
+    swap(twin);
+    let after = wire(seat).await;
+    swap(twin);
+    assert_eq!(before.len(), after.len());
+    assert_eq!(
+        before, after,
+        "hidden card leak to {viewer} at {}",
+        pos.revision
+    );
+    if pos.finished() {
+        assert_eq!(pos.revision as usize + 1, twin.frames.len());
+        for frame in &twin.frames {
+            let req = Request::Frame {
+                key: seat.admission.key.clone(),
+                revision: frame.revision,
+            };
+            let reply = post(seat, serde_json::to_vec(&req).unwrap()).await;
+            assert_eq!(
+                reply.bytes().await.unwrap().as_ref(),
+                serde_json::to_vec(frame.as_ref()).unwrap()
+            );
+        }
+    }
+    pos
+}
+
+#[tokio::test]
+async fn both_seats_every_step_over_http() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, _) = listen(&server, 0).await;
+    for (pack, decks) in [("onepiece-ruleset", ["test-red", "test-green"])] {
+        let seats = pair(&addr, server.game(pack).unwrap(), decks).await;
+        let game = server.catalogs[0].game.clone();
+        let mut state = State::new(game.clone(), 71, &decks).unwrap();
+        {
+            let mut rooms = server.rooms.lock().await;
+            let room = rooms.get_mut(seats[0].code()).unwrap();
+            room.state = Some(state.clone());
+            room.streams = Default::default();
+            room.record(None);
+        }
+        let mut twins = [Stream::default(), Stream::default()];
+        let mut rng = Rng::new(19);
+        let mut last = None;
+        loop {
+            let mut due = None;
+            for seat in &seats {
+                let pos = check_view(
+                    &server,
+                    seat,
+                    &mut twins[seat.number()],
+                    &state,
+                    last == Some(seat.number()),
+                    None,
+                )
+                .await;
+                if state.decision_maker() != Some(seat.number()) {
+                    assert!(pos.observation.view.legal_choices.is_empty());
+                    assert!(pos.observation.view.prompt.is_none());
+                } else {
+                    due = Some((seat, pos.revision, pos.observation.view.legal_choices));
+                }
+            }
+            if state.is_over() {
+                break;
+            }
+            let (seat, revision, menu) = due.unwrap();
+            let legal = state.legal_choices();
+            assert_eq!(menu.len(), legal.len());
+            let i = rng.below(legal.len() as u64) as usize;
+            let next = seat.choose(revision, menu[i]).await.unwrap();
+            let shuffled = state.apply_tracking_shuffles(legal[i]).unwrap();
+            for twin in &mut twins {
+                twin.refs.forget(&shuffled);
+            }
+            last = Some(seat.number());
+            assert_eq!(next.revision, revision + 1);
+            assert_eq!(next.observation.view.turn, state.turn());
+            assert_eq!(next.finished(), state.is_over());
+            assert!(state.history().len() < 5000);
+        }
+        let rooms = server.rooms.lock().await;
+        let replay = rooms[seats[0].code()].state.as_ref().unwrap().replay();
+        assert_eq!(replay.run(game).unwrap().state_hash(), state.state_hash());
+        println!("{pack} finished after {} choices", state.history().len());
+    }
+}
+
+#[tokio::test]
+async fn abandonment_reveals_only_final_lists_and_legacy_rooms_remain_private() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, _) = listen(&server, 0).await;
+    let seats = pair(
+        &addr,
+        server.game("onepiece-ruleset").unwrap(),
+        ["test-red", "test-green"],
+    )
+    .await;
+    for seat in &seats {
+        assert!(seat.status().await.unwrap().post_game_reveal);
+    }
+    // Advance past setup so each player has both a hand and remaining life.
+    for _ in 0..6 {
+        let p = seats[0].read().await.unwrap().unwrap();
+        let actor = &seats[p.observation.view.decision_maker.unwrap()];
+        let p = actor.read().await.unwrap().unwrap();
+        let next = actor
+            .choose(p.revision, p.observation.view.legal_choices[0])
+            .await
+            .unwrap();
+        assert!(next.post_game_reveal.is_none());
+    }
+    let rev = seats[0].read().await.unwrap().unwrap().revision;
+    let end = seats[0].abandon(rev).await.unwrap();
+    assert!(end.post_game_reveal.is_some());
+    let mut room = server.rooms.lock().await[seats[0].code()].clone();
+    for seat in &seats {
+        let pos = seat.read().await.unwrap().unwrap();
+        let expected = expected_reveal(room.state.as_ref().unwrap(), seat.number());
+        assert!(!expected.life.is_empty() && !expected.hand.is_empty());
+        assert_eq!(pos.post_game_reveal, Some(expected));
+        assert_no_deal(&wire(seat).await);
+        assert_eq!(pos, seat.frame(pos.revision).await.unwrap());
+        for step in 0..pos.revision {
+            assert!(seat.frame(step).await.unwrap().post_game_reveal.is_none());
+        }
+    }
+    let mut old = serde_json::to_value(&room.meta).unwrap();
+    old.as_object_mut().unwrap().remove("post_game_reveal");
+    room.meta = serde_json::from_value(old).unwrap();
+    room.streams = Default::default();
+    room.record(None);
+    for stream in room.streams {
+        let last = stream.frames.last().unwrap();
+        assert!(last.finished() && last.post_game_reveal.is_none());
+    }
+}
+
+#[tokio::test]
+async fn player_and_random_program_share_the_seat_protocol() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, _) = listen(&server, 0).await;
+    let [person, program] = pair(
+        &addr,
+        server.game("onepiece-ruleset").unwrap(),
+        ["test-red", "test-green"],
+    )
+    .await;
+    let mut rng = Rng::new(23);
+    let mut played = [0, 0];
+    loop {
+        let pos = person.read().await.unwrap().unwrap();
+        if pos.finished() {
+            assert!(program.read().await.unwrap().unwrap().finished());
+            assert!(played.iter().all(|&n| n > 0));
+            break;
+        }
+        if let Some(&choice) = pos.observation.view.legal_choices.first() {
+            person.choose(pos.revision, choice).await.unwrap();
+            played[0] += 1;
+        } else {
+            program
+                .program_step(&program.read().await.unwrap().unwrap(), &mut rng)
+                .await
+                .unwrap();
+            played[1] += 1;
+        }
+        assert!(pos.revision < 5000);
+    }
+}
+
+#[tokio::test]
+async fn reject_wrong_token_illegal_move_duplicate_and_stale_concession() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, _) = listen(&server, 0).await;
+    let mut seats = pair(
+        &addr,
+        server.game("onepiece-ruleset").unwrap(),
+        ["test-red", "test-green"],
+    )
+    .await;
+    let key = seats[0].admission.key.clone();
+    seats[0].replace_session().await.unwrap();
+    assert!(seats[0].frame(0).await.is_err());
+    for req in [
+        Request::Read { key: key.clone() },
+        Request::Frame {
+            key: key.clone(),
+            revision: 0,
+        },
+        Request::Play {
+            key,
+            command: Command {
+                id: 1,
+                revision: 0,
+                decision: Decision::Concede,
+            },
+        },
+    ] {
+        let reply = post(&seats[0], serde_json::to_vec(&req).unwrap()).await;
+        assert_eq!(reply.status(), Status::FORBIDDEN);
+        assert!(reply.bytes().await.unwrap().is_empty());
+    }
+    let actor = seats[0]
+        .read()
+        .await
+        .unwrap()
+        .unwrap()
+        .observation
+        .view
+        .decision_maker
+        .unwrap();
+    let (player, other) = (&seats[actor], &seats[1 - actor]);
+    let first = player.read().await.unwrap().unwrap();
+    assert!(first.observation.view.prompt.is_some());
+    let choice = first.observation.view.legal_choices[0];
+    assert!(other.choose(0, choice).await.is_err());
+    assert!(player.choose(0, Choice::Seat { seat: 99 }).await.is_err());
+    // New HTTP client, same seat, same unanswered question.
+    let reconnect: Position = call(
+        &reqwest::Client::builder().no_proxy().build().unwrap(),
+        &player.endpoint,
+        Request::Read {
+            key: player.admission.key.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(first, reconnect);
+    let (a, b) = tokio::join!(player.choose(0, choice), player.choose(0, choice));
+    assert_ne!(a.is_ok(), b.is_ok());
+    assert!(player.choose(0, choice).await.is_err());
+    assert!(other.concede(0).await.is_err());
+    let end = other.concede(1).await.unwrap();
+    assert_eq!(end.revision, 2);
+    assert!(player.concede(2).await.is_err());
+    assert!(other.choose(2, choice).await.is_err());
+    assert_eq!(end.conceded_by, Some(other.number()));
+    assert_eq!(
+        player.read().await.unwrap().unwrap().conceded_by,
+        end.conceded_by
+    );
+    let state = server.rooms.lock().await[player.code()]
+        .state
+        .clone()
+        .unwrap();
+    assert_eq!(state.history(), &[choice]);
+    for seat in &seats {
+        let mut twin = Stream::default();
+        let start = State::new(state.game().clone(), state.seed(), &state.deck_names()).unwrap();
+        let mut meta = server.rooms.lock().await[seat.code()].meta.clone();
+        meta.conceded_by = None;
+        twin.record(
+            &tcggym_engine::view::vary_opponent_hidden(&start, seat.number()),
+            seat.number(),
+            false,
+            &meta,
+        );
+        twin.record(
+            &tcggym_engine::view::vary_opponent_hidden(&state, seat.number()),
+            seat.number(),
+            seat.number() == actor,
+            &meta,
+        );
+        check_view(
+            &server,
+            seat,
+            &mut twin,
+            &state,
+            seat.number() != actor,
+            end.conceded_by,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn lost_reply_and_changed_payload() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, _) = listen(&server, 0).await;
+    let seats = pair(
+        &addr,
+        server.game("onepiece-ruleset").unwrap(),
+        ["test-red", "test-green"],
+    )
+    .await;
+    let actor = seats[0]
+        .read()
+        .await
+        .unwrap()
+        .unwrap()
+        .observation
+        .view
+        .decision_maker
+        .unwrap();
+    let seat = &seats[actor];
+    let choice = seat
+        .read()
+        .await
+        .unwrap()
+        .unwrap()
+        .observation
+        .view
+        .legal_choices[0];
+    let send = |decision| {
+        post(
+            seat,
+            serde_json::to_vec(&Request::Play {
+                key: seat.admission.key.clone(),
+                command: Command {
+                    id: 99,
+                    revision: 0,
+                    decision,
+                },
+            })
+            .unwrap(),
+        )
+    };
+    drop(send(Decision::Choose(choice)).await);
+    let receipt = wire(seat).await;
+    seat.concede(1).await.unwrap();
+    assert_eq!(
+        send(Decision::Choose(choice)).await.bytes().await.unwrap(),
+        receipt
+    );
+    assert_eq!(send(Decision::Concede).await.status(), Status::CONFLICT);
+    let lookup = Request::Receipt {
+        key: seat.admission.key.clone(),
+        id: 99,
+    };
+    assert_eq!(
+        post(seat, serde_json::to_vec(&lookup).unwrap())
+            .await
+            .bytes()
+            .await
+            .unwrap(),
+        receipt
+    );
+}
+
+#[tokio::test]
+async fn atomic_join_bounds_and_restart() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, task) = listen(&server, 0).await;
+    let enter = |code| {
+        Seat::enter(
+            &addr,
+            server.game("onepiece-ruleset").unwrap(),
+            "test-red".into(),
+            code,
+        )
+    };
+    let host = enter(None).await.unwrap();
+    let join = || enter(Some(host.code().into()));
+    let (a, b) = tokio::join!(join(), join());
+    assert_ne!(a.is_ok(), b.is_ok());
+    assert!(join().await.is_err());
+    assert_eq!(
+        post(&host, vec![b' '; REQUEST_LIMIT + 1]).await.status(),
+        Status::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        post(
+            &host,
+            br#"{"action":"enter","pack":"onepiece-ruleset","deck":"test-red","seed":42}"#.to_vec()
+        )
+        .await
+        .status(),
+        Status::BAD_REQUEST
+    );
+    assert!(
+        Seat::enter(
+            "192.0.2.1:8787",
+            server.game("onepiece-ruleset").unwrap(),
+            "test-red".into(),
+            None
+        )
+        .await
+        .is_err()
+    );
+    let mut manifest = Manifest::new(server.game("onepiece-ruleset").unwrap());
+    manifest.catalog.push('x');
+    let mismatched = Request::Enter {
+        requested_program: None,
+        has_program_seat: false,
+        post_game_reveal: None,
+        manifest,
+        program: None,
+        deck: Deck::Registered("test-red".into()),
+        code: None,
+    };
+    assert_eq!(
+        post(&host, serde_json::to_vec(&mismatched).unwrap())
+            .await
+            .status(),
+        Status::UNPROCESSABLE_ENTITY
+    );
+    // The shared budget is capacity: busy, not a per-player limit.
+    server.budget.lock().unwrap().left = 0;
+    assert_eq!(
+        post(&host, vec![]).await.status(),
+        Status::SERVICE_UNAVAILABLE
+    );
+    task.abort();
+    let _ = task.await;
+    let (_, _) = listen(
+        &Server::public_packs().unwrap().loopback_test(),
+        addr.parse::<SocketAddrV4>().unwrap().port(),
+    )
+    .await;
+    assert_eq!(
+        host.read().await.unwrap_err(),
+        "Room unavailable or expired."
+    );
+    assert!(join().await.is_err());
+}
+
+#[tokio::test]
+async fn hidden_only_steps_do_not_advance_the_other_cursor_or_change_replay_length() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, _) = listen(&server, 0).await;
+    let seats = pair(
+        &addr,
+        server.game("onepiece-ruleset").unwrap(),
+        ["test-red", "test-green"],
+    )
+    .await;
+    let state = server.rooms.lock().await[seats[0].code()]
+        .state
+        .clone()
+        .unwrap();
+    let actor = state.decision_maker().unwrap();
+    let observer = &seats[1 - actor];
+    let before = wire(observer).await;
+    // Simulate extra private decisions without fabricating a move in the game.
+    // The actor must receive a new decision number even for an identical menu.
+    for _ in 0..3 {
+        let mut rooms = server.rooms.lock().await;
+        let room = rooms.get_mut(observer.code()).unwrap();
+        room.record(Some(actor));
+    }
+    assert_eq!(before, wire(observer).await);
+    assert_eq!(seats[actor].read().await.unwrap().unwrap().revision, 3);
+    let end = observer.concede(0).await.unwrap();
+    assert_eq!(end.revision, 1);
+    assert_eq!(observer.frame(1).await.unwrap(), end);
+    assert!(observer.frame(2).await.is_err());
+}
+
+async fn open_postgres(
+    server: Server,
+) -> std::result::Result<Server, Box<dyn std::error::Error + Send + Sync>> {
+    let url = std::env::var("TCGGYM_TEST_DATABASE_URL").expect("Run scripts/test-room-postgres.sh");
+    let ca = std::fs::read(std::env::var_os("TCGGYM_TEST_CA").unwrap()).unwrap();
+    server.postgres(&url, Some(&ca)).await
+}
+
+async fn persistent() -> Server {
+    open_postgres(Server::public_packs().unwrap().loopback_test())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn restart_before_and_after_commit_mid_choice_and_device_handoff() {
+    let server = persistent().await;
+    assert!(
+        open_postgres(Server::public_packs().unwrap().loopback_test())
+            .await
+            .is_err()
+    );
+    let (addr, task) = listen(&server, 0).await;
+    let port = addr.parse::<SocketAddrV4>().unwrap().port();
+    let mut seats = pair(
+        &addr,
+        server.game("onepiece-ruleset").unwrap(),
+        ["test-red", "test-green"],
+    )
+    .await;
+    let actor = seats[0]
+        .read()
+        .await
+        .unwrap()
+        .unwrap()
+        .observation
+        .view
+        .decision_maker
+        .unwrap();
+    let player = &mut seats[actor];
+    let old = player.admission.key.clone();
+    player.replace_session().await.unwrap();
+    let start = wire(player).await;
+    let pos: Position = serde_json::from_slice(&start).unwrap();
+    assert!(pos.observation.view.prompt.is_some());
+    let send = |decision| Request::Play {
+        key: player.admission.key.clone(),
+        command: Command {
+            id: u64::MAX,
+            revision: 0,
+            decision,
+        },
+    };
+    let decision = Decision::Choose(pos.observation.view.legal_choices[0]);
+    task.abort();
+    let _ = task.await;
+    server
+        .store
+        .as_ref()
+        .unwrap()
+        .fail_before_commit
+        .store(true, Ordering::Relaxed);
+    assert_eq!(
+        server.handle(send(decision), None).await,
+        Err(Status::INTERNAL_SERVER_ERROR)
+    );
+    drop(server);
+
+    let server = persistent().await;
+    let (same, task) = listen(&server, port).await;
+    assert_eq!(addr, same);
+    assert_eq!(start, wire(player).await);
+    assert_eq!(
+        post(player, json(&Request::Read { key: old }).unwrap())
+            .await
+            .status(),
+        Status::FORBIDDEN
+    );
+    let lookup = || Request::Receipt {
+        key: player.admission.key.clone(),
+        id: u64::MAX,
+    };
+    assert_eq!(server.handle(lookup(), None).await, Err(Status::NOT_FOUND));
+    task.abort();
+    let _ = task.await;
+    // Crash after the transaction but before the HTTP layer sends a byte.
+    let receipt = server.handle(send(decision), None).await.unwrap();
+    let committed = server.rooms.lock().await[player.code()]
+        .meta
+        .clock
+        .view
+        .clone();
+    drop(server);
+
+    let server = persistent().await;
+    assert_eq!(
+        server.rooms.lock().await[player.code()].meta.clock.view,
+        committed
+    );
+    assert_eq!(server.handle(lookup(), None).await.unwrap(), receipt);
+    assert_eq!(server.handle(send(decision), None).await.unwrap(), receipt);
+    assert_eq!(
+        server.handle(send(Decision::Concede), None).await,
+        Err(Status::CONFLICT)
+    );
+    let (_, task) = listen(&server, port).await;
+    assert_eq!(wire(player).await, receipt);
+    let next = player.read().await.unwrap().unwrap();
+    let due = next.observation.view.decision_maker.unwrap();
+    assert_eq!(next.observation.view.prompt.is_some(), due == actor);
+    player.concede(next.revision).await.unwrap();
+    task.abort();
+    let _ = task.await;
+    drop(server);
+    let server = persistent().await;
+    let (_, task) = listen(&server, port).await;
+    for seat in &seats {
+        let end = seat.read().await.unwrap().unwrap();
+        assert_eq!(end.conceded_by, Some(actor));
+        assert_eq!(seat.frame(end.revision).await.unwrap(), end);
+        assert!(seat.frame(end.revision + 1).await.is_err());
+        assert!(seat.frame(0).await.unwrap().observation.decks[1 - seat.number()].is_none());
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn admission_is_closed_without_verification_and_same_owner_cannot_join_twice() {
+    let server = Server::public_packs()
+        .unwrap()
+        .verified(tcggym_accounts::Project::new("localtest", "sb_publishable_localtest").unwrap());
+    let (addr, _) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let enter = |code| Request::Enter {
+        requested_program: None,
+        has_program_seat: false,
+        post_game_reveal: None,
+        manifest: Manifest::new(game),
+        deck: Deck::Registered("test-red".into()),
+        code,
+        program: None,
+    };
+    let admission: Admission = serde_json::from_slice(
+        &server
+            .handle(enter(None), Some("one".into()))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    for invite in [None, Some(admission.key.code.clone())] {
+        for token in [None, Some("malformed")] {
+            let error = Seat::enter_as(&addr, game, "test-red".into(), invite.clone(), None, token)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(
+                error,
+                "Online play isn't available for this account. Check your account in Settings."
+            );
+        }
+    }
+    assert_eq!(
+        server
+            .handle(enter(Some(admission.key.code.clone())), Some("one".into()))
+            .await,
+        Err(Status::FORBIDDEN)
+    );
+    assert!(
+        server
+            .handle(enter(Some(admission.key.code)), Some("two".into()))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn manifest_ready_edits_missed_ready_program_and_rematch() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, _) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let enter = |code| Seat::enter(&addr, game, "test-red".into(), code);
+    let a = enter(None).await.unwrap();
+    let b = enter(Some(a.code().into())).await.unwrap();
+    let s = b.status().await.unwrap();
+    assert!(!s.started);
+    assert_eq!(s.clock.timer, Timer::Store);
+    let g = s.generation;
+    let mut changed = s.manifest.clone();
+    changed.rules_version.push('x');
+    assert_eq!(
+        server
+            .handle(
+                Request::Ready {
+                    chosen_program: None,
+                    key: b.admission.key.clone(),
+                    generation: g,
+                    manifest: changed
+                },
+                None
+            )
+            .await,
+        Err(Status::CONFLICT)
+    );
+    assert_eq!(a.ready(g).await.unwrap().ready, [true, false]);
+    assert!(b.configure(g, "bad".into(), Timer::Off).await.is_err());
+    assert!(
+        b.configure(g, "test-green".into(), Timer::Custom { minutes: 0 })
+            .await
+            .is_err()
+    );
+    let s = b
+        .configure(g, "test-green".into(), Timer::Championship)
+        .await
+        .unwrap();
+    assert_eq!(s.ready, [false; 2]);
+    assert!(a.ready(g).await.is_err());
+    assert!(!b.ready(s.generation).await.unwrap().started);
+    server
+        .rooms
+        .lock()
+        .await
+        .get_mut(a.code())
+        .unwrap()
+        .meta
+        .ready_until = Some(0);
+    let retained = b.status().await.unwrap();
+    assert_eq!(retained.joined, [false, true]);
+    assert!(a.status().await.is_err());
+    assert!(enter(Some(a.code().into())).await.is_err());
+    let label = Program {
+        program_name: "random".into(),
+        level: "rookie".into(),
+    };
+    // Losing a ready check cannot turn a human room into a program game.
+    assert!(
+        Seat::enter_as(
+            &addr,
+            game,
+            "test-red".into(),
+            retained.invite.clone(),
+            Some(label.clone()),
+            None
+        )
+        .await
+        .is_err()
+    );
+    let replacement = enter(retained.invite).await.unwrap();
+    assert_eq!(replacement.number(), 0);
+    let b = Seat::enter_with_program(&addr, game, Deck::Registered("test-red".into()), None, None)
+        .await
+        .unwrap();
+    assert!(enter(Some(b.code().into())).await.is_err());
+    let program = Seat::enter_as(
+        &addr,
+        game,
+        "test-red".into(),
+        Some(b.code().into()),
+        Some(label.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(program.number(), 1);
+    let s = b.status().await.unwrap();
+    assert_eq!(s.clock.timer, Timer::Off);
+    assert_eq!(s.programs[1], Some(label));
+    program.ready(s.generation).await.unwrap();
+    assert!(b.ready(s.generation).await.unwrap().started);
+    assert!(
+        b.configure(s.generation, "test-red".into(), Timer::Store)
+            .await
+            .is_err()
+    );
+    assert!(b.rematch(None).await.is_err());
+    b.concede(0).await.unwrap();
+    let next = b.rematch(None).await.unwrap();
+    let other = program.rematch(None).await.unwrap();
+    assert_ne!(b.code(), next.code());
+    assert_eq!(other.code(), next.code());
+    let g = next.status().await.unwrap().generation;
+    other.ready(g).await.unwrap();
+    next.ready(g).await.unwrap();
+    assert!(b.frame(1).await.unwrap().finished());
+    assert!(!next.read().await.unwrap().unwrap().finished());
+    let rooms = server.rooms.lock().await;
+    assert_ne!(
+        rooms[b.code()].state.as_ref().unwrap().seed(),
+        rooms[next.code()].state.as_ref().unwrap().seed()
+    );
+}
+
+#[test]
+fn clock_charges_decision_maker_grants_only_one_grace_and_waits_for_pending_choice() {
+    let server = Server::public_packs().unwrap();
+    let mut state = State::new(
+        server.catalogs[0].game.clone(),
+        71,
+        &["test-red", "test-green"],
+    )
+    .unwrap();
+    let p = state.decision_maker().unwrap();
+    let mut clock = Clock::new(Timer::Custom { minutes: 1 }, 0);
+    assert!(clock.advance(&state, 10_000).is_none());
+    assert!(clock.view.paused);
+    assert_eq!(clock.view.spent_ms[p], 5_000);
+    assert_eq!(clock.view.spent_ms[1 - p], 0);
+    clock.contact(p, 10_000, Some(p));
+    assert!(clock.advance(&state, 150_000).is_none());
+    assert_eq!(clock.view.elapsed_ms, 60_000);
+    assert_eq!(clock.view.overtime_turn, Some(state.turn()));
+    assert_eq!(clock.view.grace_ms[p], 0);
+    assert_eq!(clock.budget(), Some(300_000));
+    // An open effect cannot hold the room for a player who stays away.
+    let mut absent = clock.clone();
+    assert!(absent.advance(&state, 450_000).is_some());
+    clock.contact(p, 440_000, Some(p));
+    assert!(clock.advance(&state, 450_000).is_none());
+    for _ in 0..20 {
+        let prior = state.card_places();
+        let turn = state.turn();
+        state.apply(state.legal_choices()[0]).unwrap();
+        if let Some(end) = clock.after_move(&state, turn, prior) {
+            assert_eq!(end.reason, "time ran out");
+            assert_eq!(end.cutoff, "Five minutes elapsed");
+            return;
+        }
+    }
+    panic!("pending choice never cleared");
+}
+
+#[tokio::test]
+async fn mulligan_retires_visible_handles_even_on_immediate_redraw() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, _) = listen(&server, 0).await;
+    let seats = pair(
+        &addr,
+        server.game("onepiece-ruleset").unwrap(),
+        ["test-red", "test-green"],
+    )
+    .await;
+    let mut redrawn = false;
+    for seed in 1..=20 {
+        let mut state = State::new(
+            server.catalogs[0].game.clone(),
+            seed,
+            &["test-red", "test-green"],
+        )
+        .unwrap();
+        state.apply(state.legal_choices()[0]).unwrap();
+        let p = state.decision_maker().unwrap();
+        let hand = |o: &Observation| {
+            o.view.players[p]
+                .zones
+                .iter()
+                .find(|z| z.name == "hand")
+                .unwrap()
+                .cards
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|c| c.handle)
+                .collect::<Vec<_>>()
+        };
+        let raw = hand(&state.observe(p));
+        {
+            let mut rooms = server.rooms.lock().await;
+            let room = rooms.get_mut(seats[p].code()).unwrap();
+            room.streams = Default::default();
+            room.state = Some(state.clone());
+            room.record(None);
+        }
+        let before = seats[p].read().await.unwrap().unwrap();
+        let choice = Choice::Answer { yes: true };
+        let mixed = state.apply_tracking_shuffles(choice).unwrap();
+        assert!(!mixed.is_empty());
+        let after = seats[p].choose(0, choice).await.unwrap();
+        assert!(!hand(&before.observation).is_empty());
+        assert!(
+            hand(&after.observation)
+                .iter()
+                .all(|h| !hand(&before.observation).contains(h))
+        );
+        if hand(&state.observe(p)).iter().any(|h| raw.contains(h)) {
+            redrawn = true;
+            break;
+        }
+    }
+    assert!(redrawn);
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn racing_last_choice_timeout_and_concession_have_one_durable_result() {
+    for expired in [false, true] {
+        let server = persistent().await;
+        let (addr, task) = listen(&server, 0).await;
+        let seats = pair(
+            &addr,
+            server.game("onepiece-ruleset").unwrap(),
+            ["test-red", "test-green"],
+        )
+        .await;
+        let id = seats[0].code();
+        let mut rng = Rng::new(19);
+        let mut state = server.rooms.lock().await[id].state.clone().unwrap();
+        // Find the last move independently, driving all earlier choices
+        // through the same validated transaction as a network request.
+        let (actor, choice, rev, other_rev) = loop {
+            let actor = state.decision_maker().unwrap();
+            let raw = state.legal_choices();
+            let index = rng.below(raw.len() as u64) as usize;
+            state.apply(raw[index]).unwrap();
+            let (choice, rev, other_rev) = {
+                let rooms = server.rooms.lock().await;
+                let streams = &rooms[id].streams;
+                let frame = streams[actor].frames.last().unwrap();
+                (
+                    frame.observation.view.legal_choices[index],
+                    frame.revision,
+                    streams[1 - actor].frames.last().unwrap().revision,
+                )
+            };
+            if state.is_over() {
+                break (actor, choice, rev, other_rev);
+            }
+            server
+                .handle(
+                    Request::Play {
+                        key: seats[actor].admission.key.clone(),
+                        command: Command {
+                            id: 100 + rev,
+                            revision: rev,
+                            decision: Decision::Choose(choice),
+                        },
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+        };
+        if expired {
+            // Set the referee just beyond the third extra turn. At the
+            // ordinary round limit One Piece still allows play.
+            let mut rooms = server.rooms.lock().await;
+            let room = rooms.get_mut(id).unwrap();
+            let turn = room.state.as_ref().unwrap().turn();
+            let clock = &mut room.meta.clock.view;
+            clock.overtime_turn = Some(turn.checked_sub(4).unwrap());
+            clock.elapsed_ms = Timer::Store.duration_ms().unwrap();
+        }
+        let (a, b, tick) = tokio::join!(
+            seats[actor].choose(rev, choice),
+            seats[1 - actor].concede(other_rev),
+            async {
+                tokio::task::yield_now().await;
+                server.tick().await
+            }
+        );
+        tick.unwrap();
+        assert_eq!(
+            usize::from(a.is_ok()) + usize::from(b.is_ok()),
+            usize::from(!expired)
+        );
+        task.abort();
+        let _ = task.await;
+        drop(server);
+        let server = persistent().await;
+        assert!(!server.rooms.lock().await.contains_key(id));
+        server
+            .handle(
+                Request::Read {
+                    key: seats[0].admission.key.clone(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let rooms = server.rooms.lock().await;
+        let room = &rooms[id];
+        let ends = room.streams.each_ref().map(|s| {
+            assert_eq!(s.frames.iter().filter(|p| p.finished()).count(), 1);
+            let end = s.frames.last().unwrap();
+            assert_eq!(end.timeout.is_some(), expired);
+            assert!(
+                s.frames[..s.frames.len() - 1]
+                    .iter()
+                    .all(|p| p.post_game_reveal.is_none())
+            );
+            assert_eq!(
+                end.post_game_reveal,
+                Some(expected_reveal(
+                    room.state.as_ref().unwrap(),
+                    end.observation.view.viewer
+                ))
+            );
+            assert_no_deal(&json(end.as_ref()).unwrap());
+            (
+                end.timeout.clone(),
+                end.conceded_by,
+                end.observation.view.result.clone(),
+            )
+        });
+        assert_eq!(ends[0], ends[1]);
+    }
+}
+
+#[test]
+fn published_worker_examples_match_v2_wire_types_and_catalog() {
+    let mut examples = include_str!("../../../../docs/SEAT_API.md")
+        .split("```json\n")
+        .skip(1)
+        .map(|s| serde_json::from_str::<Request>(s.lines().next().unwrap()).unwrap());
+    let Request::Enter {
+        manifest,
+        program,
+        deck,
+        ..
+    } = examples.next().unwrap()
+    else {
+        panic!()
+    };
+    let server = Server::public_packs().unwrap();
+    let game = server.game("onepiece-ruleset").unwrap();
+    assert_eq!(manifest, Manifest::new(game));
+    assert!(program.is_some());
+    let Deck::Registered(id) = deck else { panic!() };
+    assert!(game.deck_index(&id).is_some());
+    assert!(matches!(
+        examples.next(),
+        Some(Request::Play {
+            command: Command {
+                decision: Decision::Choose(Choice::Pass),
+                ..
+            },
+            ..
+        })
+    ));
+    assert_eq!(tcggym_engine::OBSERVATION_FORMAT, 4);
+}
+
+fn example_list() -> Deck {
+    let text = include_str!("../../../../docs/SEAT_API.md")
+        .split("```json\n")
+        .nth(3)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap();
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn private_recipes_validate_before_join_and_survive_edits_crash_and_rematch() {
+    let server = persistent().await;
+    let (addr, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let a = Seat::enter_with_program(&addr, game, example_list(), None, None)
+        .await
+        .unwrap();
+    let invite = a.code().to_owned();
+    let join = |deck| {
+        Seat::enter_deck(
+            &addr,
+            game,
+            deck,
+            Some(invite.clone()),
+            Some(Program {
+                program_name: "random".into(),
+                level: "rookie".into(),
+            }),
+            None,
+        )
+    };
+    for deck in [
+        Deck::Registered(CUSTOM_IDS[0].into()),
+        Deck::List {
+            cards: vec![("TC-R01".into(), 20)],
+        },
+        Deck::List {
+            cards: vec![("unknown".into(), 1)],
+        },
+        Deck::List { cards: vec![] },
+    ] {
+        assert!(join(deck).await.is_err());
+    }
+    let Deck::List { mut cards } = example_list() else {
+        panic!()
+    };
+    cards.iter_mut().find(|(id, _)| id == "TC-R01").unwrap().0 = "TC-R24".into();
+    cards.reverse();
+    let second = Deck::List { cards };
+    let b = join(second.clone()).await.unwrap();
+    let s = a.status().await.unwrap();
+    assert_eq!(s.own_deck, example_list());
+    assert_eq!(b.status().await.unwrap().own_deck, second);
+    let g = s.generation;
+    a.ready(g).await.unwrap();
+    assert!(
+        b.configure_deck(g, Deck::List { cards: vec![] }, Timer::Off)
+            .await
+            .is_err()
+    );
+    assert_eq!(a.status().await.unwrap().ready, [true, false]);
+    let s = b
+        .configure_deck(g, example_list(), Timer::Off)
+        .await
+        .unwrap();
+    assert_eq!(s.ready, [false; 2]);
+    assert!(a.ready(g).await.is_err());
+    let s = b
+        .configure_deck(s.generation, second.clone(), Timer::Off)
+        .await
+        .unwrap();
+    a.ready(s.generation).await.unwrap();
+    b.ready(s.generation).await.unwrap();
+    let start = wire(&a).await;
+    let pos = a.read().await.unwrap().unwrap();
+    assert_eq!(pos.observation.pack_hash, game.pack_hash);
+    assert_eq!(pos.observation.decks, [Some(CUSTOM_IDS[0].into()), None]);
+    assert!(
+        !String::from_utf8(start.to_vec())
+            .unwrap()
+            .contains(CUSTOM_IDS[1])
+    );
+    let private_hash = server.rooms.lock().await[&invite]
+        .state
+        .as_ref()
+        .unwrap()
+        .game()
+        .pack_hash
+        .clone();
+    assert_ne!(private_hash, game.pack_hash);
+    task.abort();
+    let _ = task.await;
+    drop(server);
+    let server = persistent().await;
+    let (_, task) = listen(&server, addr.parse::<SocketAddrV4>().unwrap().port()).await;
+    assert_eq!(wire(&a).await, start);
+    assert_eq!(
+        server.rooms.lock().await[a.code()].meta.program_seat,
+        Some(1)
+    );
+    assert_eq!(b.status().await.unwrap().own_deck, second);
+    let actor = pos.observation.view.decision_maker.unwrap();
+    let player = [&a, &b][actor];
+    player
+        .program_step(&player.read().await.unwrap().unwrap(), &mut Rng::new(1))
+        .await
+        .unwrap();
+    b.concede(b.read().await.unwrap().unwrap().revision)
+        .await
+        .unwrap();
+    for seat in [&a, &b] {
+        let rematch = seat.rematch(None).await.unwrap();
+        assert_eq!(
+            server.rooms.lock().await[rematch.code()].meta.program_seat,
+            Some(1)
+        );
+        assert_eq!(
+            rematch.status().await.unwrap().own_deck,
+            seat.status().await.unwrap().own_deck
+        );
+        let end = seat.read().await.unwrap().unwrap();
+        for i in 0..=end.revision {
+            let frame = seat.frame(i).await.unwrap();
+            assert_eq!(frame.observation.pack_hash, seat.manifest.catalog);
+            assert!(frame.observation.decks[1 - seat.number()].is_none());
+        }
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn reveal_off_keeps_public_and_private_recipes_identical_on_live_and_conceded_wire() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, _) = listen(&server, 0).await;
+    for viewer in 0..2 {
+        let mut responses = Vec::new();
+        for other in [Deck::Registered("test-red".into()), example_list()] {
+            let game = server.game("onepiece-ruleset").unwrap();
+            let mine = Deck::Registered("test-green".into());
+            let [left, right] = if viewer == 0 {
+                [mine, other]
+            } else {
+                [other, mine]
+            };
+            let options = RoomOptions {
+                post_game_reveal: Some(false),
+                ..Default::default()
+            };
+            let a = Seat::enter_room(&addr, game, left, None, None, None, options)
+                .await
+                .unwrap();
+            assert!(!a.status().await.unwrap().post_game_reveal);
+            let override_setting = RoomOptions {
+                post_game_reveal: Some(true),
+                ..Default::default()
+            };
+            assert!(
+                Seat::enter_room(
+                    &addr,
+                    game,
+                    right.clone(),
+                    Some(a.code().into()),
+                    None,
+                    None,
+                    override_setting
+                )
+                .await
+                .is_err()
+            );
+            let b = Seat::enter_deck(&addr, game, right, Some(a.code().into()), None, None)
+                .await
+                .unwrap();
+            let g = a.status().await.unwrap().generation;
+            a.ready(g).await.unwrap();
+            b.ready(g).await.unwrap();
+            let seat = [&a, &b][viewer];
+            {
+                let mut rooms = server.rooms.lock().await;
+                let room = rooms.get_mut(seat.code()).unwrap();
+                let start = room.state.take().unwrap();
+                room.state =
+                    Some(State::new(start.game().clone(), 71, &start.deck_names()).unwrap());
+                room.streams = Default::default();
+                room.record(None);
+            }
+            let mut history = vec![wire(seat).await];
+            assert!(seat.concede(0).await.unwrap().post_game_reveal.is_none());
+            history.push(wire(seat).await);
+            for p in [&a, &b] {
+                assert!(!p.status().await.unwrap().post_game_reveal);
+                assert!(p.frame(1).await.unwrap().post_game_reveal.is_none());
+                assert_no_deal(&wire(p).await);
+            }
+            assert!(
+                !a.rematch(None)
+                    .await
+                    .unwrap()
+                    .status()
+                    .await
+                    .unwrap()
+                    .post_game_reveal
+            );
+            for revision in 0..=1 {
+                let frame = Request::Frame {
+                    key: seat.admission.key.clone(),
+                    revision,
+                };
+                let bytes = post(seat, json(&frame).unwrap())
+                    .await
+                    .bytes()
+                    .await
+                    .unwrap();
+                assert_eq!(bytes, history[revision as usize]);
+                history.push(bytes);
+            }
+            assert!(seat.frame(2).await.is_err());
+            responses.push(history);
+        }
+        assert_eq!(responses[0], responses[1]);
+    }
+}
+
+#[tokio::test]
+async fn one_piece_list_requires_the_complete_deck_including_leader_and_resources() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, _) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let mut counts = std::collections::BTreeMap::new();
+    for &i in &game.decks[game.deck_index("test-red").unwrap()].cards {
+        *counts.entry(game.cards[i].id.clone()).or_insert(0u32) += 1;
+    }
+    *counts.get_mut("TC-R01").unwrap() -= 1;
+    *counts.get_mut("TC-R06").unwrap() += 1;
+    let cards: Vec<_> = counts.into_iter().collect();
+    let enter = |cards| Seat::enter_deck(&addr, game, Deck::List { cards }, None, None, None);
+    for excluded in ["TC-L01", "TC-DON"] {
+        let mut incomplete = cards.clone();
+        incomplete.retain(|(id, _)| id != excluded);
+        assert!(enter(incomplete).await.is_err());
+    }
+    let a = enter(cards.clone()).await.unwrap();
+    let b = Seat::enter(&addr, game, "test-green".into(), Some(a.code().into()))
+        .await
+        .unwrap();
+    let setup = a.status().await.unwrap();
+    assert_eq!(setup.own_deck, Deck::List { cards });
+    assert_eq!(setup.manifest.format.as_deref(), Some("cr-1.2.1"));
+    a.ready(setup.generation).await.unwrap();
+    b.ready(setup.generation).await.unwrap();
+    let pos = b.read().await.unwrap().unwrap();
+    assert_eq!(pos.observation.decks, [None, Some("test-green".into())]);
+    assert_eq!(pos.observation.pack_hash, game.pack_hash);
+}
+
+#[test]
+fn extra_turn_boundary_scores_before_the_next_automatic_draw() {
+    let server = Server::public_packs().unwrap();
+    let mut state = State::new(
+        server.catalogs[0].game.clone(),
+        71,
+        &["test-red", "test-green"],
+    )
+    .unwrap();
+    let mut clock = Clock::new(Timer::Championship, 0);
+    let expiry = Timer::Championship.duration_ms().unwrap();
+    clock.view.elapsed_ms = expiry;
+    assert!(clock.advance(&state, 0).is_none());
+    let zero = state.turn();
+    for _ in 0..80 {
+        let turn = state.turn();
+        let view = state.view(0);
+        let old = state.card_places();
+        let legal = state.legal_choices();
+        let choice = legal
+            .iter()
+            .find(|c| {
+                matches!(
+                    c,
+                    Choice::EndPhase | Choice::Pass | Choice::Answer { yes: false }
+                )
+            })
+            .copied()
+            .unwrap_or(legal[0]);
+        state.apply(choice).unwrap();
+        if let Some(result) = clock.after_move(&state, turn, old) {
+            assert_eq!(turn, zero + 3);
+            assert_eq!(state.turn(), zero + 4);
+            assert_eq!(result.cutoff, "End of extra turn 3");
+            let deck = state.game().ruleset.roles.library;
+            let counts = view
+                .players
+                .iter()
+                .map(|p| p.zones[deck].count)
+                .collect::<Vec<_>>();
+            assert_ne!(counts[0], counts[1]);
+            assert_eq!(result.winner, Some(usize::from(counts[1] > counts[0])));
+            assert!(result.comparison.starts_with("cards in deck"));
+            return;
+        }
+    }
+    panic!("clock did not stop at the end of extra turn three");
+}
+
+fn players() -> Vec<String> {
+    std::env::var("TCGGYM_TEST_PLAYERS")
+        .unwrap()
+        .split(',')
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn account_server() -> Server {
+    let mut server = Server::public_packs().unwrap();
+    server.gate = Gate::Fixture(players());
+    open_postgres(server).await.unwrap()
+}
+
+fn save_download_fixture(name: &str, bytes: &[u8]) {
+    if let Some(dir) = std::env::var_os("TCGGYM_TEST_DOWNLOADS") {
+        use std::io::Write;
+        let path = std::path::PathBuf::from(dir).join(format!("{name}.replay.json"));
+        std::fs::File::create_new(path)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn personal_downloads_are_private_complete_and_portable() {
+    let server = account_server().await;
+    let (address, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    for reveal in [false, true] {
+        let a = Seat::enter_room(
+            &address,
+            game,
+            Deck::Registered("test-red".into()),
+            None,
+            None,
+            Some("fixture-0"),
+            RoomOptions {
+                post_game_reveal: Some(reveal),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let code = a.code();
+        let b = Seat::enter_as(
+            &address,
+            game,
+            "test-green".into(),
+            Some(code.into()),
+            None,
+            Some("fixture-1"),
+        )
+        .await
+        .unwrap();
+        let generation = a.status().await.unwrap().generation;
+        a.ready(generation).await.unwrap();
+        b.ready(generation).await.unwrap();
+        assert!(download::fetch(&address, "fixture-0", code).await.is_err());
+        let seats = [&a, &b];
+        if reveal {
+            let first = a.read().await.unwrap().unwrap();
+            let actor = seats[first.observation.view.decision_maker.unwrap()];
+            let choice = actor
+                .read()
+                .await
+                .unwrap()
+                .unwrap()
+                .observation
+                .view
+                .legal_choices[0];
+            actor.choose(0, choice).await.unwrap();
+        }
+        a.concede(a.read().await.unwrap().unwrap().revision)
+            .await
+            .unwrap();
+        assert!(download::fetch(&address, "fixture-2", code).await.is_err());
+        let seed = server.rooms.lock().await[code]
+            .state
+            .as_ref()
+            .unwrap()
+            .seed()
+            .to_string();
+        for viewer in [0, 1, 0] {
+            let access = format!("fixture-{viewer}");
+            let history = download::history(&address, &access, None).await.unwrap();
+            let row = history.iter().find(|h| h["code"] == code).unwrap();
+            let mut bytes = download::fetch(&address, &access, code).await.unwrap();
+            assert_no_deal(&bytes);
+            let text = std::str::from_utf8(&bytes).unwrap();
+            for secret in [
+                &seed,
+                &players()[0],
+                &players()[1],
+                &a.admission.key.token,
+                &b.admission.key.token,
+            ] {
+                assert!(!text.contains(secret));
+            }
+            let mut file = download::Replay::open(&bytes).unwrap();
+            assert_eq!(row["pack"], "onepiece-ruleset");
+            assert_eq!(file.details.finished_at, row["finished_at"]);
+            assert_eq!(file.details.timer, Timer::Store);
+            assert_eq!(file.details.manifest, Manifest::new(game));
+            assert_eq!(file.details.result, row["result"]);
+            assert_eq!(file.details.seat, viewer);
+            assert!(!file.both_sides());
+            assert!(file.frame(0, 1 - viewer).is_err());
+            let seat = seats[viewer];
+            assert_eq!(
+                file.steps() as u64,
+                seat.read().await.unwrap().unwrap().revision
+            );
+            for step in 0..=file.steps() {
+                let frame = file.frame(step, viewer).unwrap();
+                assert_eq!(frame, &seat.frame(step as u64).await.unwrap());
+                assert_eq!(
+                    frame.post_game_reveal.is_some(),
+                    reveal && step == file.steps()
+                );
+            }
+            // Only the final reveal can
+            // include IDs that never appeared in the personal observations.
+            let mut stripped: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            stripped["data"]["views"][0][file.steps()]
+                .as_object_mut()
+                .unwrap()
+                .remove("post_game_reveal");
+            let stripped = stripped.to_string();
+            let observed = (0..=file.steps())
+                .map(|i| {
+                    serde_json::to_string(&file.frame(i, viewer).unwrap().observation).unwrap()
+                })
+                .collect::<String>();
+            let mut checked = 0;
+            let other = ["test-green", "test-red"][viewer];
+            let own =
+                &game.decks[game.deck_index(["test-red", "test-green"][viewer]).unwrap()].cards;
+            for &i in &game.decks[game.deck_index(other).unwrap()].cards {
+                let id = &game.cards[i].id;
+                // The opposing leader is public from the deal.
+                if !reveal
+                    && !own.contains(&i)
+                    && game.ruleset.kinds[game.cards[i].kind].name != "leader"
+                {
+                    assert!(!text.contains(id));
+                }
+                if !observed.contains(id) {
+                    assert!(!stripped.contains(id));
+                    if !reveal {
+                        assert!(!text.contains(id));
+                    }
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0);
+            if reveal && viewer == 1 {
+                save_download_fixture("personal", &bytes);
+                // File format 1 is independent of the seat protocol.
+                file.details.manifest.protocol = 1;
+                let stale = file.encode().unwrap();
+                assert!(download::Replay::open(stale.as_bytes()).is_err());
+            }
+            let start = text.find("onepiece-ruleset").unwrap();
+            bytes[start] = b'x';
+            assert_eq!(
+                download::Replay::open(&bytes).err().unwrap(),
+                download::INVALID_FILE
+            );
+        }
+    }
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn postgres_replay_is_bound_to_the_signed_in_seat_after_key_expiry() {
+    let server = account_server().await;
+    let (addr, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let a = Seat::enter_with_program(&addr, game, example_list(), None, Some("fixture-0"))
+        .await
+        .unwrap();
+    let code = a.code().to_owned();
+    let b = Seat::enter_as(
+        &addr,
+        game,
+        "test-green".into(),
+        Some(code.clone()),
+        Some(Program {
+            program_name: "random".into(),
+            level: "test".into(),
+        }),
+        Some("fixture-1"),
+    )
+    .await
+    .unwrap();
+    let generation = a.status().await.unwrap().generation;
+    a.ready(generation).await.unwrap();
+    b.ready(generation).await.unwrap();
+    let history = || Request::History { before: None };
+    let replay = |revision| Request::Replay {
+        code: code.clone(),
+        revision,
+    };
+    assert_eq!(
+        server
+            .handle(replay(0), Some(players()[0].clone()))
+            .await
+            .unwrap_err(),
+        Status::NOT_FOUND
+    );
+    let mut rng = Rng::new(7);
+    for _ in 0..8 {
+        let p = a.read().await.unwrap().unwrap();
+        let mover = [&a, &b][p.observation.view.decision_maker.unwrap()];
+        mover
+            .program_step(&mover.read().await.unwrap().unwrap(), &mut rng)
+            .await
+            .unwrap();
+    }
+    b.concede(b.read().await.unwrap().unwrap().revision)
+        .await
+        .unwrap();
+    let mut expected = [Vec::new(), Vec::new()];
+    for seat in [&a, &b] {
+        for rev in 0..=seat.read().await.unwrap().unwrap().revision {
+            expected[seat.number()].push(seat.frame(rev).await.unwrap());
+        }
+    }
+    task.abort();
+    let _ = task.await;
+    drop(server);
+    let mut server = account_server().await;
+    server.base += SEAT_LIFETIME_MS + 1;
+    // Even an idle referee after a restart must age out old capabilities.
+    server.tick().await.unwrap();
+    drop(server);
+    let server = account_server().await;
+    let (_, task) = listen(&server, addr.parse::<SocketAddrV4>().unwrap().port()).await;
+    assert!(a.read().await.is_err());
+    assert_eq!(
+        post(&a, json(&history()).unwrap()).await.status(),
+        Status::UNAUTHORIZED
+    );
+    let fetch = |req: Request, who: usize| {
+        a.client
+            .post(&a.endpoint)
+            .header("Content-Type", "application/json")
+            .bearer_auth(format!("fixture-{who}"))
+            .body(json(&req).unwrap())
+            .send()
+    };
+    for (viewer, frames) in expected.iter().enumerate() {
+        let history: Vec<serde_json::Value> = serde_json::from_slice(
+            &fetch(history(), viewer)
+                .await
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let entry = history.iter().find(|g| g["code"] == code).unwrap();
+        assert_eq!(entry["has_program_seat"], true);
+        assert_eq!(entry["replay_available"], true);
+        assert_eq!(entry["seat"], viewer);
+        assert_eq!(entry["result"]["winner"], 0);
+        for (rev, live) in frames.iter().enumerate() {
+            let response = fetch(replay(rev as u64), viewer).await.unwrap();
+            assert_eq!(response.status(), Status::OK);
+            let value: serde_json::Value =
+                serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(
+                value,
+                serde_json::json!({"last_revision":frames.len()-1,"position":live})
+            );
+        }
+        assert_eq!(
+            fetch(replay(frames.len() as u64), viewer)
+                .await
+                .unwrap()
+                .status(),
+            INVALID
+        );
+    }
+    assert_eq!(
+        fetch(replay(0), 2).await.unwrap().status(),
+        Status::NOT_FOUND
+    );
+    assert_eq!(
+        fetch(history(), 2)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .as_ref(),
+        b"[]"
+    );
+    let forged = serde_json::json!({"action":"replay","code":code,"revision":0,"seat":1});
+    assert_eq!(
+        a.client
+            .post(&a.endpoint)
+            .header("Content-Type", "application/json")
+            .bearer_auth("fixture-0")
+            .body(json(&forged).unwrap())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        Status::BAD_REQUEST
+    );
+    task.abort();
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn accounted_storage_samples() {
+    let server = account_server().await;
+    let store = server.store.as_ref().unwrap();
+    let owners = players();
+    let mut sizes = [Vec::new(), Vec::new()];
+    let mut writes = Vec::new();
+    let mut codes = Vec::new();
+    // Paired deals with identical choices isolate the cost of the program label.
+    // Deterministic seeds exist only in this benchmark fixture.
+    for (pack, decks) in [("onepiece-ruleset", ["test-red", "test-green"])] {
+        for seed in [71, 79] {
+            for (program, group) in sizes.iter_mut().enumerate() {
+                let id = code().unwrap();
+                let mut room = Room::new(
+                    server.catalogs[0].game.clone(),
+                    server.catalogs[0].files.clone(),
+                    Manifest::new(&server.catalogs[0].game),
+                    None,
+                    (program == 1).then_some(1),
+                    seed == 71,
+                    0,
+                )
+                .unwrap();
+                let key = Key {
+                    code: id.clone(),
+                    token: token().unwrap(),
+                };
+                for i in 0..2 {
+                    let member = Member {
+                        program_id: None,
+                        owner: Some(owners[i].clone()),
+                        digest: if i == 0 {
+                            digest(&key.token)
+                        } else {
+                            digest(token().unwrap())
+                        },
+                        // Include both complete private recipes in the
+                        // One Piece samples. Preserve original card order.
+                        deck: if pack == "onepiece-ruleset" {
+                            let game = &room.game;
+                            let recipe = &game.decks[game.deck_index(decks[i]).unwrap()];
+                            let mut cards: Vec<(String, u32)> = Vec::new();
+                            for &index in &recipe.cards {
+                                let id = &game.cards[index].id;
+                                if let Some((_, n)) =
+                                    cards.last_mut().filter(|(last, _)| last == id)
+                                {
+                                    *n += 1;
+                                } else {
+                                    cards.push((id.clone(), 1));
+                                }
+                            }
+                            Deck::List { cards }
+                        } else {
+                            Deck::Registered(decks[i].into())
+                        },
+                        program: (program == 1 && i == 1).then_some(Program {
+                            program_name: "random".into(),
+                            level: "rookie".into(),
+                        }),
+                    };
+                    room.join(i, member, 0).unwrap();
+                }
+                room.meta.ready = [true; 2];
+                let now = server.now();
+                room.meta.clock = Clock::new(room.meta.clock.view.timer, now);
+                room.deal(seed).unwrap();
+                store.commit(&id, None, &room, now).await.unwrap();
+                let mut rng = Rng::new(19);
+                while !room.ended() {
+                    let mut next = room.clone();
+                    let now = server.now();
+                    next.advance(now).unwrap();
+                    let seat = room.state.as_ref().unwrap().decision_maker().unwrap();
+                    let p = room.streams[seat].frames.last().unwrap();
+                    let menu = &p.observation.view.legal_choices;
+                    let choice = menu[rng.below(menu.len() as u64) as usize];
+                    let command = Command {
+                        id: p.revision + 1,
+                        revision: p.revision,
+                        decision: Decision::Choose(choice),
+                    };
+                    next.play(seat, command, now, None).unwrap();
+                    let start = Instant::now();
+                    store.commit(&id, Some(&room), &next, now).await.unwrap();
+                    writes.push(start.elapsed().as_micros());
+                    room = next;
+                    assert!(room.meta.private_revision < 5000);
+                }
+                let rebuilt = store.for_key(&server, &key, server.now()).await.unwrap();
+                // The hosted referee retains only the last four live frames.
+                // Check an older receipt, retry and replay against the full log.
+                let mut hot = rebuilt.clone();
+                hot.compact();
+                let old = hot.streams[0]
+                    .receipts
+                    .values()
+                    .min_by_key(|r| r.frame)
+                    .unwrap();
+                assert_eq!(hot.streams[0].frames.len(), 4);
+                assert_eq!(
+                    hot.streams[0].frames.last(),
+                    rebuilt.streams[0].frames.last()
+                );
+                for request in [
+                    Request::Receipt {
+                        key: key.clone(),
+                        id: old.command.id,
+                    },
+                    Request::Play {
+                        key: key.clone(),
+                        command: old.command,
+                    },
+                    Request::Frame {
+                        key: key.clone(),
+                        revision: old.frame as u64,
+                    },
+                ] {
+                    let n = hot.old_reply(0, &request).unwrap().unwrap();
+                    let bytes = store.old_reply(&server, &id, 0, n, true).await.unwrap();
+                    assert_eq!(
+                        bytes,
+                        json(rebuilt.streams[0].frames[old.frame].as_ref()).unwrap()
+                    );
+                }
+                let mut changed = old.command;
+                changed.revision += 1;
+                assert_eq!(
+                    hot.old_reply(
+                        0,
+                        &Request::Play {
+                            key: key.clone(),
+                            command: changed
+                        }
+                    ),
+                    Err(Status::CONFLICT)
+                );
+                for i in 0..2 {
+                    assert_eq!(rebuilt.streams[i].frames, room.streams[i].frames);
+                    let last = rebuilt.streams[i].frames.last().unwrap();
+                    let expected = (program == 0 && seed == 71)
+                        .then(|| expected_reveal(room.state.as_ref().unwrap(), i));
+                    assert_eq!(last.post_game_reveal, expected);
+                    assert_no_deal(&json(last.as_ref()).unwrap());
+                    if program == 0 && pack == "onepiece-ruleset" {
+                        for revision in [0, last.revision] {
+                            let reply = server
+                                .handle(
+                                    Request::Replay {
+                                        code: id.clone(),
+                                        revision,
+                                    },
+                                    Some(owners[i].clone()),
+                                )
+                                .await
+                                .unwrap();
+                            assert_no_deal(&reply);
+                            let envelope: serde_json::Value =
+                                serde_json::from_slice(&reply).unwrap();
+                            assert_eq!(envelope["last_revision"], last.revision);
+                            let actual: Position =
+                                serde_json::from_value(envelope["position"].clone()).unwrap();
+                            assert_eq!(&actual, room.streams[i].frames[revision as usize].as_ref());
+                        }
+                    }
+                }
+                let pulled = store.record(&server, &id, None, &owners[0]).await;
+                if room.meta.program_seat.is_some() {
+                    let full: PostGameRecord = serde_json::from_slice(&pulled.unwrap()).unwrap();
+                    let played = full.rebuild(&server.catalogs[0].files).unwrap();
+                    let original = room.state.as_ref().unwrap();
+                    assert_eq!(
+                        played.state(played.steps()).unwrap().replay(),
+                        original.replay()
+                    );
+                    for seat in 0..2 {
+                        let (obs, reveals) = played.frame(played.steps(), seat).unwrap();
+                        assert_eq!(obs.view, original.observe(seat).view);
+                        assert_eq!(reveals, room.streams[seat].frames.last().unwrap().reveals);
+                    }
+                } else {
+                    assert_eq!(pulled.unwrap_err(), Status::NOT_FOUND);
+                }
+                let row = store
+                    .db
+                    .query_one(
+                        "select pg_column_size(m),count(*),sum(pg_column_size(c))
+                     from game.matches m join game.commands c on m.id=c.match_id
+                     where m.id=$1 and m.finished_at is not null group by m.id",
+                        &[&id],
+                    )
+                    .await
+                    .unwrap();
+                let header: i32 = row.get(0);
+                let moves: i64 = row.get(1);
+                let bytes: i64 = row.get(2);
+                assert_eq!(moves, room.meta.private_revision as i64);
+                let total = bytes + i64::from(header);
+                println!(
+                    "SAMPLE {pack} seed={seed} program={program} rows={} header={header} commands={bytes} bytes={total}",
+                    moves + 1
+                );
+                group.push(total);
+                codes.push(id);
+            }
+        }
+    }
+    for (program, group) in sizes.iter_mut().enumerate() {
+        group.sort();
+        println!(
+            "SUMMARY program={program} games={} median={} max={}",
+            group.len(),
+            (group[group.len() / 2 - 1] + group[group.len() / 2]) as f64 / 2.,
+            group.last().unwrap()
+        );
+    }
+    writes.sort();
+    let row = store
+        .db
+        .query_one(
+            "select pg_total_relation_size('game.matches')+pg_total_relation_size('game.commands'),
+         (select count(*) from game.matches where id=any($1)),
+         (select count(*) from game.commands where match_id=any($1))",
+            &[&codes],
+        )
+        .await
+        .unwrap();
+    println!(
+        "SAMPLE_TOTAL matches={} commands={} allocated={} write_median_us={} write_p95_us={}",
+        row.get::<_, i64>(1),
+        row.get::<_, i64>(2),
+        row.get::<_, i64>(0),
+        writes[writes.len() / 2],
+        writes[writes.len() * 95 / 100]
+    );
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn postgres_checks_transport_and_recovers_ready_and_clock_checkpoints() {
+    let url = std::env::var("TCGGYM_TEST_DATABASE_URL").unwrap();
+    let server = || Server::public_packs().unwrap().loopback_test();
+    assert!(
+        server()
+            .postgres(&url.replace("require", "disable"), None)
+            .await
+            .is_err()
+    );
+    assert!(server().postgres(&url, None).await.is_err()); // untrusted local CA
+    assert!(
+        server()
+            .postgres(&url.replace("tcggym_referee", "postgres"), None)
+            .await
+            .is_err()
+    );
+    let server = account_server().await;
+    let store = server.store.as_ref().unwrap();
+    let tls = store
+        .db
+        .query_one(
+            "select ssl from pg_stat_ssl where pid=pg_backend_pid()",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(tls.get::<_, bool>(0));
+    let (address, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let a = Seat::enter_as(
+        &address,
+        game,
+        "test-red".into(),
+        None,
+        None,
+        Some("fixture-0"),
+    )
+    .await
+    .unwrap();
+    let b = Seat::enter_as(
+        &address,
+        game,
+        "test-green".into(),
+        Some(a.code().into()),
+        None,
+        Some("fixture-1"),
+    )
+    .await
+    .unwrap();
+    let s = a.status().await.unwrap();
+    let configured = a
+        .configure(
+            s.generation,
+            "test-red".into(),
+            Timer::Custom { minutes: 17 },
+        )
+        .await
+        .unwrap();
+    let ready = a.ready(configured.generation).await.unwrap();
+    task.abort();
+    let _ = task.await;
+    drop(server);
+    let mut server = account_server().await;
+    let read = |seat: &Seat| Request::Status {
+        key: seat.admission.key.clone(),
+    };
+    let restored: RoomStatus =
+        serde_json::from_slice(&server.handle(read(&a), None).await.unwrap()).unwrap();
+    assert_eq!(ready, restored);
+    server
+        .handle(
+            Request::Ready {
+                chosen_program: None,
+                key: b.admission.key.clone(),
+                manifest: restored.manifest,
+                generation: restored.generation,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    server.base += 12_000;
+    server.tick().await.unwrap();
+    let checkpoint = server.rooms.lock().await[a.code()].meta.clock.view.clone();
+    assert!(checkpoint.paused);
+    assert_eq!(checkpoint.elapsed_ms, 5000);
+    drop(server);
+    let server = account_server().await;
+    // The round resumes where it stopped and the restart refunds reconnect grace.
+    assert!(checkpoint.grace_ms.iter().any(|&g| g < 90_000));
+    assert_eq!(
+        server.rooms.lock().await[a.code()].meta.clock.view,
+        ClockView {
+            grace_ms: [90_000; 2],
+            ..checkpoint
+        }
+    );
+    let mut id = a.admission.key.clone();
+    id.token = token().unwrap();
+    assert_eq!(
+        server
+            .handle(Request::Read { key: id }, None)
+            .await
+            .unwrap_err(),
+        Status::FORBIDDEN
+    );
+    server
+        .handle(
+            Request::Play {
+                key: a.admission.key.clone(),
+                command: Command {
+                    id: 1,
+                    revision: 0,
+                    decision: Decision::Concede,
+                },
+            },
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn only_the_selected_program_can_pull_the_finished_record() {
+    let mut server = account_server().await;
+    let (addr, mut task) = listen(&server, 0).await;
+    let label = || Program {
+        program_name: "same".into(),
+        level: "rookie".into(),
+    };
+    let human = "fixture-0";
+    let program_access = "fixture-3";
+    let other = "fixture-4";
+    let pack = "onepiece-ruleset";
+    for ending in ["conceded", "abandoned", "time ran out", "normal"] {
+        let game = server.game(pack).unwrap();
+        let (person, mut program) = if ending == "abandoned" {
+            let program = Seat::enter_as(
+                &addr,
+                game,
+                "test-green".into(),
+                None,
+                Some(label()),
+                Some(program_access),
+            )
+            .await
+            .unwrap();
+            let person = Seat::enter_deck(
+                &addr,
+                game,
+                example_list(),
+                Some(program.code().into()),
+                None,
+                Some(human),
+            )
+            .await
+            .unwrap();
+            (person, program)
+        } else {
+            let person = Seat::enter_with_program(&addr, game, example_list(), None, Some(human))
+                .await
+                .unwrap();
+            let program = Seat::enter_as(
+                &addr,
+                game,
+                "test-green".into(),
+                Some(person.code().into()),
+                Some(label()),
+                Some(program_access),
+            )
+            .await
+            .unwrap();
+            (person, program)
+        };
+        let id = person.code().to_owned();
+        let setup = person.status().await.unwrap();
+        assert_eq!(setup.program_id.as_deref(), Some("sample-4"));
+        assert!(program.status().await.unwrap().program_id.is_none());
+        let gen1 = setup.generation;
+        assert!(
+            person
+                .ready_with_program(gen1, "sample-5".into(), Some(human))
+                .await
+                .is_err()
+        );
+        assert!(
+            person
+                .ready_with_program(gen1, "sample-4".into(), Some(other))
+                .await
+                .is_err()
+        );
+        assert!(
+            program
+                .ready_with_program(gen1, "sample-4".into(), Some(program_access))
+                .await
+                .is_err()
+        );
+        person
+            .ready_with_program(gen1, "sample-4".into(), Some(human))
+            .await
+            .unwrap();
+        assert!(
+            program
+                .post_game_record(Some(program_access))
+                .await
+                .is_err()
+        );
+        program.ready(gen1).await.unwrap();
+        let mut rng = Rng::new(42);
+        for step in 0..5000 {
+            let p = person.read().await.unwrap().unwrap();
+            if p.finished() {
+                break;
+            }
+            if step == 4 {
+                assert!(person.post_game_record(Some(human)).await.is_err());
+                assert!(
+                    program
+                        .post_game_record(Some(program_access))
+                        .await
+                        .is_err()
+                );
+                match ending {
+                    "conceded" => {
+                        person.concede(p.revision).await.unwrap();
+                        break;
+                    }
+                    "abandoned" => {
+                        person.abandon(p.revision).await.unwrap();
+                        break;
+                    }
+                    "time ran out" => {
+                        let mut rooms = server.rooms.lock().await;
+                        let clock = &mut rooms.get_mut(&id).unwrap().meta.clock.view;
+                        clock.timer = Timer::Store;
+                        clock.elapsed_ms = Timer::Store.duration_ms().unwrap() + 300_000;
+                        drop(rooms);
+                        server.tick().await.unwrap();
+                        // A pending choice must resolve before scoring.
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            let mover = if p.observation.view.decision_maker == Some(person.number()) {
+                &person
+            } else {
+                &program
+            };
+            mover
+                .program_step(&mover.read().await.unwrap().unwrap(), &mut rng)
+                .await
+                .unwrap();
+        }
+        let expected = server.rooms.lock().await[&id]
+            .state
+            .as_ref()
+            .unwrap()
+            .replay();
+        assert!(person.read().await.unwrap().unwrap().finished());
+        if ending == "conceded" {
+            task.abort();
+            let _ = task.await;
+            drop(server);
+            server = account_server().await;
+            task = listen(&server, addr.parse::<SocketAddrV4>().unwrap().port())
+                .await
+                .1;
+        }
+        let request = |key| Request::PostGameRecord {
+            code: id.clone(),
+            key,
+        };
+        assert_eq!(
+            server
+                .handle(request(None), Some(players()[3].clone()))
+                .await,
+            Err(Status::FORBIDDEN)
+        );
+        assert!(program.post_game_record(Some(other)).await.is_err());
+        assert!(person.post_game_record(Some(program_access)).await.is_err());
+        let unsigned = json(&request(Some(program.admission.key.clone()))).unwrap();
+        assert_eq!(
+            post(&program, unsigned).await.status(),
+            Status::UNAUTHORIZED
+        );
+        let bytes = json(
+            &program
+                .post_game_record(Some(program_access))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            bytes,
+            json(
+                &program
+                    .post_game_record(Some(program_access))
+                    .await
+                    .unwrap()
+            )
+            .unwrap()
+        );
+        let stale = program.admission.key.clone();
+        program.replace_session().await.unwrap();
+        assert_eq!(
+            server
+                .handle(request(Some(stale)), Some(players()[3].clone()))
+                .await,
+            Err(Status::FORBIDDEN)
+        );
+        assert_eq!(
+            bytes,
+            json(
+                &program
+                    .post_game_record(Some(program_access))
+                    .await
+                    .unwrap()
+            )
+            .unwrap()
+        );
+        let mut later = server.clone();
+        later.base += SEAT_LIFETIME_MS + 1;
+        assert_eq!(
+            later
+                .handle(
+                    request(Some(program.admission.key.clone())),
+                    Some(players()[3].clone())
+                )
+                .await,
+            Err(Status::FORBIDDEN)
+        );
+        assert_eq!(
+            later
+                .handle(request(None), Some(players()[0].clone()))
+                .await
+                .unwrap(),
+            bytes
+        );
+        let full = person.post_game_record(Some(human)).await.unwrap();
+        assert_eq!(bytes, json(&full).unwrap());
+        assert_eq!(
+            bytes,
+            server
+                .handle(request(None), Some(players()[0].clone()))
+                .await
+                .unwrap()
+        );
+        let text = std::str::from_utf8(&bytes).unwrap();
+        for private in [
+            "digest",
+            "rematch_code",
+            "token",
+            &players()[0],
+            &players()[3],
+        ] {
+            assert!(!text.contains(private));
+        }
+        let replay = full.rebuild(&server.catalogs[0].files).unwrap();
+        assert_eq!(replay.state(replay.steps()).unwrap().replay(), expected);
+        let downloaded = download::fetch(&addr, human, &id).await.unwrap();
+        if ending == "normal" {
+            save_download_fixture("both", &downloaded);
+        }
+        let file = download::Replay::open(&downloaded).unwrap();
+        assert!(file.both_sides());
+        assert_eq!(file.steps(), replay.steps());
+        for seat in 0..2 {
+            for step in 0..=file.steps() {
+                let frame = file.frame(step, seat).unwrap();
+                let (observation, reveals) = replay.frame(step, seat).unwrap();
+                assert_eq!(frame.observation, observation);
+                assert_eq!(frame.reveals, reveals);
+            }
+        }
+        let personal =
+            download::Replay::open(&download::fetch(&addr, program_access, &id).await.unwrap())
+                .unwrap();
+        assert!(!personal.both_sides());
+        assert!(personal.frame(0, person.number()).is_err());
+        if ending != "normal" {
+            assert_eq!(full.result["reason"], ending);
+        } else {
+            assert!(expected.final_result.is_some());
+        }
+        // An invitation or a previous choice is never a choice for a new deal.
+        if ending == "conceded" {
+            let p = person.rematch(Some(human)).await.unwrap();
+            let b = program.rematch(Some(program_access)).await.unwrap();
+            let g = p.status().await.unwrap().generation;
+            p.ready(g).await.unwrap();
+            b.ready(g).await.unwrap();
+            b.concede(0).await.unwrap();
+            let personal =
+                download::Replay::open(&download::fetch(&addr, human, p.code()).await.unwrap())
+                    .unwrap();
+            assert!(!personal.both_sides());
+            assert!(b.post_game_record(Some(program_access)).await.is_err());
+            assert!(p.post_game_record(Some(human)).await.is_ok());
+            assert!(
+                p.ready_with_program(g, "sample-4".into(), Some(human))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+    let game = server.game(pack).unwrap();
+    let a = Seat::enter_as(&addr, game, "test-red".into(), None, None, Some(human))
+        .await
+        .unwrap();
+    assert!(
+        Seat::enter_as(
+            &addr,
+            game,
+            "test-green".into(),
+            Some(a.code().into()),
+            None,
+            Some(program_access)
+        )
+        .await
+        .is_err()
+    );
+    let b = Seat::enter_as(
+        &addr,
+        game,
+        "test-green".into(),
+        Some(a.code().into()),
+        None,
+        Some("fixture-1"),
+    )
+    .await
+    .unwrap();
+    let g = a.status().await.unwrap().generation;
+    a.ready(g).await.unwrap();
+    b.ready(g).await.unwrap();
+    b.concede(0).await.unwrap();
+    assert!(a.post_game_record(Some(human)).await.is_err());
+    assert!(b.post_game_record(Some("fixture-1")).await.is_err());
+    assert!(a.frame(0).await.unwrap().observation.decks[1].is_none());
+    task.abort();
+}
+
+#[tokio::test]
+async fn admission_requires_the_hosts_version_and_format() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let variant = |id: &str| {
+        server
+            .catalogs
+            .iter()
+            .map(|c| &c.game)
+            .find(|g| g.ruleset.deck_rules.default_format.as_deref() == Some(id))
+            .unwrap()
+    };
+    let current = variant("standard-2026-11-27");
+    let previous = variant("standard-2026-10-12");
+    let (address, _task) = listen(&server, 0).await;
+    let host = Seat::enter(&address, current, "test-red".into(), None)
+        .await
+        .unwrap();
+    let required = Seat::room_manifest(&address, host.code(), None)
+        .await
+        .unwrap();
+    assert_eq!(required, Manifest::new(current));
+    let mut wrong = required.clone();
+    wrong.pack_version = "0.0.1".into();
+    assert!(server.matching_game(&wrong).is_none());
+    let join = |game| {
+        Seat::enter(
+            &address,
+            game,
+            "test-green".into(),
+            Some(host.code().into()),
+        )
+    };
+    for other in [
+        previous,
+        variant("standard-2027-04-01"),
+        variant("extra-2026-11-27"),
+    ] {
+        assert!(join(other).await.is_err());
+    }
+    join(current).await.unwrap();
+}
+
+// Two releases with the same pack ID and a second format that excludes
+// one test card. Never change the shipped fixtures or their default deck.
+fn alternate_files() -> Vec<(String, String)> {
+    let mut files = one_piece_test_files().unwrap();
+    for (path, text) in &mut files {
+        if path == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_str(text).unwrap();
+            manifest["pack_version"] = "0.2.0".into();
+            *text = manifest.to_string();
+        }
+    }
+    files.push((
+        "formats/alternate.json".into(),
+        r#"{"id":"alternate","version":"1","effective_on":"2026-01-01","banned":["TC-R01"],"restricted":[]}"#.into(),
+    ));
+    files
+}
+
+#[tokio::test]
+async fn invite_pins_exact_version_and_validates_both_kinds_of_deck() {
+    let base = one_piece_test_files().unwrap();
+    let alternate = alternate_files();
+    let server = Server::from_catalogs([base, alternate])
+        .unwrap()
+        .loopback_test();
+    assert!(server.game("onepiece-ruleset").is_none());
+    let (address, _) = listen(&server, 0).await;
+    let game = &server
+        .catalogs
+        .iter()
+        .find(|c| Manifest::new(&c.game).format_id() == Some("alternate"))
+        .unwrap()
+        .game;
+    let enter =
+        |deck, code, options| Seat::enter_room(&address, game, deck, code, None, None, options);
+    let green = || Deck::Registered("test-green".into());
+    let host = enter(green(), None, RoomOptions::default()).await.unwrap();
+    let code = || Some(host.code().to_string());
+    let required = Seat::room_manifest(&address, host.code(), None)
+        .await
+        .unwrap();
+    assert_eq!(required.pack_version, "0.2.0");
+    assert_eq!(required.format_id(), Some("alternate"));
+    assert!(server.matching_game(&required).is_some());
+    let mut unknown = required.clone();
+    unknown.format = Some("missing".into());
+    assert!(server.matching_game(&unknown).is_none());
+    let originals: Vec<_> = server.catalogs.iter().filter(|c| c.original).collect();
+    assert_eq!(originals.len(), 2);
+    for catalog in originals {
+        assert!(
+            Seat::enter(&address, &catalog.game, "test-green".into(), code())
+                .await
+                .is_err()
+        );
+    }
+    for red in [Deck::Registered("test-red".into()), example_list()] {
+        assert!(enter(red, code(), RoomOptions::default()).await.is_err());
+    }
+    assert_eq!(
+        Seat::room_manifest(&address, host.code(), None)
+            .await
+            .unwrap(),
+        required
+    );
+    let guest = enter(green(), code(), RoomOptions::default())
+        .await
+        .unwrap();
+    assert!(
+        Seat::room_manifest(&address, host.code(), None)
+            .await
+            .is_err()
+    );
+    let setup = host.status().await.unwrap();
+    assert_eq!(setup.manifest, required);
+    assert!(
+        guest
+            .configure_deck(setup.generation, example_list(), Timer::Off)
+            .await
+            .is_err()
+    );
+    host.ready(setup.generation).await.unwrap();
+    guest.ready(setup.generation).await.unwrap();
+    let frame = host.read().await.unwrap().unwrap();
+    assert_eq!(frame.observation.ruleset_version, required.rules_version);
+    host.concede(frame.revision).await.unwrap();
+    let next = guest.rematch(None).await.unwrap();
+    assert_eq!(next.status().await.unwrap().manifest, required);
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn pinned_game_survives_restart_in_reversed_catalog_order() {
+    let base = one_piece_test_files().unwrap();
+    let other = alternate_files();
+    let installed = |files| {
+        let mut server = Server::from_catalogs(files).unwrap();
+        server.gate = Gate::Fixture(players());
+        server
+    };
+    let server = open_postgres(installed([base.clone(), other.clone()]))
+        .await
+        .unwrap();
+    let (address, task) = listen(&server, 0).await;
+    let game = &server
+        .catalogs
+        .iter()
+        .find(|c| Manifest::new(&c.game).format_id() == Some("alternate"))
+        .unwrap()
+        .game;
+    let enter = |code, access| {
+        Seat::enter_room(
+            &address,
+            game,
+            Deck::Registered("test-green".into()),
+            code,
+            None,
+            Some(access),
+            RoomOptions::default(),
+        )
+    };
+    let a = enter(None, "fixture-0").await.unwrap();
+    let b = enter(Some(a.code().into()), "fixture-1").await.unwrap();
+    let setup = a.status().await.unwrap();
+    a.ready(setup.generation).await.unwrap();
+    b.ready(setup.generation).await.unwrap();
+    let before = wire(&a).await;
+    task.abort();
+    let _ = task.await;
+    drop(server);
+    assert!(
+        open_postgres(Server::public_packs().unwrap().loopback_test())
+            .await
+            .is_err()
+    );
+    let server = open_postgres(installed([other, base])).await.unwrap();
+    let (_, task) = listen(&server, address.parse::<SocketAddrV4>().unwrap().port()).await;
+    assert_eq!(wire(&a).await, before);
+    assert_eq!(b.status().await.unwrap().manifest, setup.manifest);
+    b.concede(0).await.unwrap();
+    let rooms = server.rooms.lock().await;
+    let room = &rooms[a.code()];
+    let game = room.state.as_ref().unwrap().game();
+    assert_eq!(
+        game.decks[game.deck_index("test-green").unwrap()].format,
+        setup.manifest.format
+    );
+    drop(rooms);
+    let replay = download::fetch(&address, "fixture-0", a.code())
+        .await
+        .unwrap();
+    assert_eq!(
+        download::Replay::open(&replay).unwrap().details.manifest,
+        setup.manifest
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn hosted_limits_reserve_the_second_seat_and_keep_existing_games_live() {
+    let mut server = Server::public_packs().unwrap();
+    assert!(server.clone().hosted(25, 96).is_err());
+    server.gate = Gate::Fixture(vec!["a".into(), "b".into(), "c".into()]);
+    server.hosted = true;
+    server.max_rooms = 1;
+    let (address, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let enter =
+        |token, code| Seat::enter_as(&address, game, "test-green".into(), code, None, Some(token));
+    let mut host = enter("fixture-0", None).await.unwrap();
+    assert!(
+        enter("fixture-2", None)
+            .await
+            .err()
+            .unwrap()
+            .contains("queue")
+    );
+    let guest = enter("fixture-1", Some(host.code().into())).await.unwrap();
+    let generation = guest.status().await.unwrap().generation;
+    host.ready(generation).await.unwrap();
+    guest.ready(generation).await.unwrap();
+    let before = wire(&host).await;
+    assert!(enter("fixture-0", None).await.is_err());
+    host.replace_session().await.unwrap();
+    assert_eq!(wire(&host).await, before);
+    host.concede(0).await.unwrap();
+    assert!(guest.read().await.unwrap().unwrap().finished());
+    assert!(enter("fixture-0", None).await.is_err());
+    enter("fixture-2", None).await.unwrap();
+    task.abort();
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn targeted_program_invites_bind_the_vacancy_and_signed_choice() {
+    let mut server = account_server().await;
+    server.base += 700_000;
+    let (addr, _task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let person = "fixture-0";
+    let account = "fixture-3";
+    let other = "fixture-4";
+    let target = "sample-4";
+    let create = |who, requested: &str, has_program_seat| {
+        Seat::enter_room(
+            &addr,
+            game,
+            example_list(),
+            None,
+            None,
+            Some(who),
+            RoomOptions {
+                has_program_seat,
+                requested_program: Some(requested.to_owned()),
+                ..Default::default()
+            },
+        )
+    };
+    let join = |code: String, who| {
+        Seat::enter_as(
+            &addr,
+            game,
+            "test-green".into(),
+            Some(code),
+            Some(Program {
+                program_name: "same".into(),
+                level: "one".into(),
+            }),
+            Some(who),
+        )
+    };
+    assert!(
+        Seat::programs(&addr, person)
+            .await
+            .unwrap()
+            .contains(&target.to_owned())
+    );
+    assert!(create(person, "unknown", true).await.is_err());
+    assert!(create(person, target, false).await.is_err());
+    assert!(create(other, target, true).await.is_err());
+    let a = create(person, target, true).await.unwrap();
+    let code = a.code().to_string();
+    assert!(Seat::program_invites(&addr, person).await.is_err());
+    assert!(Seat::program_invites(&addr, "").await.is_err());
+    assert!(
+        Seat::program_invites(&addr, other)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let invites = Seat::program_invites(&addr, account).await.unwrap();
+    assert_eq!(
+        invites,
+        vec![ProgramInvite {
+            code: code.clone(),
+            public_id: players()[0].clone(),
+            manifest: Manifest::new(game)
+        }]
+    );
+    let raw = server
+        .handle(Request::ProgramInvites, Some(players()[3].clone()))
+        .await
+        .unwrap();
+    assert_eq!(raw, json(&invites).unwrap());
+    assert!(join(code.clone(), other).await.is_err());
+    assert!(join(code.clone(), person).await.is_err());
+    let mut b = join(code.clone(), account).await.unwrap();
+    assert!(
+        Seat::program_invites(&addr, account)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(join(code.clone(), account).await.is_err());
+    let generation = b.status().await.unwrap().generation;
+    a.ready(generation).await.unwrap();
+    assert!(b.status().await.unwrap().chosen_by.is_none());
+    let generation = a
+        .configure_deck(generation, example_list(), Timer::Off)
+        .await
+        .unwrap()
+        .generation;
+    assert!(
+        a.ready_with_program(generation, target.into(), Some(other))
+            .await
+            .is_err()
+    );
+    let signed = a
+        .ready_with_program(generation, target.into(), Some(person))
+        .await
+        .unwrap();
+    assert!(signed.chosen_by.is_none());
+    assert_eq!(
+        b.status().await.unwrap().chosen_by,
+        Some(players()[0].clone())
+    );
+    let old = b.admission.key.clone();
+    b.replace_session().await.unwrap();
+    assert!(
+        server
+            .handle(Request::Status { key: old }, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        b.status().await.unwrap().chosen_by,
+        Some(players()[0].clone())
+    );
+    let new = a
+        .configure_deck(generation, example_list(), Timer::Off)
+        .await
+        .unwrap()
+        .generation;
+    assert!(
+        a.ready_with_program(generation, target.into(), Some(person))
+            .await
+            .is_err()
+    );
+    assert!(b.status().await.unwrap().chosen_by.is_none());
+    a.ready_with_program(new, target.into(), Some(person))
+        .await
+        .unwrap();
+    server
+        .rooms
+        .lock()
+        .await
+        .get_mut(&code)
+        .unwrap()
+        .meta
+        .ready_until = Some(0);
+    let next = a.status().await.unwrap().invite.unwrap();
+    assert_ne!(next, code);
+    assert!(b.status().await.is_err());
+    assert!(
+        Seat::program_invites(&addr, account)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(join(next.clone(), other).await.is_err());
+    let b = join(next, account).await.unwrap();
+    let status = b.status().await.unwrap();
+    assert!(status.chosen_by.is_none());
+    a.ready_with_program(status.generation, target.into(), Some(person))
+        .await
+        .unwrap();
+    b.ready(status.generation).await.unwrap();
+    assert!(a.cancel_invite().await.is_err());
+    assert!(b.post_game_record(Some(account)).await.is_err());
+    a.concede(0).await.unwrap();
+    assert!(b.post_game_record(Some(other)).await.is_err());
+    b.post_game_record(Some(account)).await.unwrap();
+
+    let a = create(person, target, true).await.unwrap();
+    a.cancel_invite().await.unwrap();
+    assert!(join(a.code().into(), account).await.is_err());
+    let a = create(person, target, true).await.unwrap();
+    server
+        .rooms
+        .lock()
+        .await
+        .get_mut(a.code())
+        .unwrap()
+        .meta
+        .changed = 0;
+    assert!(
+        Seat::program_invites(&addr, account)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(join(a.code().into(), account).await.is_err());
+    server.tick().await.unwrap();
+
+    // Exercise the inbox bound without consuming 26 durable room slots.
+    let pending = create(person, target, true).await.unwrap();
+    {
+        let mut rooms = server.rooms.lock().await;
+        let room = rooms.remove(pending.code()).unwrap();
+        for n in (0..26).rev() {
+            let mut copy = room.clone();
+            copy.meta.target.as_mut().unwrap().created = n;
+            copy.meta.invite = Some(format!("slot-{n}"));
+            rooms.insert(format!("slot-{n}"), copy);
+        }
+        rooms.insert(pending.code().into(), room);
+    }
+    let inbox = Seat::program_invites(&addr, account).await.unwrap();
+    assert_eq!(inbox.len(), 25);
+    for (n, invite) in inbox.iter().enumerate() {
+        assert_eq!(invite.code, format!("slot-{n}"));
+    }
+    server
+        .rooms
+        .lock()
+        .await
+        .retain(|id, _| !id.starts_with("slot-"));
+    pending.cancel_invite().await.unwrap();
+
+    let a = create(person, target, true).await.unwrap();
+    let b = join(a.code().into(), account).await.unwrap();
+    b.ready(b.status().await.unwrap().generation).await.unwrap();
+    server
+        .rooms
+        .lock()
+        .await
+        .get_mut(a.code())
+        .unwrap()
+        .meta
+        .ready_until = Some(0);
+    let replacement = b.status().await.unwrap().invite.unwrap();
+    assert!(
+        Seat::program_invites(&addr, account)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(a.status().await.is_err());
+    let c = Seat::enter_as(
+        &addr,
+        game,
+        "test-red".into(),
+        Some(replacement),
+        None,
+        Some("fixture-1"),
+    )
+    .await
+    .unwrap();
+    assert!(b.status().await.unwrap().chosen_by.is_none());
+    let generation = c.status().await.unwrap().generation;
+    c.ready_with_program(generation, target.into(), Some("fixture-1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        b.status().await.unwrap().chosen_by,
+        Some(players()[1].clone())
+    );
+}
+
+#[tokio::test]
+async fn open_play_limits_rooms_per_account_and_queues_with_a_clear_message() {
+    let mut server = Server::public_packs().unwrap();
+    // Fixture accounts stand in for any signed-in account: no invitation exists.
+    server.gate = Gate::Fixture(vec!["a".into(), "b".into()]);
+    server.hosted = true;
+    server.max_rooms = 4;
+    let (address, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let enter = |token| Seat::enter_as(&address, game, "test-green".into(), None, None, token);
+    let mut held = vec![];
+    for _ in 0..limits::OPEN_ROOMS_PER_ACCOUNT {
+        held.push(enter(Some("fixture-0")).await.unwrap());
+    }
+    assert_eq!(
+        enter(Some("fixture-0")).await.err().unwrap(),
+        "Too many requests from this account or network. Wait a minute and try again."
+    );
+    held.push(enter(Some("fixture-1")).await.unwrap());
+    assert_eq!(enter(Some("fixture-1")).await.err().unwrap(), crate::QUEUED);
+    assert_eq!(
+        enter(None).await.err().unwrap(),
+        "Online play isn't available for this account. Check your account in Settings."
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn sign_in_checked_requests_are_limited_per_fly_client_address() {
+    let mut server = Server::public_packs().unwrap();
+    server.gate = Gate::Fixture(vec!["a".into()]);
+    server.hosted = true;
+    let (address, task) = listen(&server, 0).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask = |ip: &'static str| {
+        client
+            .post(format!("http://{address}{PATH}"))
+            .header("Content-Type", "application/json")
+            .header("Fly-Client-IP", ip)
+            .bearer_auth("fixture-0")
+            .body(serde_json::to_vec(&Request::Programs).unwrap())
+            .send()
+    };
+    for _ in 0..limits::PER_IP_PER_MINUTE {
+        assert_ne!(
+            ask("192.0.2.7").await.unwrap().status(),
+            Status::TOO_MANY_REQUESTS
+        );
+    }
+    assert_eq!(
+        ask("192.0.2.7").await.unwrap().status(),
+        Status::TOO_MANY_REQUESTS
+    );
+    assert_ne!(
+        ask("192.0.2.8").await.unwrap().status(),
+        Status::TOO_MANY_REQUESTS
+    );
+    task.abort();
+}
+
+// Drive random legal choices through the referee until the player to move has
+// no open effect question, so the round clock alone can end the game.
+async fn play_to_open_choice(server: &Server, seats: &[Seat; 2], rng: &mut Rng) -> usize {
+    let id = seats[0].code();
+    loop {
+        let (actor, choice, rev) = {
+            let rooms = server.rooms.lock().await;
+            let room = &rooms[id];
+            let state = room.state.as_ref().unwrap();
+            let actor = state.decision_maker().unwrap();
+            let o = state.observe(actor);
+            if o.view.prompt.is_none() && o.pending.is_empty() {
+                return actor;
+            }
+            let frame = room.streams[actor].frames.last().unwrap();
+            let legal = &frame.observation.view.legal_choices;
+            (
+                actor,
+                legal[rng.below(legal.len() as u64) as usize],
+                frame.revision,
+            )
+        };
+        server
+            .handle(
+                Request::Play {
+                    key: seats[actor].admission.key.clone(),
+                    command: Command {
+                        id: 5000 + rev,
+                        revision: rev,
+                        decision: Decision::Choose(choice),
+                    },
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+}
+
+async fn read_as(server: &Server, seat: &Seat) -> Position {
+    let body = server
+        .handle(
+            Request::Read {
+                key: seat.admission.key.clone(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    serde_json::from_slice::<Option<Position>>(&body)
+        .unwrap()
+        .unwrap()
+}
+
+fn live_rooms(rooms: &HashMap<String, Room>) -> usize {
+    rooms.values().filter(|r| !r.ended()).count()
+}
+
+// The durable row, summary and command log must agree on a clock ending:
+// one result, one summary and exactly one revision without a command.
+async fn assert_recorded_timeout(server: &Server, id: &str, frame: &Position) {
+    let db = &server.store.as_ref().unwrap().db;
+    let row = db
+        .query_one(
+            "select m.result, m.revision, m.finished_at is not null, s.result,
+                    (select max(revision) from game.commands c where c.match_id=m.id)
+             from game.matches m join game.summaries s on s.match_id=m.id where m.id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let result: serde_json::Value = row.get(0);
+    assert_eq!(
+        result,
+        serde_json::to_value(frame.timeout.as_ref().unwrap()).unwrap()
+    );
+    assert_eq!(row.get::<_, serde_json::Value>(3), result);
+    assert!(row.get::<_, bool>(2));
+    let last_command = row.get::<_, Option<i32>>(4).unwrap_or(0);
+    assert_eq!(row.get::<_, i32>(1), last_command + 1);
+}
+
+async fn restarted_pair(rng: &mut Rng, open: bool) -> ([Seat; 2], usize, ClockView) {
+    let mut server = persistent().await;
+    let (addr, task) = listen(&server, 0).await;
+    let seats = pair(
+        &addr,
+        server.game("onepiece-ruleset").unwrap(),
+        ["test-red", "test-green"],
+    )
+    .await;
+    task.abort();
+    let _ = task.await;
+    let actor = if open {
+        play_to_open_choice(&server, &seats, rng).await
+    } else {
+        server.rooms.lock().await[seats[0].code()]
+            .state
+            .as_ref()
+            .unwrap()
+            .decision_maker()
+            .unwrap()
+    };
+    // Both players disappear before the restart and use up their grace.
+    server.base += 120_000;
+    server.tick().await.unwrap();
+    let clock = server.rooms.lock().await[seats[0].code()]
+        .meta
+        .clock
+        .view
+        .clone();
+    assert_eq!(clock.timer, Timer::Store);
+    assert_eq!(clock.grace_ms[actor], 0);
+    drop(server);
+    (seats, actor, clock)
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn restored_game_keeps_its_clock_and_continues_when_both_players_return() {
+    let mut rng = Rng::new(41);
+    let (seats, actor, before) = restarted_pair(&mut rng, true).await;
+    let id = seats[0].code();
+    let mut server = persistent().await;
+    server.rooms.lock().await.retain(|k, _| k == id);
+    {
+        let rooms = server.rooms.lock().await;
+        let view = &rooms[id].meta.clock.view;
+        // Remaining time resumes where it stopped; downtime is not charged.
+        assert_eq!(view.timer, Timer::Store);
+        assert_eq!(view.elapsed_ms, before.elapsed_ms);
+        assert_eq!(view.spent_ms, before.spent_ms);
+        // Both players get a fresh reconnect grace after a restart.
+        assert_eq!(view.grace_ms, [90_000; 2]);
+    }
+    server.base += 60_000;
+    server.tick().await.unwrap();
+    let paused = server.rooms.lock().await[id].meta.clock.view.clone();
+    assert!(paused.paused);
+    assert_eq!(paused.elapsed_ms, before.elapsed_ms + 5_000);
+    let mine = read_as(&server, &seats[actor]).await;
+    let theirs = read_as(&server, &seats[1 - actor]).await;
+    assert!(!mine.finished() && !theirs.finished());
+    let status: RoomStatus = serde_json::from_slice(
+        &server
+            .handle(
+                Request::Status {
+                    key: seats[actor].admission.key.clone(),
+                },
+                None,
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(status.time_budget_ms.is_some());
+    let next = server
+        .handle(
+            Request::Play {
+                key: seats[actor].admission.key.clone(),
+                command: Command {
+                    id: 9_001,
+                    revision: mine.revision,
+                    decision: Decision::Choose(mine.observation.view.legal_choices[0]),
+                },
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let next: Position = serde_json::from_slice(&next).unwrap();
+    assert_eq!(next.revision, mine.revision + 1);
+    assert!(!next.finished());
+    server.base += 1_000;
+    server.tick().await.unwrap();
+    let running = server.rooms.lock().await[id].meta.clock.view.clone();
+    assert!(running.elapsed_ms > paused.elapsed_ms);
+    assert!(!server.rooms.lock().await[id].ended());
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn restored_game_nobody_returns_to_times_out_records_and_frees_its_room() {
+    // At an open choice, and stuck on an effect question nobody will answer.
+    for open in [true, false] {
+        let mut rng = Rng::new(43);
+        let (seats, _, _) = restarted_pair(&mut rng, open).await;
+        let id = seats[0].code();
+        let mut server = persistent().await;
+        // Leftover games from other tests would time out alongside.
+        server.rooms.lock().await.retain(|k, _| k == id);
+        assert_eq!(live_rooms(&*server.rooms.lock().await), 1);
+        for _ in 0..45 {
+            server.base += 60_000;
+            server.tick().await.unwrap();
+        }
+        let end = {
+            let rooms = server.rooms.lock().await;
+            assert!(rooms[id].ended(), "abandoned game must end (open={open})");
+            assert_eq!(live_rooms(&rooms), 0);
+            rooms[id].streams[0].frames.last().unwrap().clone()
+        };
+        let timeout = end.timeout.clone().unwrap();
+        assert_eq!(timeout.reason, "time ran out");
+        assert_eq!(timeout.cutoff, "Five minutes elapsed");
+        assert_recorded_timeout(&server, id, &end).await;
+        drop(server);
+        // Finished games are not reloaded into a room slot, but both seats
+        // still read the same recorded ending.
+        let server = persistent().await;
+        assert!(!server.rooms.lock().await.contains_key(id));
+        for seat in &seats {
+            let last = read_as(&server, seat).await;
+            assert_eq!(last.timeout, Some(timeout.clone()));
+            assert!(last.finished());
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn restored_game_with_one_returning_player_follows_the_normal_rules() {
+    // The player not to move returns; the absent player's time runs out.
+    let mut rng = Rng::new(47);
+    let (seats, actor, _) = restarted_pair(&mut rng, true).await;
+    let id = seats[0].code();
+    let mut server = persistent().await;
+    server.rooms.lock().await.retain(|k, _| k == id);
+    let mut ended = None;
+    for _ in 0..50 {
+        server.base += 60_000;
+        let pos = read_as(&server, &seats[1 - actor]).await;
+        if pos.finished() {
+            ended = Some(pos);
+            break;
+        }
+        server.tick().await.unwrap();
+    }
+    let end = ended.expect("absent player's time must run out");
+    let spent = server.rooms.lock().await[id].meta.clock.view.spent_ms;
+    assert!(spent[actor] > spent[1 - actor]);
+    assert_eq!(end.timeout.as_ref().unwrap().cutoff, "Five minutes elapsed");
+    let stream0 = server.rooms.lock().await[id].streams[0]
+        .frames
+        .last()
+        .unwrap()
+        .clone();
+    assert_recorded_timeout(&server, id, &stream0).await;
+    drop(server);
+
+    // The player to move returns and concedes; the other player wins.
+    let (seats, actor, _) = restarted_pair(&mut rng, true).await;
+    let id = seats[0].code();
+    let server = persistent().await;
+    let pos = read_as(&server, &seats[actor]).await;
+    server
+        .handle(
+            Request::Play {
+                key: seats[actor].admission.key.clone(),
+                command: Command {
+                    id: 9_002,
+                    revision: pos.revision,
+                    decision: Decision::Concede,
+                },
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let result: serde_json::Value = server
+        .store
+        .as_ref()
+        .unwrap()
+        .db
+        .query_one(
+            "select s.result from game.summaries s where s.match_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(result["winner"], 1 - actor);
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn restored_untimed_game_ends_without_a_winner_when_abandoned() {
+    let mut server = persistent().await;
+    let (address, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let a = Seat::enter(&address, game, "test-red".into(), None)
+        .await
+        .unwrap();
+    let b = Seat::enter(&address, game, "test-green".into(), Some(a.code().into()))
+        .await
+        .unwrap();
+    let s = a.status().await.unwrap();
+    let c = a
+        .configure(s.generation, "test-red".into(), Timer::Off)
+        .await
+        .unwrap();
+    a.ready(c.generation).await.unwrap();
+    b.ready(c.generation).await.unwrap();
+    task.abort();
+    let _ = task.await;
+    let id = a.code().to_owned();
+    server.base += 60_000;
+    server.tick().await.unwrap();
+    drop(server);
+    let mut server = persistent().await;
+    server.rooms.lock().await.retain(|k, _| *k == id);
+    assert_eq!(
+        server.rooms.lock().await[&id].meta.clock.view.timer,
+        Timer::Off
+    );
+    for _ in 0..29 {
+        server.base += 60_000;
+        server.tick().await.unwrap();
+    }
+    assert!(!server.rooms.lock().await[&id].ended());
+    server.base += 61_000;
+    server.tick().await.unwrap();
+    let end = {
+        let rooms = server.rooms.lock().await;
+        assert!(rooms[&id].ended());
+        rooms[&id].streams[1].frames.last().unwrap().clone()
+    };
+    let timeout = end.timeout.clone().unwrap();
+    assert_eq!(timeout.winner, None);
+    assert_recorded_timeout(&server, &id, &end).await;
+    for seat in [&a, &b] {
+        assert_eq!(read_as(&server, seat).await.timeout, Some(timeout.clone()));
+    }
+}
+
+// One request and its reply on a raw socket. Returns the reply head.
+async fn exchange(socket: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let body = b"{}";
+    socket
+        .write_all(
+            format!(
+                "POST {PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    socket.write_all(body).await.unwrap();
+    let mut reply = Vec::new();
+    let mut byte = [0u8; 1];
+    while !reply.ends_with(b"\r\n\r\n") {
+        assert_eq!(socket.read(&mut byte).await.unwrap(), 1, "closed early");
+        reply.push(byte[0]);
+    }
+    let head = String::from_utf8(reply).unwrap().to_ascii_lowercase();
+    let length: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length: "))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut rest = vec![0u8; length];
+    socket.read_exact(&mut rest).await.unwrap();
+    head
+}
+
+#[tokio::test]
+async fn connections_are_reused_until_sockets_run_low() {
+    use tokio::io::AsyncReadExt;
+    let mut server = Server::public_packs().unwrap();
+    server.idle = Duration::from_millis(1500);
+    let (address, task) = listen(&server, 0).await;
+    let open = || tokio::net::TcpStream::connect(address.clone());
+    let mut first = open().await.unwrap();
+    for _ in 0..3 {
+        let head = exchange(&mut first).await;
+        assert!(head.starts_with("http/1.1 400"));
+        assert!(!head.contains("connection: close"));
+    }
+    // Hold idle connections until fewer than a quarter of the sockets are free.
+    let mut idle = Vec::new();
+    while idle.len() + 2 <= server.connections - server.connections / 4 {
+        let mut socket = open().await.unwrap();
+        assert!(!exchange(&mut socket).await.contains("connection: close"));
+        idle.push(socket);
+    }
+    let mut late = open().await.unwrap();
+    assert!(exchange(&mut late).await.contains("connection: close"));
+    let mut rest = Vec::new();
+    assert_eq!(late.read_to_end(&mut rest).await.unwrap(), 0);
+    // Closing the idle sockets makes room for reuse again.
+    drop(idle);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !exchange(&mut open().await.unwrap())
+            .await
+            .contains("connection: close")
+    );
+    // An idle reused connection is closed by the referee in the end.
+    let mut rest = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), first.read_to_end(&mut rest));
+    assert_eq!(read.await.expect("idle connection closed").unwrap(), 0);
+    task.abort();
+}
+
+// The first legal choice for whoever must decide in this room.
+async fn next_play(server: &Server, seats: &[Seat; 2]) -> Request {
+    let rooms = server.rooms.lock().await;
+    let room = &rooms[seats[0].code()];
+    let actor = room.state.as_ref().unwrap().decision_maker().unwrap();
+    let frame = room.streams[actor].frames.last().unwrap();
+    Request::Play {
+        key: seats[actor].admission.key.clone(),
+        command: Command {
+            id: 7000 + frame.revision,
+            revision: frame.revision,
+            decision: Decision::Choose(frame.observation.view.legal_choices[0]),
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_room_waits_for_its_own_turn_while_other_rooms_play() {
+    let mut server = Server::public_packs().unwrap().loopback_test();
+    let (address, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let a = pair(&address, game, ["test-red", "test-green"]).await;
+    let b = pair(&address, game, ["test-red", "test-green"]).await;
+    task.abort();
+    let _ = task.await;
+    // Simulate a change to room A that is still being committed.
+    let turn = server.rooms.lock().await[a[0].code()].turn.clone();
+    let held = turn.lock_owned().await;
+    let other = next_play(&server, &b).await;
+    tokio::time::timeout(Duration::from_secs(5), server.handle(other, None))
+        .await
+        .expect("another room is not blocked")
+        .unwrap();
+    let mine = next_play(&server, &a).await;
+    let waiting = tokio::spawn({
+        let server = server.clone();
+        async move { server.handle(mine, None).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!waiting.is_finished());
+    // Reads of room A wait too, so nobody sees a change before it is published.
+    let read = tokio::spawn({
+        let server = server.clone();
+        let key = a[0].admission.key.clone();
+        async move { server.handle(Request::Read { key }, None).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!read.is_finished());
+    // The clock leaves a busy room for the next tick and runs the others.
+    let rooms = server.rooms.clone();
+    let clock = |id: &str| {
+        let id = id.to_owned();
+        let rooms = rooms.clone();
+        async move { rooms.lock().await[&id].meta.clock.view.clone() }
+    };
+    let (a_before, b_before) = (clock(a[0].code()).await, clock(b[0].code()).await);
+    server.base += 20_000;
+    server.tick().await.unwrap();
+    assert_eq!(clock(a[0].code()).await, a_before);
+    assert!(clock(b[0].code()).await.elapsed_ms > b_before.elapsed_ms);
+    drop(held);
+    waiting.await.unwrap().unwrap();
+    let position: Position = serde_json::from_slice(&read.await.unwrap().unwrap()).unwrap();
+    assert!(position.revision >= 1);
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn concurrent_rooms_commit_in_order_and_rebuild_exactly() {
+    let server = persistent().await;
+    let (address, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let mut pairs = Vec::new();
+    for _ in 0..6 {
+        pairs.push(pair(&address, game, ["test-red", "test-green"]).await);
+    }
+    // Every room plays at once over HTTP, like six pairs of desktops.
+    let mut jobs = tokio::task::JoinSet::new();
+    for (n, seats) in pairs.into_iter().enumerate() {
+        jobs.spawn(async move {
+            let mut rng = Rng::new(500 + n as u64);
+            for _ in 0..30 {
+                let views = [
+                    seats[0].read().await.unwrap().unwrap(),
+                    seats[1].read().await.unwrap().unwrap(),
+                ];
+                if views[0].finished() {
+                    break;
+                }
+                let i = views
+                    .iter()
+                    .position(|v| !v.observation.view.legal_choices.is_empty())
+                    .unwrap();
+                seats[i].program_step(&views[i], &mut rng).await.unwrap();
+            }
+            let last = [
+                seats[0].read().await.unwrap().unwrap(),
+                seats[1].read().await.unwrap().unwrap(),
+            ];
+            (seats, last)
+        });
+    }
+    let played = jobs.join_all().await;
+    task.abort();
+    let _ = task.await;
+    drop(server);
+    let server = persistent().await;
+    let ids: Vec<String> = played.iter().map(|(s, _)| s[0].code().to_owned()).collect();
+    for (seats, last) in &played {
+        for (seat, before) in seats.iter().zip(last) {
+            assert_eq!(&read_as(&server, seat).await, before);
+        }
+    }
+    // No gaps, and each match's revision is its last command.
+    let rows = server
+        .store
+        .as_ref()
+        .unwrap()
+        .db
+        .query(
+            "select m.revision, count(c.revision), min(c.revision), max(c.revision)
+             from game.matches m join game.commands c on c.match_id=m.id
+             where m.id = any($1) group by m.id, m.revision",
+            &[&ids],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), ids.len());
+    for row in rows {
+        let revision = row.get::<_, i32>(0);
+        assert!(revision >= 20);
+        assert_eq!(row.get::<_, i64>(1), i64::from(revision));
+        assert_eq!(row.get::<_, Option<i32>>(2), Some(1));
+        assert_eq!(row.get::<_, Option<i32>>(3), Some(revision));
+    }
+}

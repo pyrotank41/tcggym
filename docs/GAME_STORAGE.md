@@ -1,0 +1,36 @@
+# Online game storage
+
+**Coming with online play.** Offline games stay on your computer. We'll record online games, including games in private rooms, so the referee can recover a match and give you a replay. A private room controls who can join.
+
+## What you can see
+
+During a game, each player sees only what their seat can see. In a game between people, the final position shows both deck lists, final hands and remaining Life by default. Check the room setting before you play. An organizer can turn off this reveal. It doesn't change what appears in earlier replay frames.
+
+You'll have **30 days** after the game to watch or download a replay. You can open a downloaded copy later. After 30 days we'll delete the full record unless there's an open report. If the deadline passes during a report, we'll delete the record when the report closes.
+
+A short summary stays for your personal statistics until you delete your account. It includes the decks, leaders, result, ending, turn count, duration, timer, game version, format and date. Only you can see your personal stats in the app. Switching off community sharing leaves them available.
+
+## Statistics
+
+**Sharing starts on.** Switch off **Include my games in community stats** at sign-up or in Settings to keep your games out of the public data. We don't sell data.
+
+- Only online games between two people with sharing on for both accounts throughout the game and at publication qualify. Turning sharing back on includes only games that start after that change. Games with a program never count.
+- Public summaries include **both deck lists**, even for a private room. Someone may recognize an unusual list from the cards and date. We won't publish names, emails, account IDs, individual moves or replays.
+- Each chart figure needs at least **50 games from 10 different players** after filtering. A blank means there isn't enough data. This minimum applies to chart figures only. A single game summary can show both lists.
+- Once enough people play, we'll update the [CC0 open data](../README.md#open-data) daily. If either player switches sharing off or deletes their account, the game leaves the public data at the next update. We can't recall copies already downloaded.
+
+## Games against a program
+
+A [desktop connection](PROGRAM_EXAMPLE.md) runs on your computer. Leaving closes the connection and removes the in-memory game record. A finished local game expires after one hour at most. The following rules cover signed-in games on the online server.
+
+After a signed-in game against a program, the person can request the full game record. Only the specific registered program the person expressly chose at confirmation can also request that record. It includes both decks, the deal and moves. Reserving a seat, matching a display name or pressing **Ready** alone gives no such permission. A rematch starts without it.
+
+The referee checks the finished game, replay deadline and recipient before releasing a record. A program also needs its current seat credentials. An open report can preserve the record without extending access. See the [Seat API](SEAT_API.md) for the request and response formats.
+
+## How the referee recovers a game
+
+The [database migrations](../supabase/migrations/) separate accounts and the private `game` schema. The referee stores the deal seed, original decks, version information, participants, seat key hashes, room settings and clock state. The reserved seat type determines `has_program_seat`. The referee commits each accepted command and its receipt together before replying.
+
+After a restart, the referee replays the commands against the same engine and pack versions and checks the result. Active clocks checkpoint once a second, so a crash can lose time since the last checkpoint. Finished games are reconstructed on demand. A history entry can remain after its replay expires.
+
+Use the [disposable database test](ONLINE_PLAY.md#try-a-local-room) to exercise recovery. Test databases and this source checkout don't run a public statistics service. The release service needs scheduled replay cleanup and a daily publication job that checks both current sharing preferences.

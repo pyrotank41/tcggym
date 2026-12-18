@@ -3,6 +3,7 @@ import { OnlineRoom } from "./OnlineRoom.tsx";
 import { clockText, roomMinutes } from "../lib/matchTimer.ts";
 import type { RoomAdmission } from "@tcggym/engine-client";
 import { canPause } from "../lib/review.ts";
+import { playedFormat } from "../lib/formats.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { Choice, View, Handle, Outcome, PackInfo } from "@tcggym/engine-client";
@@ -456,7 +457,7 @@ function VisibleGame() {
                 moves={review ? undefined : snapshot.moves}
                 blindPick={blindPick.current}
                 pending={snapshot.observation.pending}
-                format={snapshot.hub?.format}
+                format={playedFormat(snapshot)}
                 turn={turn}
                 slots={{
                   log: <LogPanel key="log" log={log} viewer={view.viewer} pack={pack} collapsible={!shared} />,
@@ -485,7 +486,7 @@ function VisibleGame() {
         <div className="flex min-h-0 flex-col gap-2">
           {prompt}
           <div className="min-h-0 flex-1">
-            <Table view={view} pack={pack} mode={over ? "finished" : "live"} finalZones={over ? snapshot.final_zones : undefined} onChoose={!over && snapshot.status === "your-move" ? choose : undefined} busy={busy} pending={snapshot.observation.pending} format={snapshot.hub?.format} />
+            <Table view={view} pack={pack} mode={over ? "finished" : "live"} finalZones={over ? snapshot.final_zones : undefined} onChoose={!over && snapshot.status === "your-move" ? choose : undefined} busy={busy} pending={snapshot.observation.pending} format={playedFormat(snapshot)} />
           </div>
         </div>
         <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto">

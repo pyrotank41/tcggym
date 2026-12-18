@@ -803,6 +803,9 @@ pub struct Server {
     start: Instant,
     base: u64,
     store: Option<Arc<store::Store>>,
+    /// Records off: a hosted referee keeps rooms in memory only (the beta server). A restart or an idle
+    /// stop ends its rooms, and it keeps no game records, history or replays.
+    memory_only: bool,
     catalogs: Arc<Vec<Catalog>>,
     rooms: Arc<AsyncMutex<HashMap<String, Room>>>,
     budget: Arc<Mutex<Budget>>,
@@ -907,7 +910,9 @@ impl Server {
             Some(dir) => card_releases(std::path::Path::new(&dir), &tcggym_app::cards::pinned_key()?)?,
             None => Vec::new(),
         };
-        Self::from_catalogs(with_cards(versions, &cards)?)
+        // The beta server hosts only beta formats (TCGGYM_ROOM_FORMATS=beta), which also keeps its memory small.
+        let beta_only = std::env::var("TCGGYM_ROOM_FORMATS").as_deref() == Ok("beta");
+        Self::from_catalogs_where(with_cards(versions, &cards)?, beta_only)
     }
 
     /// Inputs come from the host's trusted installation, never the seat API.
@@ -915,6 +920,15 @@ impl Server {
     pub fn from_catalogs(
         versions: impl IntoIterator<Item = Vec<(String, String)>>,
     ) -> std::result::Result<Self, String> {
+        Self::from_catalogs_where(versions, false)
+    }
+
+    /// `beta_only`: keep only games in a beta format; rooms in any other format are refused.
+    pub fn from_catalogs_where(
+        versions: impl IntoIterator<Item = Vec<(String, String)>>,
+        beta_only: bool,
+    ) -> std::result::Result<Self, String> {
+        let keep = |game: &Game| !beta_only || crate::beta_format(game);
         let mut catalogs = Vec::new();
         for mut files in versions {
             // Match the desktop archive reader for unpacked releases.
@@ -938,23 +952,31 @@ impl Server {
             let formats: Vec<_> = game
                 .formats
                 .iter()
-                .filter(|f| f.effective_on.is_some() && Some(&f.id) != manifest.format.as_ref())
+                .filter(|f| {
+                    f.effective_on.is_some()
+                        && Some(&f.id) != manifest.format.as_ref()
+                        && (f.beta || !beta_only)
+                })
                 .map(|f| f.id.clone())
                 .collect();
             let files = Arc::new(files);
-            catalogs.push(Catalog {
-                game: Arc::new(game),
-                files: files.clone(),
-                original: true,
-            });
+            if keep(&game) {
+                catalogs.push(Catalog {
+                    game: Arc::new(game),
+                    files: files.clone(),
+                    original: true,
+                });
+            }
             for id in formats {
                 let variant = for_format(&files, Some(&id))?;
                 let game = Game::load(&variant).map_err(|e| e.to_string())?;
-                catalogs.push(Catalog {
-                    game: Arc::new(game),
-                    files: Arc::new(variant),
-                    original: false,
-                });
+                if keep(&game) {
+                    catalogs.push(Catalog {
+                        game: Arc::new(game),
+                        files: Arc::new(variant),
+                        original: false,
+                    });
+                }
             }
         }
         if catalogs.is_empty() {
@@ -965,6 +987,7 @@ impl Server {
             start: Instant::now(),
             base: 0,
             store: None,
+            memory_only: false,
             catalogs: Arc::new(catalogs),
             rooms: Arc::default(),
             line: Default::default(),
@@ -1014,10 +1037,20 @@ impl Server {
         self
     }
 
-    /// Explicit opt-in only after account verification and a real writer lock.
+    /// Hosted rooms with game records off: no database, rooms live in memory until they expire or the
+    /// process stops. Account checks are unchanged. Only for a referee whose rooms may be lost (beta formats).
+    pub fn without_records(mut self) -> std::io::Result<Self> {
+        if !matches!(self.gate, Gate::Accounts(_)) || self.store.is_some() {
+            return Err(std::io::Error::other("Records off needs account checks and no database."));
+        }
+        self.memory_only = true;
+        Ok(self)
+    }
+
+    /// Explicit opt-in only after account verification and a real writer lock (or records off).
     pub fn hosted(mut self, max_rooms: usize, connections: usize) -> std::io::Result<Self> {
         if !matches!(self.gate, Gate::Accounts(_))
-            || self.store.is_none()
+            || (self.store.is_none() && !self.memory_only)
             || !(1..=250).contains(&max_rooms)
             || !(32..=512).contains(&connections)
         {
@@ -1092,14 +1125,16 @@ impl Server {
             .collect();
         // Keep a small number of recently completed seat sessions hot.
         // The durable log can reconstitute an evicted session on demand.
-        if self.store.is_some() {
+        // Without records, a few more stay for review and rematch, then go.
+        let keep = if self.store.is_some() { Some(8) } else if self.memory_only { Some(32) } else { None };
+        if let Some(keep) = keep {
             let mut done: Vec<_> = rooms
                 .iter()
                 .filter(|(id, r)| r.ended() && !busy.contains(*id))
                 .map(|(id, r)| (r.meta.changed, id.clone()))
                 .collect();
             done.sort_unstable();
-            for (_, id) in done.iter().rev().skip(8) {
+            for (_, id) in done.iter().rev().skip(keep) {
                 rooms.remove(id);
             }
         }
@@ -1247,6 +1282,18 @@ impl Server {
                     })
                     .collect::<Vec<_>>(),
             );
+        }
+        // Records off: no post-game records, history or replays are kept.
+        if self.memory_only
+            && matches!(
+                request,
+                Request::PostGameRecord { .. }
+                    | Request::History { .. }
+                    | Request::Download { .. }
+                    | Request::Replay { .. }
+            )
+        {
+            return Err(Status::NOT_FOUND);
         }
         if let Request::PostGameRecord { code, key } = &request {
             let owner = owner.ok_or(Status::UNAUTHORIZED)?;
@@ -1510,7 +1557,8 @@ impl Server {
                     self.persist(&id, Some(&prior), &next, now).await?;
                     rooms = self.rooms.lock().await;
                 }
-                if self.hosted {
+                // Older replies come from the durable log. Without records, the room keeps them all.
+                if self.hosted && self.store.is_some() {
                     next.compact();
                 }
                 *rooms.get_mut(&id).ok_or(FULL)? = next;
@@ -1558,7 +1606,7 @@ impl Server {
 
     async fn receive(&self, req: hyper::Request<Incoming>) -> Result<Vec<u8>> {
         if self.hosted && req.method() == hyper::Method::GET && req.uri() == "/healthz" {
-            return if self.store.as_ref().is_some_and(|s| !s.closed()) {
+            return if self.memory_only || self.store.as_ref().is_some_and(|s| !s.closed()) {
                 Ok(b"true".to_vec())
             } else {
                 Err(FULL)
@@ -1664,7 +1712,7 @@ impl Server {
     }
 
     pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
-        if self.store.is_none() {
+        if self.store.is_none() && !self.memory_only {
             return Err(std::io::Error::other("Room storage is required."));
         }
         self.listen(listener).await

@@ -39,7 +39,7 @@ flyctl checks list -a tcggym-rooms
 curl -fsS https://tcggym-rooms.fly.dev/healthz
 ```
 
-Remove the temporary build context after deployment. Release 1 enables online play by setting `VITE_TCGGYM_ONLINE=1` for **both** Vite and Cargo during desktop packaging, alongside the public account configuration. The native client permits only `https://tcggym-rooms.fly.dev` for hosted sessions. Leave the switch unset for local development. The [loopback test](../../docs/ONLINE_PLAY.md#try-a-local-room) runs separately.
+Remove the temporary build context after deployment. Release 1 enables online play by setting `VITE_TCGGYM_ONLINE=1` for **both** Vite and Cargo during desktop packaging, alongside the public account configuration. The native client permits only `https://tcggym-rooms.fly.dev` and, for rooms in beta formats, `https://tcggym-rooms-beta.fly.dev` ([beta referee](../rooms-beta/README.md)) for hosted sessions. Leave the switch unset for local development. The [loopback test](../../docs/ONLINE_PLAY.md#try-a-local-room) runs separately.
 
 Keep the private game schema outside the Data API. Replay access closes after 720 hours even before physical cleanup. The owner-only cleanup function remains unscheduled. Check report holds before adopting a schedule.
 

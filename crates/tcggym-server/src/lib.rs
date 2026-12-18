@@ -17,6 +17,9 @@ const REQUEST_LIMIT: usize = 4096;
 const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 /// Bearer tokens can only go to this HTTPS service or a native debug loopback session.
 pub const HOSTED_ADDRESS: &str = "https://tcggym-rooms.fly.dev";
+/// Rooms in a beta (test) format of the beta rules run on their own referee. Stable formats always use
+/// [`HOSTED_ADDRESS`], even for a player with beta rules turned on.
+pub const BETA_ADDRESS: &str = "https://tcggym-rooms-beta.fly.dev";
 const PATH: &str = "/rooms/v2";
 const PROTOCOL: u8 = 2;
 const BAD: &str = "Invalid room server reply.";
@@ -25,6 +28,8 @@ const OFFLINE: &str =
 /// The desktop retries while it shows this message. Keep "in the queue" in it.
 /// The referee refused a game version, format, deck or move (422).
 pub const MISMATCH: &str = "Check that the game version, format, deck and move match the room.";
+/// The referee has no such room (404).
+pub const NO_ROOM: &str = "Room unavailable or expired.";
 pub const QUEUED: &str = "Online play is busy right now. You're in the queue; we'll keep trying.";
 pub const BUSY: &str = "Online play is busy right now. Try again in a minute.";
 pub const TROUBLE: &str = "Online play is having trouble right now. Offline play still works.";
@@ -204,7 +209,7 @@ pub struct Timeout {
     pub comparison: String,
 }
 
-/// The engine identity each app version sends to online rooms. 0.2.0 to 0.2.3 play games without
+/// The engine identity each app version sends to online rooms. 0.2.0 to 0.2.4 play games without
 /// resource variants exactly like the 0.1.40 referee (same moves, views and record hashes), so they
 /// keep its identity, including recovery. A room in a format with resource variants always names
 /// the app version. Every app version must be listed (a test checks it), so a version bump decides
@@ -214,6 +219,7 @@ const WIRE_ENGINES: &[(&str, &str)] = &[
     ("0.2.1", "0.1.40"),
     ("0.2.2", "0.1.40"),
     ("0.2.3", "0.1.40"),
+    ("0.2.4", "0.1.40"),
 ];
 
 fn wire_engine(version: &str, resource_variants: bool) -> &str {
@@ -237,25 +243,15 @@ pub struct Manifest {
 }
 impl Manifest {
     pub fn new(game: &Game) -> Self {
-        let format = game
-            .ruleset
-            .deck_rules
-            .default_format
-            .clone()
-            .or_else(|| game.decks.first().and_then(|d| d.format.clone()));
-        let variants = game
-            .formats
-            .iter()
-            .any(|f| Some(&f.id) == format.as_ref() && !f.resource_variants.is_empty());
         Self {
             protocol: PROTOCOL,
-            engine: wire_engine(env!("CARGO_PKG_VERSION"), variants).into(),
+            engine: wire_engine(env!("CARGO_PKG_VERSION"), uses_variants(game)).into(),
             pack: game.manifest.pack_id.clone(),
             catalog: game.pack_hash.clone(),
             pack_version: game.manifest.pack_version.clone(),
             ruleset: game.ruleset.id.clone(),
             rules_version: game.ruleset.version.clone(),
-            format,
+            format: room_format(game).map(str::to_owned),
         }
     }
 
@@ -270,6 +266,29 @@ impl Manifest {
     pub fn format_id(&self) -> Option<&str> {
         self.format.as_deref()
     }
+}
+
+/// The format a room plays: the game's default format, or else its first deck's.
+fn room_format(game: &Game) -> Option<&str> {
+    game.ruleset
+        .deck_rules
+        .default_format
+        .as_deref()
+        .or_else(|| game.decks.first().and_then(|d| d.format.as_deref()))
+}
+
+fn played_format(game: &Game) -> Option<&tcggym_engine::catalog::FormatDef> {
+    let id = room_format(game)?;
+    game.formats.iter().find(|f| f.id == id)
+}
+
+fn uses_variants(game: &Game) -> bool {
+    played_format(game).is_some_and(|f| !f.resource_variants.is_empty())
+}
+
+/// A room in a beta (test) format, offered only with the beta rules. It runs on [`BETA_ADDRESS`].
+pub fn beta_format(game: &Game) -> bool {
+    played_format(game).is_some_and(|f| f.beta)
 }
 
 // Never derive Debug or expose this through a desktop command.
@@ -746,8 +765,8 @@ impl Seat {
 }
 
 fn connection(address: &str) -> Result<(reqwest::Client, String), String> {
-    let endpoint = if address == HOSTED_ADDRESS {
-        format!("{HOSTED_ADDRESS}{PATH}")
+    let endpoint = if address == HOSTED_ADDRESS || address == BETA_ADDRESS {
+        format!("{address}{PATH}")
     } else {
         let address = address
             .parse::<SocketAddrV4>()
@@ -766,7 +785,8 @@ fn connection(address: &str) -> Result<(reqwest::Client, String), String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
+        // The beta referee stops when idle. Its first request waits while the machine starts.
+        .timeout(Duration::from_secs(if address == BETA_ADDRESS { 20 } else { 5 }))
         .pool_idle_timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| OFFLINE)?;
@@ -805,7 +825,7 @@ async fn with_access<T: serde::de::DeserializeOwned>(
         return Err(match response.status().as_u16() {
             401 => "Online play isn't available for this account. Check your account in Settings.",
             403 => "Room access denied or seat replaced.",
-            404 => "Room unavailable or expired.",
+            404 => NO_ROOM,
             409 => "Room full or position changed. Read the position again.",
             422 => MISMATCH,
             425 => QUEUED,
@@ -838,7 +858,7 @@ mod endpoint_tests {
             WIRE_ENGINES.iter().any(|(app, _)| *app == version),
             "Add {version} to WIRE_ENGINES with the engine identity the hosted referee accepts"
         );
-        for app in ["0.2.0", "0.2.1", "0.2.2", "0.2.3"] {
+        for app in ["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"] {
             assert_eq!(wire_engine(app, false), "0.1.40");
             assert_eq!(wire_engine(app, true), app);
         }
@@ -850,8 +870,16 @@ mod endpoint_tests {
             connection(HOSTED_ADDRESS).unwrap().1,
             "https://tcggym-rooms.fly.dev/rooms/v2"
         );
+        assert_eq!(
+            connection(BETA_ADDRESS).unwrap().1,
+            "https://tcggym-rooms-beta.fly.dev/rooms/v2"
+        );
         for host in [
             "http://tcggym-rooms.fly.dev",
+            "http://tcggym-rooms-beta.fly.dev",
+            "https://tcggym-rooms-beta.fly.dev.example.org",
+            "https://tcggym-rooms-beta.fly.dev@evil.invalid",
+            "https://tcggym-rooms-alpha.fly.dev",
             "https://tcggym-rooms.fly.dev.example.org",
             "https://tcggym-rooms.fly.dev@evil.invalid",
             "192.0.2.1:1234",

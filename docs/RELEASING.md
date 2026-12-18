@@ -16,7 +16,7 @@ Set repository Actions secrets from protected files. Never commit credentials or
 
 The Mac and Windows packaging job sets `VITE_TCGGYM_ONLINE=1` for both Vite and Cargo. Leave it unset for local development. Before release, apply the account migrations, check the [hosted referee](../deploy/rooms/README.md) in Chicago, its health endpoint, its account project and its alert email. Start with 30 rooms and 96 connections.
 
-On both installed builds, verify a new account without an invitation can accept the agreement, create or join a One Piece room, reconnect and download a finished replay. Confirm a blocked account and a signed-out app cannot enter. The app must use `https://tcggym-rooms.fly.dev` without a server address field.
+On both installed builds, verify a new account without an invitation can accept the agreement, create or join a One Piece room, reconnect and download a finished replay. Confirm a blocked account and a signed-out app cannot enter. The app must use `https://tcggym-rooms.fly.dev` without a server address field. Rooms in a beta format use the [beta referee](../deploy/rooms-beta/README.md) at `https://tcggym-rooms-beta.fly.dev`: redeploy it with each app release that changes the engine and each new beta rules release, then check a beta room with Beta rules on in both apps.
 
 ## Release-day checklist for One Piece cards
 
@@ -64,9 +64,9 @@ Update the workspace, app and package versions, lockfiles, seat example and [rel
 ```sh
 git switch main
 git pull --ff-only
-node scripts/release.mjs check . v0.2.3
-git tag -a v0.2.3 -m "TCGgym 0.2.3"
-git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.2.3
+node scripts/release.mjs check . v0.2.4
+git tag -a v0.2.4 -m "TCGgym 0.2.4"
+git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.2.4
 ```
 
 Never move a release tag. Check the Actions run and the draft on [Releases](https://github.com/pyrotank41/tcggym/releases). The Mac ZIP contains a signed, notarized universal app. Windows ships an x64 NSIS installer without Authenticode. Both updater payloads carry version-bound signatures. Tauri verifies the payload signatures in `latest.json`. The release also includes a detached signature for the manifest.

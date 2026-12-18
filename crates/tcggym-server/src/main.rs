@@ -76,19 +76,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => return Err("Account configuration required.".into()),
     };
-    let url = std::env::var("TCGGYM_DATABASE_URL")
-        .map_err(|_| "Set TCGGYM_DATABASE_URL for the dedicated referee login.")?;
-    let ca = std::env::var_os("TCGGYM_DATABASE_CA_FILE")
-        .map(std::fs::read)
-        .transpose()?;
     let hosted = std::env::var("TCGGYM_ROOM_HOSTED").as_deref() == Ok("1");
-    let server = match server.postgres(&url, ca.as_deref()).await {
-        Ok(server) => server,
-        Err(_) => {
-            if hosted {
-                alerts::stopped().await;
+    // Records off (the beta server): rooms in memory only, no database. Hosted only.
+    let records_off = std::env::var("TCGGYM_ROOM_RECORDS").as_deref() == Ok("off");
+    let server = if records_off {
+        if !hosted || std::env::var_os("TCGGYM_DATABASE_URL").is_some() {
+            return Err("Records off is for a hosted referee without TCGGYM_DATABASE_URL.".into());
+        }
+        println!("game records off: rooms are kept in memory only");
+        server.without_records()?
+    } else {
+        let url = std::env::var("TCGGYM_DATABASE_URL")
+            .map_err(|_| "Set TCGGYM_DATABASE_URL for the dedicated referee login.")?;
+        let ca = std::env::var_os("TCGGYM_DATABASE_CA_FILE")
+            .map(std::fs::read)
+            .transpose()?;
+        match server.postgres(&url, ca.as_deref()).await {
+            Ok(server) => server,
+            Err(_) => {
+                if hosted {
+                    alerts::stopped().await;
+                }
+                return Err("Cannot open verified Postgres storage. Check TLS, login, migration and writer lock.".into());
             }
-            return Err("Cannot open verified Postgres storage. Check TLS, login, migration and writer lock.".into());
         }
     };
     let (server, bind) = if hosted {

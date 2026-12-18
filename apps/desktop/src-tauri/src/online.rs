@@ -106,8 +106,8 @@ impl RoomCatalog {
                 selection.and_then(|v| v.format.as_deref()),
             )
         };
-        let files = tcggym_server::for_format(&base, format)?;
-        let game = Arc::new(Game::load(&files).map_err(|e| e.to_string())?);
+        let mut files = tcggym_server::for_format(&base, format)?;
+        let mut game = Arc::new(Game::load(&files).map_err(|e| e.to_string())?);
         if let Some(pin) = required {
             if !pin.matches(&game) {
                 return Err(format!(
@@ -121,8 +121,72 @@ impl RoomCatalog {
                 "The selected game version changed. Reopen game setup before creating a room."
                     .into(),
             );
+        } else if crate::game_updates::is_beta(&game.manifest.pack_version)
+            && !tcggym_server::beta_format(&game)
+        {
+            // A stable format plays on the main server, which has only stable rules: use the newest
+            // stable rules with the same card list, as a player without beta rules would.
+            let stable = with_shell(s, |app| {
+                Ok(stable_twin(&app.hub, pack, &game.manifest.pack_version))
+            })?
+            .ok_or("This format needs the stable rules, which aren't on this computer yet. Turn off Beta rules in Settings to create this room.")?;
+            files = tcggym_server::for_format(&stable, format)?;
+            game = Arc::new(Game::load(&files).map_err(|e| e.to_string())?);
         }
         Ok(Arc::new(Self { game, files }))
+    }
+}
+
+/// The newest retained stable rules version of `version`'s game with the same card list
+/// (`0.1.2-beta.1+cards.1.0.0` → `0.1.1+cards.1.0.0`).
+fn stable_twin(hub: &crate::hub::Hub, pack: &str, version: &str) -> Option<Vec<(String, String)>> {
+    let cards = version.split_once('+').map(|(_, cards)| cards);
+    hub.retained(pack)
+        .filter_map(|(v, files)| {
+            let (rules, with) = match v.split_once('+') {
+                Some((rules, cards)) => (rules, Some(cards)),
+                None => (v, None),
+            };
+            let rules = semver::Version::parse(rules).ok()?;
+            (rules.pre.is_empty() && with == cards).then_some((rules, files))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, files)| files.to_vec())
+}
+
+/// Shown to a player without beta rules who enters the code of a room on the beta server.
+pub(crate) const BETA_ROOM: &str =
+    "This room uses a beta format. Turn on Beta rules in Settings to join.";
+
+/// The beta server refused a new room: it doesn't have these beta rules or this card list yet.
+const BETA_BEHIND: &str =
+    "The online server doesn't have this beta version yet. Try again later, or play offline.";
+
+/// The beta server that pairs with a room server: only the hosted one has one.
+fn beta_server(address: &str) -> Option<&'static str> {
+    (address == tcggym_server::HOSTED_ADDRESS).then_some(tcggym_server::BETA_ADDRESS)
+}
+
+/// Where a room lives. A new room in a beta format goes to the beta server; every other new room to
+/// `address`. A code is looked up on `address` first, then on the beta server.
+async fn find_room(
+    address: &str,
+    beta: Option<&str>,
+    invite: &str,
+    access: Option<&str>,
+    beta_rules: bool,
+) -> Res<(String, Manifest)> {
+    match Seat::room_manifest(address, invite, access).await {
+        Ok(manifest) => Ok((address.to_owned(), manifest)),
+        Err(missing) if missing == tcggym_server::NO_ROOM => {
+            let Some(beta) = beta else { return Err(missing) };
+            let manifest = Seat::room_manifest(beta, invite, access).await?;
+            if !beta_rules {
+                return Err(BETA_ROOM.into());
+            }
+            Ok((beta.to_owned(), manifest))
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -320,30 +384,8 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
         has_program_seat,
     } = action
     {
-        let required = match &code {
-            Some(invite) => Some(Seat::room_manifest(&address, invite, access).await?),
-            None => None,
-        };
-        let catalog = RoomCatalog::load(s, &pack, required.as_ref(), selection.as_ref()).await?;
-        let game = &catalog.game;
-        if match &deck {
-            Deck::Registered(id) => game.deck_index(id).is_none(),
-            Deck::List { cards } => cards
-                .iter()
-                .any(|(id, _)| !game.card_index.contains_key(id)),
-        } {
-            return Err("Choose a deck available in this game version and format.".into());
-        }
-        let options = RoomOptions {
-            requested_program: selection.and_then(|s| s.requested_program),
-            has_program_seat,
-            ..Default::default()
-        };
-        let creating = code.is_none();
-        let seat = Seat::enter_room(&address, game, deck, code, None, access, options)
-            .await
-            .map_err(|e| missing_cards(e, creating, &game.manifest.pack_version))?;
-        return rooms.0.lock().await.register(seat, catalog);
+        let beta = beta_server(&address);
+        return enter(s, rooms, &address, beta, pack, selection, deck, code, has_program_seat, access).await;
     }
     let mut registry = rooms.0.lock().await;
     let lookup = |id| {
@@ -455,6 +497,10 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
     };
     let revision = position.revision;
     let mut result = snapshot(id, position);
+    // The board shows the format's own spots (the Double DON!!) from the start, as offline.
+    if let Some((_, catalog)) = registry.active.get(&id) {
+        result["online"]["format"] = json!(Manifest::new(&catalog.game).format);
+    }
     // After a move or a new position, always ask. A receipt already confirms
     // a move: a missed clock poll must never turn a successful move into a
     // retry of the user's gesture.
@@ -476,6 +522,57 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
         registry.clocks.insert(id, checkpoint);
     }
     Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn enter(
+    s: &AppState,
+    rooms: &Rooms,
+    address: &str,
+    beta: Option<&str>,
+    pack: String,
+    selection: Option<RoomGame>,
+    deck: Deck,
+    code: Option<String>,
+    has_program_seat: bool,
+    access: Option<&str>,
+) -> Res<Value> {
+    let (mut address, required) = match &code {
+        Some(invite) => {
+            let beta_rules = with_shell(s, |app| Ok(crate::game_updates::beta_enabled(&app.data)))?;
+            let (address, manifest) = find_room(address, beta, invite, access, beta_rules).await?;
+            (address, Some(manifest))
+        }
+        None => (address.to_owned(), None),
+    };
+    let catalog = RoomCatalog::load(s, &pack, required.as_ref(), selection.as_ref()).await?;
+    let game = &catalog.game;
+    if match &deck {
+        Deck::Registered(id) => game.deck_index(id).is_none(),
+        Deck::List { cards } => cards
+            .iter()
+            .any(|(id, _)| !game.card_index.contains_key(id)),
+    } {
+        return Err("Choose a deck available in this game version and format.".into());
+    }
+    let options = RoomOptions {
+        requested_program: selection.and_then(|s| s.requested_program),
+        has_program_seat,
+        ..Default::default()
+    };
+    let creating = code.is_none();
+    if let Some(beta) = beta.filter(|_| code.is_none() && tcggym_server::beta_format(game)) {
+        address = beta.to_owned();
+    }
+    let on_beta = beta == Some(address.as_str());
+    let seat = Seat::enter_room(&address, game, deck, code, None, access, options)
+        .await
+        .map_err(|e| match e {
+            // The beta server is redeployed for each beta rules release; it may briefly lag behind.
+            e if on_beta && creating && e == tcggym_server::MISMATCH => BETA_BEHIND.into(),
+            e => missing_cards(e, creating, &game.manifest.pack_version),
+        })?;
+    rooms.0.lock().await.register(seat, catalog)
 }
 
 pub(crate) fn reveals(events: &[(usize, String)]) -> Vec<Value> {
@@ -604,6 +701,130 @@ mod tests {
         assert!(guest.post_game_record(None).await.is_ok());
         run(&state, &rooms, Close { id }).await.unwrap();
         assert!(rooms.0.lock().await.local.is_empty());
+    }
+
+    const DOUBLE: &str = "double-test-2026-11-27";
+
+    /// Beta rules: the included game relabelled `0.1.2-beta.1`, plus an invented beta format with a Double DON!!.
+    fn beta_rules() -> Vec<(String, String)> {
+        let mut files = tcggym_server::host::one_piece_test_files().unwrap();
+        let (_, manifest) = files.iter_mut().find(|(p, _)| p == "manifest.json").unwrap();
+        let mut data: Value = serde_json::from_str(manifest).unwrap();
+        data["pack_version"] = json!("0.1.2-beta.1");
+        *manifest = data.to_string();
+        let standard = &files.iter().find(|(p, _)| p == "formats/standard-2026-11-27.json").unwrap().1;
+        let mut double: Value = serde_json::from_str(standard).unwrap();
+        double["id"] = json!(DOUBLE);
+        double["name"] = json!("Double test (beta)");
+        double["beta"] = json!(true);
+        double["resource_variants"] = json!([{"id": "TX-DDON", "name": "Test Double", "kind": "don", "copies": 1,
+            "attach_bonus": 2000, "first": true, "text": "Invented test variant."}]);
+        files.push((format!("formats/{DOUBLE}.json"), double.to_string()));
+        files
+    }
+
+    async fn join_room(s: &AppState, rooms: &Rooms, main: &str, beta: &str, code: &str) -> Res<Value> {
+        let deck = Deck::Registered("test-green".into());
+        enter(s, rooms, main, Some(beta), "onepiece-ruleset".into(), None, deck, Some(code.into()), false, None).await
+    }
+
+    async fn create_room(s: &AppState, rooms: &Rooms, main: &str, beta: &str, format: &str) -> Res<Value> {
+        let selection = RoomGame { requested_program: None, version: "0.1.2-beta.1".into(), format: Some(format.into()) };
+        let deck = Deck::Registered("test-red".into());
+        enter(s, rooms, main, Some(beta), "onepiece-ruleset".into(), Some(selection), deck, None, false, None).await
+    }
+
+    #[tokio::test]
+    async fn beta_format_rooms_use_the_beta_server_and_stable_formats_the_main_one() {
+        let main = Server::public_packs().unwrap().loopback_test();
+        let beta = Server::from_catalogs([tcggym_server::host::one_piece_test_files().unwrap(), beta_rules()])
+            .unwrap()
+            .loopback_test();
+        let mut addresses = Vec::new();
+        for server in [main, beta] {
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            addresses.push(socket.local_addr().unwrap().to_string());
+            tokio::spawn(server.serve_fixture(socket));
+        }
+        let (main, beta) = (addresses[0].as_str(), addresses[1].as_str());
+        let temp = tempfile::tempdir().unwrap();
+        let desktop = |name: &str, beta_on: bool| {
+            let mut app = DesktopApp::new(temp.path().join(name));
+            app.install(&PackSource::Onepiece).unwrap();
+            if beta_on {
+                crate::game_updates::set_beta(&app.data, true).unwrap();
+                app.hub.retain(beta_rules()).unwrap();
+                app.hub.install(beta_rules()).unwrap();
+            }
+            (AppState(std::sync::Mutex::new(app)), Rooms::default())
+        };
+        let (a, a_rooms) = desktop("a", true);
+        let (b, b_rooms) = desktop("b", false);
+        let (c, c_rooms) = desktop("c", true);
+        // A beta format: on the beta server only.
+        let room = create_room(&a, &a_rooms, main, beta, DOUBLE).await.unwrap();
+        let code = room["code"].as_str().unwrap().to_owned();
+        assert_eq!(Seat::room_manifest(main, &code, None).await.unwrap_err(), tcggym_server::NO_ROOM);
+        let pin = Seat::room_manifest(beta, &code, None).await.unwrap();
+        assert_eq!((pin.format_id(), pin.pack_version.as_str()), (Some(DOUBLE), "0.1.2-beta.1"));
+        // Without beta rules, a clear message; with them, the room opens.
+        assert_eq!(join_room(&b, &b_rooms, main, beta, &code).await.unwrap_err(), BETA_ROOM);
+        assert!(b_rooms.0.lock().await.active.is_empty());
+        let guest = join_room(&c, &c_rooms, main, beta, &code).await.unwrap();
+        // The board knows the format from the first position.
+        for (s, rooms, id) in [(&a, &a_rooms, room["game_id"].as_u64().unwrap()), (&c, &c_rooms, guest["game_id"].as_u64().unwrap())] {
+            let generation = run(s, rooms, Status { id }).await.unwrap()["generation"].as_u64().unwrap();
+            run(s, rooms, Ready { id, generation }).await.unwrap();
+        }
+        let id = room["game_id"].as_u64().unwrap();
+        let mut position = Value::Null;
+        for _ in 0..50 {
+            position = run(&a, &a_rooms, Read { id }).await.unwrap();
+            if !position.is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(position["online"]["format"], DOUBLE);
+
+        // A stable format stays on the main server, even with beta rules on: the stable rules play it.
+        let room = create_room(&a, &a_rooms, main, beta, "standard-2026-11-27").await.unwrap();
+        let code = room["code"].as_str().unwrap().to_owned();
+        let pin = Seat::room_manifest(main, &code, None).await.unwrap();
+        assert_eq!((pin.format_id(), pin.pack_version.as_str()), (Some("standard-2026-11-27"), "0.1.1"));
+        assert_eq!(room["board"]["pack_version"], "0.1.1");
+        assert!(join_room(&b, &b_rooms, main, beta, &code).await.is_ok());
+        // A player with beta rules joins a stable room with the stable rules too.
+        let room = create_room(&a, &a_rooms, main, beta, "standard-2026-11-27").await.unwrap();
+        let joined = join_room(&c, &c_rooms, main, beta, room["code"].as_str().unwrap()).await.unwrap();
+        assert_eq!(joined["board"]["pack_version"], "0.1.1");
+        // An unknown code is unknown on both.
+        assert_eq!(join_room(&c, &c_rooms, main, beta, "ABCDEFGHJKLM").await.unwrap_err(), tcggym_server::NO_ROOM);
+    }
+
+    #[tokio::test]
+    async fn a_beta_server_without_these_beta_rules_says_so() {
+        // A beta server that has only the stable rules.
+        let server = Server::public_packs().unwrap().loopback_test();
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let beta = socket.local_addr().unwrap().to_string();
+        tokio::spawn(server.serve_fixture(socket));
+        let temp = tempfile::tempdir().unwrap();
+        let mut app = DesktopApp::new(temp.path().to_owned());
+        app.install(&PackSource::Onepiece).unwrap();
+        crate::game_updates::set_beta(&app.data, true).unwrap();
+        app.hub.retain(beta_rules()).unwrap();
+        app.hub.install(beta_rules()).unwrap();
+        let (state, rooms) = (AppState(std::sync::Mutex::new(app)), Rooms::default());
+        let error = create_room(&state, &rooms, "127.0.0.1:9", &beta, DOUBLE).await.unwrap_err();
+        assert_eq!(error, BETA_BEHIND);
+    }
+
+    #[test]
+    fn only_the_hosted_server_has_a_beta_server() {
+        assert_eq!(beta_server(tcggym_server::HOSTED_ADDRESS), Some(tcggym_server::BETA_ADDRESS));
+        assert_eq!(beta_server("127.0.0.1:8787"), None);
+        assert_eq!(beta_server(tcggym_server::BETA_ADDRESS), None);
     }
 
     #[tokio::test]

@@ -1,0 +1,44 @@
+app = "tcggym-rooms-beta"
+primary_region = "ord"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  strategy = "immediate"
+
+[env]
+  TCGGYM_ROOM_HOSTED = "1"
+  # Game records off: no database. Rooms live in memory and end when the machine stops.
+  TCGGYM_ROOM_RECORDS = "off"
+  TCGGYM_CARD_RELEASES = "/srv/card-releases"
+  # The beta rules release, unpacked (see context.sh).
+  TCGGYM_ROOM_PACKS = "/srv/rules/beta"
+  # Only rooms in beta formats (stable formats stay on tcggym-rooms).
+  TCGGYM_ROOM_FORMATS = "beta"
+  TCGGYM_MAX_ROOMS = "10"
+  TCGGYM_MAX_CONNECTIONS = "32"
+  MALLOC_ARENA_MAX = "2"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  # Stop when idle and start again on the next request: a beta room costs nothing while nobody plays.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  # Stay just above TCGGYM_MAX_CONNECTIONS so the referee, not the proxy, answers when busy.
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 28
+    hard_limit = 36
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "15s"
+    timeout = "4s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { DeckRulesInfo, FormatInfo, PackInfo } from "@tcggym/engine-client";
+import type { DeckRulesInfo, FormatInfo, GameSnapshot, PackInfo } from "@tcggym/engine-client";
 
 export const today = () => new Date().toISOString().slice(0, 10);
 
@@ -38,6 +38,11 @@ export function formatChoices(pack: PackInfo | null, day = today()) {
 /** An opt-in test format: never a default, never ranked. */
 export function isBetaFormat(pack: PackInfo | null | undefined, id: string | undefined) {
   return !!id && !!pack?.formats?.some(f => f.id === id && f.beta);
+}
+
+/** The format a game is played in: the hub's choice, or an online room's format. */
+export function playedFormat(snapshot: Pick<GameSnapshot, "hub" | "online">): string | undefined {
+  return snapshot.hub?.format ?? snapshot.online?.format ?? undefined;
 }
 
 /** The format's short notes for players (for example provisional readings). */

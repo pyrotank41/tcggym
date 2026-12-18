@@ -5,7 +5,7 @@ import extra from "../../../../tests/fixtures/onepiece/formats/extra-2026-11-27.
 import { FAKE_PACK, type DeckRulesInfo } from "@tcggym/engine-client";
 import { expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
-import { formatChoices, formatNotes, formatRules, isBetaFormat, useFormat } from "./formats.ts";
+import { formatChoices, formatNotes, formatRules, isBetaFormat, playedFormat, useFormat } from "./formats.ts";
 
 it("changes Current on the effective date, retaining the preceding list", () => {
   const pack = { ...FAKE_PACK, formats: ["2026-11-27", "2026-10-12", "2027-01-01"].map(day =>
@@ -84,4 +84,11 @@ it("keeps the Preview format working when the beta rules also mark it beta", () 
     { id: "standard-2026-11-27", label: "Current" },
     { id: "preview-2026-11-27", label: "Preview · Standard with preview cards" },
   ]);
+});
+
+it("knows the format of a hub game and of an online room, so the board shows its spots from the start", () => {
+  expect(playedFormat({ hub: { mode: "program", format: "double-test" } as never })).toBe("double-test");
+  expect(playedFormat({ online: { revision: 0, format: "double-test" } })).toBe("double-test");
+  expect(playedFormat({ online: { revision: 0, format: null } })).toBeUndefined();
+  expect(playedFormat({})).toBeUndefined();
 });

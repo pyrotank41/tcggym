@@ -636,7 +636,8 @@ export interface RoomStatus {
   time_budget_ms: number | null;
 }
 export interface GameSnapshot {
-  online?: { revision: number; clock?: RoomClock; programs?: RoomStatus["programs"] };
+  /** `format`: the room's format, so the board shows the format's own spots from the start. */
+  online?: { revision: number; clock?: RoomClock; programs?: RoomStatus["programs"]; format?: string | null };
   final_zones?: FinalZones[];
   /** Opponent's sorted final hand, life and full original deck list in a finished room. */
   post_game_reveal?: FinalZones;

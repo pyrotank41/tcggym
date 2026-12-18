@@ -3531,3 +3531,127 @@ async fn concurrent_rooms_commit_in_order_and_rebuild_exactly() {
         assert_eq!(row.get::<_, Option<i32>>(3), Some(revision));
     }
 }
+
+#[tokio::test]
+async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
+    let project = || tcggym_accounts::Project::new("localtest", "sb_publishable_localtest").unwrap();
+    // Records off needs account checks; a hosted referee needs records or records off.
+    assert!(Server::public_packs().unwrap().without_records().is_err());
+    assert!(Server::public_packs().unwrap().verified(project()).hosted(10, 32).is_err());
+    let server = Server::public_packs()
+        .unwrap()
+        .verified(project())
+        .without_records()
+        .unwrap()
+        .hosted(10, 32)
+        .unwrap();
+    let (addr, _) = listen(&server, 0).await;
+    let health = reqwest::get(format!("http://{addr}/healthz")).await.unwrap();
+    assert_eq!(health.status(), Status::OK);
+    assert_eq!(health.text().await.unwrap(), "true");
+    let game = server.game("onepiece-ruleset").unwrap().clone();
+    let manifest = Manifest::new(&game);
+    let enter = |code| Request::Enter {
+        requested_program: None,
+        has_program_seat: false,
+        post_game_reveal: None,
+        manifest: manifest.clone(),
+        deck: Deck::Registered("test-red".into()),
+        code,
+        program: None,
+    };
+    let admit = |bytes: Vec<u8>| serde_json::from_slice::<Admission>(&bytes).unwrap();
+    let host = admit(server.handle(enter(None), Some("one".into())).await.unwrap());
+    let guest = admit(
+        server
+            .handle(enter(Some(host.key.code.clone())), Some("two".into()))
+            .await
+            .unwrap(),
+    );
+    let seats = [(&host, "one"), (&guest, "two")];
+    for (seat, owner) in seats {
+        let status: RoomStatus = serde_json::from_slice(
+            &server
+                .handle(Request::Status { key: seat.key.clone() }, Some(owner.into()))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        server
+            .handle(
+                Request::Ready {
+                    chosen_program: None,
+                    key: seat.key.clone(),
+                    generation: status.generation,
+                    manifest: manifest.clone(),
+                },
+                Some(owner.into()),
+            )
+            .await
+            .unwrap();
+    }
+    let read = |seat: &Admission, owner: &str| {
+        let request = Request::Read { key: seat.key.clone() };
+        let owner = Some(owner.to_owned());
+        let server = server.clone();
+        async move {
+            serde_json::from_slice::<Option<Position>>(&server.handle(request, owner).await.unwrap())
+                .unwrap()
+                .unwrap()
+        }
+    };
+    // More moves than a hosted room with records keeps in memory.
+    let mut id = 0;
+    while read(&host, "one").await.revision < 8 {
+        for (seat, owner) in seats {
+            let position = read(seat, owner).await;
+            if let Some(&choice) = position.observation.view.legal_choices.first() {
+                id += 1;
+                let command = Command { id, revision: position.revision, decision: Decision::Choose(choice) };
+                server
+                    .handle(Request::Play { key: seat.key.clone(), command }, Some(owner.into()))
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+    let last = read(&host, "one").await;
+    let command = Command { id: id + 1, revision: last.revision, decision: Decision::Concede };
+    server
+        .handle(Request::Play { key: host.key.clone(), command }, Some("one".into()))
+        .await
+        .unwrap();
+    // The whole game stays reviewable, but nothing is recorded.
+    let first: Position = serde_json::from_slice(
+        &server
+            .handle(Request::Frame { key: host.key.clone(), revision: 0 }, Some("one".into()))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first.revision, 0);
+    for request in [
+        Request::PostGameRecord { code: host.key.code.clone(), key: Some(host.key.clone()) },
+        Request::History { before: None },
+        Request::Download { code: host.key.code.clone(), offset: 0 },
+    ] {
+        assert_eq!(server.handle(request, Some("one".into())).await, Err(Status::NOT_FOUND));
+    }
+}
+
+#[test]
+fn a_beta_only_referee_keeps_just_the_beta_formats() {
+    let mut files = one_piece_test_files().unwrap();
+    let standard = files.iter().find(|(p, _)| p == "formats/standard-2026-11-27.json").unwrap().1.clone();
+    let mut beta: serde_json::Value = serde_json::from_str(&standard).unwrap();
+    beta["id"] = "double-test-2026-11-27".into();
+    beta["beta"] = true.into();
+    files.push(("formats/double-test-2026-11-27.json".into(), beta.to_string()));
+    let all = Server::from_catalogs_where([files.clone()], false).unwrap();
+    assert!(all.catalogs.len() > 1);
+    let only = Server::from_catalogs_where([files], true).unwrap();
+    let formats: Vec<_> = only.catalogs.iter().map(|c| Manifest::new(&c.game).format).collect();
+    assert_eq!(formats, [Some("double-test-2026-11-27".to_owned())]);
+    // Nothing in a beta format: nothing to host.
+    assert!(Server::from_catalogs_where([one_piece_test_files().unwrap()], true).is_err());
+}

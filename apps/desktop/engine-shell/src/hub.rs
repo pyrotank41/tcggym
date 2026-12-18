@@ -339,6 +339,15 @@ impl Hub {
             })
     }
 
+    /// Every retained version of a game, with its files.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn retained(&self, id: &str) -> impl Iterator<Item = (&str, &[(String, String)])> {
+        self.versions
+            .iter()
+            .filter(move |((pack, _), _)| pack == id)
+            .map(|((_, version), pack)| (version.as_str(), pack.files.as_slice()))
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn version_files(&self, id: &str, version: &str) -> Result<&[(String, String)]> {
         Ok(&self.recorded(id, version)?.files)

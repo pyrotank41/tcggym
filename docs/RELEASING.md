@@ -47,6 +47,8 @@ If it's public on GitHub, it works. Every test happens while the release is stil
 
 The workflow renames the draft "(launch test failed, do not publish)" and the summary says "Not ready". Nothing reached players.
 
+If a test job never started (for example "The job was not acquired by Runner" when GitHub is short of Mac runners), use **Re-run failed jobs** on the run. When the re-run passes, the draft gets its normal title back and the summary says "Ready for owner approval". If the app itself failed:
+
 1. Read the failed job and its `launch-test-mac` or `launch-test-windows` files.
 2. Delete the draft on GitHub or with `gh release delete vX.Y.Z` (no `--cleanup-tag`). Keep the tag: never move or delete a release tag.
 3. Fix the problem on main and release a **new version number**.

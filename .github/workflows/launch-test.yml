@@ -80,7 +80,18 @@ jobs:
           check_app() {
             local app=$1 from=$2 a version
             for a in arm64 x86_64; do lipo "$app/Contents/MacOS/tcggym-desktop" -verify_arch "$a"; done
-            codesign --verify --deep --strict --verbose=2 "$app"
+            local strict=$app
+            if xattr -p com.apple.FinderInfo "$app" >/dev/null 2>&1; then
+              # The disk image hides the .app extension with a Finder flag (com.apple.FinderInfo on
+              # the bundle), and a drag keeps it. Gatekeeper accepts it; codesign --strict counts it
+              # as detritus. Check the app as installed, then strictly on a copy without the flag.
+              codesign --verify --deep --verbose=2 "$app"
+              strict="$work/strict-$RANDOM/$(basename "$app")"
+              mkdir -p "$(dirname "$strict")"
+              ditto "$app" "$strict"
+              xattr -d com.apple.FinderInfo "$strict"
+            fi
+            codesign --verify --deep --strict --verbose=2 "$strict"
             spctl -a -vv -t execute "$app"
             xcrun stapler validate "$app"
             version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
@@ -90,7 +101,7 @@ jobs:
           ditto -x -k downloads/TCGgym-mac-universal.zip "$work/zip"
           # TCGgym.app since 0.3; earlier zips hold tcggym.app.
           zipapp=$(ls -d "$work/zip"/*.app)
-          [[ $(wc -l <<<"$zipapp") == 1 ]] || { echo "::error::Expected one app in the zip, found: $zipapp"; exit 1; }
+          (( $(wc -l <<<"$zipapp") == 1 )) || { echo "::error::Expected one app in the zip, found: $zipapp"; exit 1; }
           check_app "$zipapp" zip
           dmg=downloads/TCGgym-mac-universal.dmg
           if [[ -f "$dmg" ]]; then

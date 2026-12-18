@@ -1,4 +1,4 @@
-# TCGgym 0.3.0
+# TCGgym 0.3.1
 
 - A new look. Home is now a shelf for your games, each game has its own page with tabs, and a top bar takes you home from anywhere.
 - Every way to play works the same way, in three simple steps: pick a format, pick a deck, pick your opponent. Search your decks by name or Leader. TCGgym remembers your last format and deck.

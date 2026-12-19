@@ -49,13 +49,17 @@ Keep the app open if the connection drops and select **Reconnect to match**. Clo
 
 ## After the game
 
+The result stays over the final board until you choose what to do. Select **Watch replay** or **Back to Play**. For an installed app, **Play again** returns to the opponent step with the same format and deck. Press Escape or close the result to inspect the board. **Match menu** lets you reopen the result or return to Play.
+
+If the room replay can no longer open, the desktop can show the positions it received for your seat during this session. This view can skip moves between checks. It stays in memory and cannot switch seats. The same option is available when the local tournament clock ends a game before the engine records a result.
+
 In games between people, **Opponent’s cards** shows the opponent's deck list, final hand and remaining Life by default. The room creator can disable this before play through the [Seat API](SEAT_API.md). Earlier replay steps still show only what your seat could see at that point. The reveal setting and community sharing are separate.
 
-Against a registered program, **Ready** alone keeps the program's replay limited to its seat. Explicitly choosing the program at confirmation allows it to request both decks, the deal and moves after this game. A rematch requires a fresh choice. See [game storage](GAME_STORAGE.md).
+The first time you start a named app, agree to its maker's terms before the invitation goes out. During play it sees only its own seat. Once the game ends it can request the complete game. For a manual connection by code, sharing still requires a separate choice at confirmation. See [game storage](GAME_STORAGE.md).
 
 In an online game, type at the bottom of the log and press Enter. Both seats receive your message. Set an optional public chat name in **Settings → Play** or leave it blank to use your seat number. Messages are saved with the game and appear between events when you watch a replay. **Mute** hides the other seat’s messages for this game. Turn off **Chat** under **Settings → Play** to hide incoming messages and the input. See [game storage](GAME_STORAGE.md).
 
-While signed in, open **Replays** and choose **Show online games**. A finished game stays in history after the 30-day [download window](SEAT_API.md#download-a-replay) closes. You can open a saved file offline. The program always downloads its own view. The person who explicitly chose that program can download both views.
+While signed in, open **Replays** and choose **Show online games**. A finished game stays in history after the 30-day [download window](SEAT_API.md#download-a-replay) closes. You can open a saved file offline. The program always downloads its own view. The person who invited a named app or shared a game with a manually connected program can download both views.
 
 ## Accounts and transport
 

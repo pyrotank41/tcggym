@@ -53,10 +53,17 @@ impl DesktopApp {
                             .reason
                     ),
                 };
+                // Histories stay native. Send only the selected seat's
+                // prefix when the viewer requests a particular frame.
+                let mut board = d.board.clone();
+                if let Some(fields) = board.as_object_mut() {
+                    fields.remove("match_logs");
+                    fields.remove("messages");
+                }
                 let info = json!({
                     "replay_id":FILE_ID,"pack_id":id,"decks":[],"players":2,
                     "onlineSeat":d.seat,"fullRoom":replay.both_sides(),"total_steps":replay.steps(),
-                    "downloaded": {"manifest":d.manifest,"timer":d.timer,"finished_at":d.finished_at,"board":d.board},
+                    "downloaded": {"manifest":d.manifest,"timer":d.timer,"finished_at":d.finished_at,"board":board},
                     "outcome":{"winner":result["winner"],"reason":reason,"turn":last.observation.view.turn,"decks":[]}
                 });
                 self.downloaded = Some(replay);
@@ -72,12 +79,17 @@ impl DesktopApp {
             .as_ref()
             .ok_or("Open the replay file again.")?;
         let pos = replay.frame(step, seat)?;
+        let (log, messages) = online::timeline(
+            replay.match_log(seat)?.as_deref(),
+            &pos.reveals,
+            &replay.messages()?,
+            step as u64,
+        );
         Ok(online::with_reveal(
             pos,
             json!({
                 "replay_id":FILE_ID,"step":step,"total_steps":replay.steps(),
-                "observation":pos.observation,"log":online::reveals(&pos.reveals),
-                "messages":online::messages_at(&replay.messages()?, step as u64)
+                "observation":pos.observation,"log":log,"messages":messages
             }),
         ))
     }
@@ -162,6 +174,7 @@ mod tests {
             let mut app = DesktopApp::new(tmp.path().join("fresh"));
             let info = open(&mut app, &dest).unwrap();
             assert_eq!(info["onlineSeat"], expected.details.seat);
+            assert!(info["downloaded"]["board"].get("match_logs").is_none());
             assert_eq!(info["fullRoom"], kind == "both");
             assert_eq!(info["total_steps"], expected.steps());
             assert_eq!(info["outcome"]["winner"], expected.details.result["winner"]);
@@ -175,7 +188,9 @@ mod tests {
                     let original = expected.frame(step, seat).unwrap();
                     assert_eq!(frame["observation"], json!(original.observation));
                     assert_eq!(frame["post_game_reveal"], json!(original.post_game_reveal));
-                    assert_eq!(frame["log"], json!(online::reveals(&original.reveals)));
+                    let mut lines = expected.match_log(seat).unwrap().unwrap();
+                    lines.retain(|line| line.revision <= step as u64);
+                    assert_eq!(frame["log"], json!(lines));
                     if kind == "both" {
                         let messages = frame["messages"].as_array().unwrap();
                         assert_eq!(messages.len(), if step < 4 { 1 } else { 2 });

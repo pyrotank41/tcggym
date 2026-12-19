@@ -39,13 +39,8 @@ export const usePreviewSetter = () => useContext(PreviewContext);
 /** How long a "pointer left" waits before it clears the preview: a card that re-mounts under the pointer takes the preview straight back. */
 export const PREVIEW_CLEAR_MS = 80;
 
-/**
- * The previewed card, kept steady for reading. It changes only when the pointer (or focus) goes to another card or leaves the card;
- * a new position of the game never clears it (the old code cleared it on every update, so the text vanished when the opponent moved).
- * If the card under the pointer disappears (it moved, was replaced, left play) its preview stays up until the pointer next moves, since
- * the browser sends no "leave" for an element that is gone. A leave is applied after a short wait so that a card that is re-drawn
- * (leave, then enter again) does not flicker.
- */
+/** Keep a stationary preview through ordinary updates. Removing its source
+ * does not fire mouseleave or blur, so also check it after a board render. */
 export function usePreviewState(): [Previewed | null, PreviewSetter] {
   const [card, setCard] = useState<Previewed | null>(null);
   const from = useRef<Element | null>(null);
@@ -67,21 +62,13 @@ export function usePreviewState(): [Previewed | null, PreviewSetter] {
       }, PREVIEW_CLEAR_MS);
     }
   }, []);
-  useEffect(() => {
-    // The pointer moved: if the element the preview came from is gone from the page and nothing took over, the pointer is on something else now.
-    const moved = () => {
-      const el = from.current;
-      if (el && !el.isConnected) {
-        from.current = null;
-        setCard(null);
-      }
-    };
-    window.addEventListener("pointermove", moved, true);
-    return () => {
-      window.removeEventListener("pointermove", moved, true);
-      cancel();
-    };
-  }, []);
+  useLayoutEffect(() => {
+    const el = from.current;
+    if (!el || timer.current !== null) return;
+    const handle = el.getAttribute("data-card-handle");
+    if (!el.isConnected || (handle !== null && handle !== String(card?.view?.handle))) set(null);
+  });
+  useEffect(() => cancel, []);
   return [card, set];
 }
 

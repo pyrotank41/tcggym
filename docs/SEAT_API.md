@@ -41,15 +41,48 @@ A seat can be a person or a program. When creating an online room, omit `program
 
 ### Invite a registered program
 
-Sign in, open **One Piece → Play → Your apps** and select the app by name. Pick a format and a legal deck, then select **Start**. The program supplies its own deck. The room is untimed when the program joins. You can change the clock before confirming.
+Sign in, open **One Piece → Play → Your apps** and select the app by name. Pick a format and a legal deck, then select **Start**. The program supplies its own deck. The room is untimed when the program joins.
 
-TCGgym doesn't filter programs by format, card list or channel. Each referee lists its registered programs. The program decides who may play and which games it supports. If it can't play the room's versions, it replies with `declined` and `update_required` (include `component` when known) or `unsupported`. You can **Cancel** while waiting. Once it joins, select **Choose … and ready** only if you want to share the full finished record. **Ready** alone keeps the program's replay limited to its own seat.
+TCGgym doesn't filter programs by format, card list or channel. Each referee lists its registered programs. The program decides who may play and which games it supports. If it can't play the room's versions, it replies with `declined` and `update_required` (include `component` when known) or `unsupported`. You can **Cancel** while waiting. When the invited app joins, the desktop confirms your seat automatically and opens the board as soon as both seats are ready. Friend rooms and manual connections still use **Ready**.
 
-An entry in the Apps directory can include `"program":"sample-4"`, `"min_app_version":"0.3.3"` and `"link_domains":["example.org"]`. All three are optional. A newer minimum opens the desktop update prompt before sending an invitation. The app matches the ID to the registry for the chosen format and the name to the listed game. Unlisted IDs appear only with **Advanced** on. If the selected referee has no registration, the app shows the opponent as unavailable.
+Before Start, the desktop checks the selected referee with `{"action":"online_programs"}` using the same bearer as `programs`. This read-only request returns the subset of registered IDs whose accounts polled `program_invites` on that referee in the last 30 seconds. The referee keeps this activity in memory only. Restarting clears it. **Online** indicates recent activity, not a guaranteed seat. **Offline right now** still allows Start. If the check fails or the referee lacks this action, the desktop omits the status.
+
+On first Start the desktop asks you to agree to the maker's terms before sending the invitation. **Not now**, closing the dialog or Escape sends nothing. The desktop remembers the latest accepted terms URL locally for that account and program ID. Changing, adding or removing the URL prompts again. A program can also collect agreement on its own website. During play each seat sees only its allowed view. After the result an authorized program can request the complete game, including the seed, both decks, hidden cards, moves and chat.
+
+#### Apps directory
+
+The desktop reads `https://tcggym.org/apps.json` in this format.
+
+```json
+{
+  "version": 1,
+  "apps": [{
+    "id": "partner",
+    "name": "Sparring Partner",
+    "maker": "Example",
+    "games": ["onepiece"],
+    "description": "An online opponent.",
+    "program": "sample-4",
+    "min_app_version": "0.3.4",
+    "link_domains": ["example.org"],
+    "terms_url": "https://example.org/terms/",
+    "homepage": "https://example.org/",
+    "action": {"label": "Join the waitlist", "link": "https://example.org/join/"}
+  }]
+}
+```
+
+Required fields are `id`, `name`, `maker`, `games` and `description`. Use a unique ID and 1–10 game IDs (or `any`), each 1–40 lowercase letters, digits or hyphens. Name and maker are each limited to 60 characters and description to 400. These and action labels must be nonblank with no control characters. Invalid entries are skipped.
+
+Optional `action` requires both `label` (up to 40 characters) and `link`. Invitation replies use `action.url` instead. Both the directory's `action.link` and optional `terms_url` must be canonical HTTPS URLs with a dotted host and no credentials or port. **Read the terms** appears only for an exact host or subdomain of this entry's `link_domains`. Without an eligible link the dialog still appears. Older desktops ignore `terms_url`.
+
+Optional `homepage` links the maker’s name on the opponent step and adds **Website** to the Apps listing. Use an absolute HTTPS URL with no credentials or custom port. Its host must match this entry’s `link_domains` or be a subdomain of one of them. A missing or invalid homepage leaves the listing intact, with no website link. Older desktops ignore the field.
+
+The other optional fields are `program` (registry ID, up to 48 characters starting with a lowercase letter, then lowercase letters, digits, hyphens or underscores), `link_domains` (domain names without wildcards) and `min_app_version` (semantic version, up to 64 bytes). A newer minimum opens the desktop update prompt before sending an invitation. The app matches the ID to the registry for the chosen format and the name to the listed game. Unlisted IDs appear only with **Advanced** on. If the selected referee has no registration, the app shows the opponent as unavailable.
 
 #### Room manifests
 
-Use the 0.3.3 release source for the seat client and worker. The engine source matches `37a0db2`, including the Life card cost in card list 1.1.0. Use `Cards::combine`, `for_format`, `Game::load` and `Manifest::new` on exactly the same files as the room. The package version and the ruleset's internal `rules_version` differ. These values use the pinned stable rules 0.1.1 and beta rules 0.1.2-beta.1 with card lists 1.0.0 and 1.1.0 (candidate `f4c7270`). Recheck the final package before publishing the feed.
+Use the 0.3.4 release source for the seat client and worker. The engine source matches `37a0db2`, including the Life card cost in card list 1.1.0. Use `Cards::combine`, `for_format`, `Game::load` and `Manifest::new` on exactly the same files as the room. The package version and the ruleset's internal `rules_version` differ. These values use the pinned stable rules 0.1.1 and beta rules 0.1.2-beta.1 with card lists 1.0.0 and 1.1.0 (candidate `f4c7270`). Recheck the final package before publishing the feed.
 
 Standard goes to the main referee even with Beta rules on. The desktop uses the newest retained stable rules with the same card list. If those rules aren't installed, setup asks for them. Extra Regulation also goes to the main referee. Here are the Standard manifests in card list order.
 
@@ -71,12 +104,14 @@ Red Bull Double DON!! uses the beta referee. These are the corresponding manifes
 {"protocol":2,"engine":"0.2.3","pack":"onepiece-ruleset","catalog":"3de635da7ff23526","pack_version":"0.1.2-beta.1+cards.1.1.0","ruleset":"onepiece-core","rules_version":"0.1.0","format":"red-bull-double-don-2026-11-27"}
 ```
 
-The 0.2.0 to 0.3.3 apps use the unchanged 0.1.40 engine identity for seat API v2. A room in a format with resource variants, such as a beta event format, names its own identity instead: the app version for 0.2.0 to 0.2.2, and 0.2.3 for 0.2.3 and later apps that play those games the same way. Compare the complete manifest and use the same game files, including the selected format.
+The 0.2.0 to 0.3.4 apps use the unchanged 0.1.40 engine identity for seat API v2. A room in a format with resource variants, such as a beta event format, names its own identity instead: the app version for 0.2.0 to 0.2.2, and 0.2.3 for 0.2.3 and later apps that play those games the same way. Compare the complete manifest and use the same game files, including the selected format.
 
 1. With an eligible bearer, send `{"action":"programs"}` for up to 100 public registry IDs. A signed-in person can add `"requested_program":"sample-4"` to a new room with `"has_program_seat":true` and `"code":null`. Only the registered account for that ID can redeem the invitation. Omit this field for manual pairing.
 2. The eligible registered account polls `{"action":"program_invites"}` with its own bearer. The response is an array of at most 25 open requests, oldest first. Final declines are removed before applying the limit. Each contains `code`, the requesting person's verified 64-character hexadecimal `public_id`, `manifest` and, after an answer, `invite_status`. Use the current code in an authenticated program entry. Admission retires the request. A rotated invitation still checks the reserved account. Before the deal the creator can withdraw a targeted room with `{"action":"cancel_invite","key":KEY}`. Closing the desktop lobby attempts this automatically.
-3. Inviting a program does not release the record. At Ready the person must explicitly choose the registered ID with their own bearer and current generation. Only the matching program seat receives `chosen_by` in status. Compare it to the invitation's public ID before confirming that generation. Ordinary Ready omits it. A reset clears it and a rematch requires a fresh choice.
-4. A chosen program can request the complete record only after the game ends. This includes the deal seed, both decks and all hidden cards. During play each seat receives only its own view.
+3. For a named invitation the referee binds the signed-in creator to the registered recipient at entry. With a creator's `app_version` of 0.3.4 or later on `enter`, ordinary Ready authorizes sharing after the terms prompt, including on rematches, while older or unknown versions require a matching signed [Ready choice](#manually-connected-programs) for each game. Only the matching program seat receives `chosen_by` in status. Compare it to the invitation's public ID before confirming that generation. A reset clears readiness. A replacement player does not inherit the invitation.
+4. The authorized program pulls the [complete record](#pull-a-finished-record) after the result. Rooms between people never release records to programs.
+
+Upgrade both referees before enabling the new desktop flow. A program that requires sharing can set the listing's `min_app_version` to `0.3.4` or decline an older client with `update_required` and component `app` if it knows the version independently.
 
 #### Answer an invitation
 
@@ -219,15 +254,15 @@ The file is JSON with `kind` set to `tcggym-online`, `version` 1, and a SHA-256 
 - `data.details` contains the pinned manifest, timer, UTC finish date, result and ending reason, viewer seat, and generic board labels. The referee includes no room code, account IDs, seat credentials, sign-in profile or deal seed. Chat includes the public names and text participants supplied. Never send secrets in chat.
 - Optional `data.details.board.messages` contains the ordered [chat annotations](#chat-during-a-game) on the file's timeline. Read them with `download::Replay::messages()`. Show only entries through the current frame. Older 0.3.x readers ignore the extra board metadata and can still open and step through the original positions.
 - `data.views` contains one array of personal Positions starting at revision zero. It includes the permitted final lists only on the last step. The recorded seat can be 0 or 1.
-- For the person who explicitly chose a program, `views` contains two arrays indexed by seat on the same engine-choice timeline as the in-app two-sided replay. A program's history download always stays personal. The [post-game record](#post-game-records) has a separate authorization path.
+- For the person who authorized sharing with a program, `views` contains two arrays indexed by seat on the same engine-choice timeline as the in-app two-sided replay. A program's history download always stays personal. The [post-game record](#post-game-records) has a separate authorization path.
 
 ## Post-game records
 
 A seat can be a person or a program. Both use the same filtered positions during play. Games between people always have personal replays only. A match with a program has a separate post-game record that the person can request on completion.
 
-### Choose a specific program for one match
+### Manually connected programs
 
-For online rooms, the referee looks up the program's signed-in account in the private program registry. Only the person sees the verified `program_id` in status. Ignore the two self-reported display labels for this decision. When the person chooses that specific program, send the normal ready message with the reviewed generation, the exact `chosen_program` identifier, the person's key and the person's current bearer. In Rust use `Seat::ready_with_program` with `Some(access)` online or `None` locally. The example uses the same substitutions as above.
+For rooms created without `requested_program`, sharing still requires a separate choice. Online, the referee looks up the program's signed-in account in the private program registry. Only the person sees the verified `program_id` in status. Ignore the two self-reported display labels for this decision. When the person chooses that specific program, send the normal ready message with the reviewed generation, the exact `chosen_program` identifier, the person's key and the person's current bearer. In Rust use `Seat::ready_with_program` with `Some(access)` online or `None` locally. The example uses the same substitutions as above.
 
 ```text
 {"action":"ready","key":KEY,"generation":N,"manifest":MANIFEST,"chosen_program":"sample-4"}
@@ -245,7 +280,7 @@ For an online room, send a current bearer with the same signed-in identity as th
 
 Online, the person may omit `key` and use their signed-in history code after the room session closes. The person can read their own finished game against a program even when the program cannot. A program's seat key expires one hour of referee uptime after the result. Replacement invalidates the old key. Full records stop being available at the replay deadline. No record is returned for an undealt lobby, unfinished match, game between people or unrelated account. There is no automatic delivery.
 
-An authorized retry returns the same record. The online server verifies every pull and records the first release per recipient seat. A missing bearer returns 401. A missing or invalid program key or a missing choice returns 403. An unavailable record returns 404.
+An authorized retry returns the same record. The online server verifies every pull and records the first release per recipient seat. A missing bearer returns 401. A missing or invalid program key or an unauthorized program returns 403. An unavailable record returns 404.
 
 The record format is version 1, independent of the seat protocol. The reply contains the pinned `manifest`, `timer`, decimal string `seed`, original `decks`, ordered `card_ids` with one entry per copy for each seat, `commands`, final `revision`, `result` and `final_hash`. Each command includes its global `revision`, `seat`, decimal string `id`, seat-local `decision_revision`, `elapsed_ms`, the submitted `decision` and the corresponding `engine_choice`. Use `engine_choice` to replay moves. The submitted decision may contain seat-local card references. Concession and abandonment have a null engine choice. A timeout between decisions adds a terminal revision without a command.
 

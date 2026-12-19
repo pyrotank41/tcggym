@@ -10,7 +10,7 @@ Made by FinnaTCG and [Karan Kochar](https://karankochar.dev). Published by Solic
 
 ## Get TCGgym
 
-**Version 0.3.3 · One Piece rules 0.1.1 · December 2026**
+**Version 0.3.4 · One Piece rules 0.1.1 · December 2026**
 
 Download the [latest release for Mac or Windows](https://github.com/pyrotank41/tcggym/releases/latest) from GitHub. It's free, with no ads, no paid version and nothing to unlock. We don't sell data.
 
@@ -51,7 +51,7 @@ The classic, with a standard 52-card deck. Play the computer or pass-and-play wi
 
 The full One Piece card list installs and updates by itself when you're online. No sign-in is needed. It comes from the [One Piece card list repository](https://github.com/pyrotank41/tcggym-onepiece-cards), as signed releases. Until it arrives, for example on a first launch without internet, you can play two practice decks of invented cards.
 
-Card pictures are a separate free download (about 400 MB) for signed-in players. Open **Settings** or the One Piece game hub and choose **Add One Piece pictures**. The first time, you'll confirm that TCGgym is unofficial and that the card pictures are for your personal practice only. There's a daily download limit. Installed pictures keep working offline and after you sign out.
+Card pictures are a separate free download (about 400 MB) for signed-in players. Open **One Piece → Game settings → Card pictures**, choose **Manage**, then **Add One Piece pictures**. The first time, you'll confirm that TCGgym is unofficial and that the card pictures are for your personal practice only. There's a daily download limit. Installed pictures keep working offline and after you sign out.
 
 Card text and pictures are never in this repository or on the website. See [One Piece cards](docs/CARD_DOWNLOAD.md) for details.
 
@@ -63,7 +63,7 @@ Sign in with Discord for now. Email sign-in will come back later. There are no p
 
 ## Preview cards (beta)
 
-Turn on **Preview cards (beta)** in Settings to try cards Bandai has officially revealed but not yet released. They're playable only in the **Preview** format, never in Standard or Extra Regulation. Their text and rules support may change. Each preview card has a link to report a card that plays wrong. Turn the setting off to return new games to the latest official rules.
+Turn on **Beta rules (test formats)** in **One Piece → Game settings** to try cards Bandai has officially revealed but not yet released. They're playable only in the **Preview** format, never in Standard or Extra Regulation. Their text and rules support may change. Each preview card has a link to report a card that plays wrong. Turn the setting off to return new games to the latest official rules.
 
 ## Coming next
 

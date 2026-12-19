@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FAKE_PACK, FakeClient } from "@tcggym/engine-client";
 import { createServices, ServicesProvider } from "../app/context.tsx";
-import { renderApp, renderWith, testPlatform } from "../test/helpers.tsx";
+import { renderGameSettings, renderWith, testPlatform } from "../test/helpers.tsx";
 import type { PreviewChannel, Updater } from "../stores/updates.ts";
 import { CardTile } from "./deck/CardTile.tsx";
 import { PREVIEW_NOTE, PreviewPanel } from "./Preview.tsx";
@@ -44,15 +44,15 @@ describe("Preview cards", () => {
     expect(screen.getByRole("button", { name: `Add ${base.name} (${base.id})` })).toBeVisible();
   });
 
-  it("is off by default in Settings, and turning it on or off waits for an open match", async () => {
+  it("is off by default in Game settings, and turning it on or off waits for an open match", async () => {
     let state: PreviewChannel = { beta: false, waiting: false, version: "0.1.1" };
     const previewCards = vi.fn(async (beta?: boolean) => {
       if (beta !== undefined) state = beta ? { beta, waiting: false, version: "0.1.2-beta.1" } : { beta, waiting: true, version: "0.1.2-beta.1" };
       return state;
     });
     const checkGames = vi.fn(async () => "New One Piece rules 0.1.2-beta.2 (Preview cards beta) · Preview cards");
-    renderApp({ path: "/settings", platform: { updater: updater({ previewCards, checkGames }) } });
-    const box = await screen.findByRole("checkbox", { name: "Beta rules (test formats)" });
+    renderGameSettings({ updater: updater({ previewCards, checkGames }) });
+    const box = await screen.findByRole("switch", { name: "Beta rules (test formats)" });
     await waitFor(() => expect(box).toBeEnabled());
     expect(box).not.toBeChecked();
     expect(screen.getByText("One Piece game version 0.1.1")).toBeVisible();
@@ -60,14 +60,14 @@ describe("Preview cards", () => {
     expect(previewCards).toHaveBeenLastCalledWith(true);
     expect(await screen.findByText("One Piece game version 0.1.2-beta.1")).toBeVisible();
     expect(await screen.findByText(/0.1.2-beta.2 \(Preview cards beta\).*next game/)).toBeVisible();
-    await userEvent.click(screen.getByRole("checkbox", { name: "Beta rules (test formats)" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Beta rules (test formats)" }));
     expect(previewCards).toHaveBeenLastCalledWith(false);
     expect(await screen.findByText(/applies after the current match/)).toBeVisible();
   });
 
   it("is absent where the app has no rules updates", async () => {
-    renderApp({ path: "/settings", platform: { updater: updater() } });
-    await screen.findByText("0.2.0");
-    expect(screen.queryByRole("checkbox", { name: "Beta rules (test formats)" })).toBeNull();
+    renderGameSettings({ updater: updater() });
+    await screen.findByText("Show turn phases");
+    expect(screen.queryByRole("switch", { name: "Beta rules (test formats)" })).toBeNull();
   });
 });

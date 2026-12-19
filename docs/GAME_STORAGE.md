@@ -25,7 +25,7 @@ A short summary stays for your personal statistics until you delete your account
 
 A [desktop connection](PROGRAM_EXAMPLE.md) runs on your computer. Leaving closes the connection and removes the in-memory game record. A finished local game expires after one hour at most. The following rules cover signed-in games on the online server.
 
-After a signed-in game against a program, the person can request the full game record. Only the specific registered program the person expressly chose at confirmation can also request that record. It includes both decks, the deal and moves. Reserving a seat, matching a display name or pressing **Ready** alone gives no such permission. A rematch starts without it.
+After a signed-in game against a program, the person can request the full game record. An app invited by name can always request the complete game after the result, including the seed, both decks, hidden cards, moves and chat. The desktop asks for agreement to the maker's terms before the first invitation and again if the terms URL changes. A manual connection by code still requires a separate choice at confirmation for each game. Games between people are never shared with a program.
 
 The referee checks the finished game, replay deadline and recipient before releasing a record. A program also needs its current seat credentials. An open report can preserve the record without extending access. See the [Seat API](SEAT_API.md) for the request and response formats.
 

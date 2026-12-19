@@ -6,7 +6,7 @@
 
 1. Choose **One Piece** and **Play against a program**. Leave **Built-in program** and the ready-made decks selected for your first game.
 2. Choose a program level and select **Start match**. Rookie picks at random, Regular prefers plays and attacks, and Challenger also compares visible battle power.
-3. To see your options, turn on **Show all legal moves list** in **Settings → Board**. Some decisions belong to the defender, even during the attacker's turn. [Board settings](UI_SETTINGS.md) also let you change the background and turn the opposing cards around.
+3. To see your options, turn on **Show all legal moves list** in **One Piece → Game settings**. Some decisions belong to the defender, even during the attacker's turn. [Board settings](UI_SETTINGS.md) also let you change the background and turn the opposing cards around.
 
 For two players at one computer, choose **Play with a friend** and **Start pass and play**. Hand the computer over when the cover appears. The next player confirms before seeing their hand, log and choices. The cover also appears when a response changes who must decide.
 

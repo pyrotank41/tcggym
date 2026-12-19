@@ -12,7 +12,7 @@ Card text and pictures are never in this repository, the app download or the web
 
 ## The card list
 
-The app reads the stable feed named in `crates/tcggym-app/onepiece-cards.json` at launch and once a day, as part of the normal game update check. **Preview cards (beta)** adds the beta feed. Both use the same on/off setting, signing key and version rules as rules updates. A stable feed may only name stable versions and the beta feed only betas, and the app never goes backwards. A new version is installed in the background and used from the next game, never mid-game. Each version is kept under `card-releases/<version>/` in the app data folder and checked (signature, SHA-256 and contents) at each start.
+The app reads the stable feed named in `crates/tcggym-app/onepiece-cards.json` at launch and once a day, as part of the normal game update check. **Beta rules (test formats)** in **One Piece → Game settings** adds the beta feed. Both use the same on/off setting, signing key and version rules as rules updates. A stable feed may only name stable versions and the beta feed only betas, and the app never goes backwards. A new version is installed in the background and used from the next game, never mid-game. Each version is kept under `card-releases/<version>/` in the app data folder and checked (signature, SHA-256 and contents) at each start.
 
 A card list may also carry ready-made decks (`decks/<id>.json` in the package: card numbers and counts only, such as an official starter deck). The app shows them as ready-made decks and checks each one in every format like any other deck. Rules' own test decks stay with the rules alone. A deck that names a card left out of the combination (a preview card without beta rules) is left out too. Before a release with decks, run the ignored `ready_made_decks_with_the_real_rules` test in `tcggym-app` (`cargo test -p tcggym-app --features cards ready_made -- --ignored`) with `TCGGYM_RULES_DIR` and `TCGGYM_CARDS_DIR` set to the two checkouts, and optionally `TCGGYM_CARD_PACKAGE` set to the built tar. It loads the combined game and checks each deck's allowed formats against `deck-formats.json` in the card list checkout.
 
@@ -20,11 +20,11 @@ Card list 1.1.0 needs app 0.3.3 (`min_engine` 0.3.3) for the new starter deck ca
 
 A game combines the rules with one card list version. Its pack version names both, for example `0.1.1+cards.1.0.0`. Saves, replays and rooms keep the version they started with. If a room needs a card list version the app lacks, it fetches that exact version from its signed feed (`releases/download/v<version>/onepiece-cards.json`) and keeps it. Preview cards play only with beta rules in the Preview format. A card list that needs newer rules than the installed ones waits until those rules arrive.
 
-Without a card list, for example on a first launch offline, the two practice decks of invented cards still work. The One Piece hub and Settings say: “The One Piece card list isn't installed yet. You can play the practice decks. It's added automatically when you're online.”
+Without a card list, for example on a first launch offline, the two practice decks of invented cards still work. The One Piece hub and Game settings say: “The One Piece card list isn't installed yet. You can play the practice decks. It's added automatically when you're online.”
 
 ### Community card source
 
-Under the advanced settings, a player can load a card package from a local `.tar` file or an `https://` link to one. It's loaded once on request and never updated automatically. TCGgym checks only its format and contents, not who made it, and the app marks it “Community card source, not verified by TCGgym”. It is stored apart from official card lists in `card-community/`. While it's set, new games use it, with pack version `<rules>+community.<first 12 hex digits of its SHA-256>`. Removing it returns new games to the official card list. The hosted room server never uses a community source.
+With the advanced panel enabled, under **One Piece → Game settings → Community card source**, a player can load a card package from a local `.tar` file or an `https://` link to one. It's loaded once on request and never updated automatically. TCGgym checks only its format and contents, not who made it, and the app marks it “Community card source, not verified by TCGgym”. It is stored apart from official card lists in `card-community/`. While it's set, new games use it, with pack version `<rules>+community.<first 12 hex digits of its SHA-256>`. Removing it returns new games to the official card list. The hosted room server never uses a community source.
 
 ### Publish a card list release
 
@@ -43,7 +43,7 @@ The hosted room server loads the same signed card list releases from `TCGGYM_CAR
 
 ## Card pictures
 
-In the installed app, open Settings, sign in and accept the current agreement. Then choose **Add One Piece pictures** in Settings or the One Piece game hub. No invitation is needed: any signed-in account that accepted the current agreement and isn't blocked or banned can download them. Each account can start up to 10 downloads a day. After that the app says “Too many downloads today. Try again tomorrow.”
+In the installed app, open Settings, sign in and accept the current agreement. Then choose **Add One Piece pictures** under **One Piece → Game settings → Card pictures → Manage** or in the One Piece game hub. No invitation is needed: any signed-in account that accepted the current agreement and isn't blocked or banned can download them. Each account can start up to 10 downloads a day. After that the app says “Too many downloads today. Try again tomorrow.”
 
 The newest valid picture release is shown for cards from any card list version. Pictures never change a game's identity. Installed pictures work after sign-out and without a network. Each version is kept under `card-pictures/<version>/`. **Remove pictures** removes `card-pictures/` only. Saves, decks, personal art and the card list stay.
 

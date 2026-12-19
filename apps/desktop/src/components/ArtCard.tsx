@@ -1,7 +1,7 @@
 import { ArtLibrary } from "./ArtLibrary.tsx";
 import { useEffect, useRef, useState } from "react";
 import { useArt, useVisiblePack, useServices, useSettings } from "../app/context.tsx";
-import { Button, Card, ErrorNote } from "./Ui.tsx";
+import { Button, ErrorNote } from "./Ui.tsx";
 
 /** The question before anything is downloaded. Focus goes to "Cancel" (the safe answer); Escape cancels; Tab stays inside. */
 function ConfirmBox({ title, source, notice, folder, again, count, onYes, onNo }: { title: string; source: string; notice: string | null; folder: string; again: boolean; count: number; onYes: () => void; onNo: () => void }) {
@@ -53,7 +53,7 @@ function ConfirmBox({ title, source, notice, folder, again, count, onYes, onNo }
   );
 }
 
-/** Settings > Card art: get the pictures with one click (when the pack names a source), or use your own folder. */
+/** Game settings > Card art: get the pictures with one click (when the pack names a source), or use your own folder. */
 export function ArtCard() {
   const { settings, platform, art } = useServices();
   const pack = useVisiblePack();
@@ -81,7 +81,8 @@ export function ArtCard() {
   const ready = outcome ? outcome.downloaded + outcome.skipped : 0;
 
   return (
-    <Card title="Card art">
+    <details className="game-options" open={!!source || undefined}>
+      <summary>Card art <span className="gym-sub">{platform.art?.library ? "Library and personal folder" : "Personal folder"}</span></summary>
       {platform.art?.library && <ArtLibrary />}
       {!platform.art ? (
         <p className="mb-2 text-sm text-muted">Getting card art needs the desktop app.</p>
@@ -175,6 +176,6 @@ export function ArtCard() {
       </div>
       </details>
       {asking && source && <ConfirmBox title={asking.again ? "Download the card art again?" : "Get the card art?"} source={source.title} notice={source.notice ?? null} folder={folder} again={asking.again} count={pack?.cards.length ?? 0} onYes={() => go(asking.again)} onNo={() => setAsking(null)} />}
-    </Card>
+    </details>
   );
 }

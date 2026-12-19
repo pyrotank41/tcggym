@@ -1636,12 +1636,12 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
     const part = (name: LayoutSection): ReactNode => (
       sharedPlaymat && name === "log" ? <div className="shared-log" key={name}>{slots?.log}</div> :
       name === "opponent_hand" ? renderOpponentHand() : name === "hand" ? renderYourHand() :
-        <Fragment key={name}>{(name === "preview" && selection) || slots?.[name] || null}</Fragment>
+        <Fragment key={name}>{(!sharedPlaymat && name === "preview" && selection) || slots?.[name] || null}</Fragment>
     );
     const cols = natural
       ? [left.length > 0 ? `${natural.left}px` : null, `${natural.matW}px`, showRight ? `${natural.right}px` : null].filter(Boolean).join(" ")
       : [left.length > 0 ? "var(--bar-left)" : null, "minmax(0, 1fr)", showRight ? "var(--bar-right)" : null].filter(Boolean).join(" ");
-    const pageStyle: CSSProperties = natural ? { gridTemplateColumns: cols, columnGap: natural.gap, justifyContent: "center", "--cw": `${natural.cw}px`, "--ch": `${natural.ch}px` } as CSSProperties : { gridTemplateColumns: cols };
+    const pageStyle: CSSProperties = natural ? { gridTemplateColumns: cols, columnGap: natural.gap, justifyContent: "center", "--mat-gap": `${natural.gap}px`, "--cw": `${natural.cw}px`, "--ch": `${natural.ch}px` } as CSSProperties : { gridTemplateColumns: cols };
     return (
       <div ref={pageEl} className={`page ${natural ? "page-natural" : ""} ${sharedPlaymat ? "page-shared" : ""}`} style={frosted ? { ...pageStyle, ...glassStyle(glass) } : pageStyle} data-glass={frosted || undefined} data-card-depth={cardDepth} data-page="true" data-touch-table={touchOn || undefined}>
         <TableBackdrop glass={frosted} />
@@ -1665,7 +1665,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
           {sideTurn && !sharedPlaymat && tableStatus}
           {sharedPlaymat ? <>
             {slots?.session ?? <div />}
-            <div className="shared-turn">{tableStatus}{part("prompt")}{part("controls")}</div>
+            <div className="shared-turn">{selection}{tableStatus}{part("prompt")}{part("controls")}</div>
           </> : <>{right.map(part)}{fallback}</>}
         </aside>}
         {animations}

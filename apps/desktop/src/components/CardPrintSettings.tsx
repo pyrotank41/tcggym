@@ -96,7 +96,7 @@ function PrintRow({ slot }: { slot: "donFront" | "donPrint" | "backPrint" }) {
   </fieldset>;
 }
 
-export function CardPrintSettings() {
+export function CardPrintSettings({ onePiece = true }: { onePiece?: boolean }) {
   const { settings } = useServices();
   const depth = useSettings(s => s.cardDepth);
   const back = useSettings(s => s.backPrint);
@@ -116,9 +116,11 @@ export function CardPrintSettings() {
     {depth === "3d" && <p className="mt-2 text-xs text-muted">
       Decks get thinner as you draw. Turn on card animations to lift and tilt cards on hover.
     </p>}
-    <PrintRow slot="donFront" />
-    <p className="mt-2 text-xs text-muted">Your picture fills the art area above Your Turn +1000.</p>
-    <PrintRow slot="donPrint" />
+    {onePiece && <>
+      <PrintRow slot="donFront" />
+      <p className="mt-2 text-xs text-muted">Your picture fills the art area above Your Turn +1000.</p>
+      <PrintRow slot="donPrint" />
+    </>}
     <PrintRow slot="backPrint" />
     <p className="mt-3 text-sm text-muted">Pictures stay on this Mac. Choose a PNG, JPEG or WebP up to 5 MB. We crop from the center to fit the card.</p>
   </>;

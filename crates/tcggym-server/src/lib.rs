@@ -47,6 +47,7 @@ pub enum Deck {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Programs,
+    OnlinePrograms,
     ProgramInvites,
     SetInviteStatus {
         code: String,
@@ -79,6 +80,10 @@ enum Request {
         revision: u64,
     },
     Enter {
+        // Only the creator of a named invitation reports the app version.
+        // Manifest.engine identifies compatible rules across multiple releases.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_version: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         requested_program: Option<String>,
         #[serde(default)]
@@ -346,8 +351,19 @@ pub enum UpdateComponent {
     Rules,
 }
 
+/// A sentence on the recipient's timeline. No card handles or raw choices.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MatchLine {
+    pub revision: u64,
+    pub seat: usize,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoomStatus {
+    // Position is strict in older clients. Status accepts extensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_log: Option<Vec<MatchLine>>,
     #[serde(default)]
     pub chat_enabled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -381,7 +397,7 @@ pub struct Timeout {
 }
 
 /// The engine identity each app version sends to online rooms: (app, without resource variants,
-/// with resource variants). 0.2.0 to 0.3.3 play games without resource variants exactly like the
+/// with resource variants). 0.2.0 to 0.3.4 play games without resource variants exactly like the
 /// 0.1.40 referee (same moves, views and record hashes), so they keep its identity, including
 /// recovery. Games with resource variants (beta formats such as Double DON!!) play the same from
 /// 0.2.3 on, so later versions keep the 0.2.3 identity and meet 0.2.3 players and the beta referee.
@@ -400,6 +416,7 @@ const WIRE_ENGINES: &[(&str, &str, &str)] = &[
     // and apps before 0.3.3 refuse that card list, so every game they can play still plays the same.
     ("0.3.2", "0.1.40", "0.2.3"),
     ("0.3.3", "0.1.40", "0.2.3"),
+    ("0.3.4", "0.1.40", "0.2.3"),
 ];
 
 fn wire_engine(version: &str, resource_variants: bool) -> &str {
@@ -565,6 +582,12 @@ impl Seat {
         with_access(&client, &endpoint, Request::Programs, Some(access)).await
     }
 
+    /// Registered programs that checked for invitations in the last 30 seconds.
+    pub async fn online_programs(address: &str, access: &str) -> Result<Vec<String>, String> {
+        let (client, endpoint) = connection(address)?;
+        with_access(&client, &endpoint, Request::OnlinePrograms, Some(access)).await
+    }
+
     pub async fn program_invites(
         address: &str,
         access: &str,
@@ -701,6 +724,7 @@ impl Seat {
             &client,
             &endpoint,
             Request::Enter {
+                app_version: targeted.then(|| env!("CARGO_PKG_VERSION").into()),
                 requested_program: options.requested_program,
                 has_program_seat: options.has_program_seat,
                 post_game_reveal: options.post_game_reveal,
@@ -1080,6 +1104,7 @@ mod endpoint_tests {
         );
         for app in [
             "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.3.0", "0.3.1", "0.3.2", "0.3.3",
+            "0.3.4",
         ] {
             assert_eq!(wire_engine(app, false), "0.1.40");
         }
@@ -1093,6 +1118,7 @@ mod endpoint_tests {
         assert_eq!(wire_engine("0.3.1", true), "0.2.3");
         assert_eq!(wire_engine("0.3.2", true), "0.2.3");
         assert_eq!(wire_engine("0.3.3", true), "0.2.3");
+        assert_eq!(wire_engine("0.3.4", true), "0.2.3");
         assert_eq!(wire_engine("9.9.9", false), "9.9.9");
         assert_eq!(wire_engine("9.9.9", true), "9.9.9");
     }

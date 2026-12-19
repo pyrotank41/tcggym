@@ -18,8 +18,8 @@ function readBytes(f: Blob): Promise<Uint8Array> {
   });
 }
 
-/** Settings > Board: the table background (original presets or the player's own picture) and which way the opponent's side faces. */
-export function BoardLookSettings() {
+/** Game settings > Board: the table background (original presets or the player's own picture) and which way the opponent's side faces. */
+export function BoardLookSettings({ onePiece = true }: { onePiece?: boolean }) {
   const { settings } = useServices();
   const set = settings.getState().set;
   const bg = useSettings((s) => s.tableBackground);
@@ -48,7 +48,7 @@ export function BoardLookSettings() {
   };
 
   return (
-    <div data-testid="board-look" className="mt-3 border-t border-line pt-3">
+    <div data-testid="board-look">
       <fieldset className="mb-3">
         <legend className="mb-1 text-sm font-semibold">Background</legend>
         <div role="radiogroup" aria-label="Background" className="flex flex-wrap gap-2">
@@ -97,7 +97,7 @@ export function BoardLookSettings() {
           <span>{dim}%</span>
         </label>
       </fieldset>
-      <GlassSettings />
+      <GlassSettings onePiece={onePiece} />
       <label className="flex items-center gap-3 text-sm">
         Opponent's side
         <select className="rounded-md border border-line bg-surface px-2 py-1.5" value={side} onChange={(e) => set({ opponentSide: e.target.value as OpponentSide })} aria-label="Opponent's side">
@@ -114,7 +114,7 @@ export function BoardLookSettings() {
   );
 }
 
-function GlassSettings() {
+function GlassSettings({ onePiece }: { onePiece: boolean }) {
   const { settings } = useServices();
   const glass = useSettings(s => s.glass);
   const bg = useSettings(s => s.tableBackground);
@@ -138,7 +138,7 @@ function GlassSettings() {
     <div aria-hidden="true" className="glass-preview" data-glass={active || undefined} style={{ background, ...glassStyle(glass) }}>
       <div className="glass-sample-mat">
         <div><CardBack size="fill" /></div>
-        <div><DonFront /></div>
+        <div>{onePiece ? <DonFront /> : <CardBack size="fill" />}</div>
         <div />
       </div>
       <div className="glass-sample-panel"><strong>Your turn</strong><span>Main phase</span></div>

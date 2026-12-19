@@ -79,6 +79,7 @@ describe("single game qualifying overtime", () => {
     const choose = vi.spyOn(c, "chooseHub"), concede = vi.spyOn(c, "concede");
     const read = createGameStore(c, () => 0, undefined, undefined, () => timer).getState;
     await read().startHub(req);
+    expect(read().visibleFrames()).toEqual([]);
     await vi.advanceTimersByTimeAsync(1800000);
     expect(read().clock?.round?.zero).toBe(1);
     read().pause();
@@ -89,6 +90,9 @@ describe("single game qualifying overtime", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(read().snapshot?.status).toBe("over");
     expect(read().roundResult?.cutoff).toBe("Five minutes elapsed");
+    const frames = read().visibleFrames();
+    expect(frames.at(-1)?.observation).toBe(read().snapshot!.observation);
+    expect(frames.every(frame => frame.observation.view.viewer === read().snapshot!.human_seat)).toBe(true);
     expect(clockAt(read().clock!, performance.now()).elapsed).toBe(2100000);
     await read().choose({ type: "end-phase" });
     expect(choose).not.toHaveBeenCalled();

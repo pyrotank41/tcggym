@@ -1,4 +1,3 @@
-import { OnePieceCards, cardAccess } from "./OnePieceCards.tsx";
 import { useEffect, useRef, useState } from "react";
 import { Button, Card, ErrorNote } from "./Ui.tsx";
 
@@ -92,7 +91,6 @@ export function AccountCard({ account, methods, email: emailSignIn = false }: { 
   return <Card title="TCGgym account">
     <div className="flex flex-col gap-3 text-sm">
       <ErrorNote message={error} />
-      <OnePieceCards access={busy ? "unknown" : cardAccess(status)} noticed={status?.card_notice} />
       {(busy || (status === null && !ways)) && <p role="status">{busy === "discord" ? "Continue in your browser, then return here." : "Checking your account…"}</p>}
       {busy === "discord" && <Button onClick={() => void account({ type: "cancel" }).catch(() => setError("Could not cancel sign-in."))}>Cancel</Button>}
       {status === null && !busy && ways && <>
@@ -137,7 +135,7 @@ export function AccountCard({ account, methods, email: emailSignIn = false }: { 
           <Button kind="primary" disabled={!confirmed || !!busy} onClick={() => void run({ type: "accept", ...versions, confirmed })}>Accept and continue</Button>
         </> : <p>{status.online ? "Online access enabled." : status.blocked ?
           "This account can't play online. Write to contact@tcggym.org if you think this is a mistake." :
-          "Online play isn't available right now. Use Refresh account to check again."}{status.one_piece && " One Piece card pictures available."}</p>}
+          "Online play isn't available right now. Use Refresh account to check again."}</p>}
       </>}
       {!busy && (status !== null || error) && <div className="flex flex-wrap gap-2">
         <Button onClick={() => void run({ type: "status" })}>Refresh account</Button>

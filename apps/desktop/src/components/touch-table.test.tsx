@@ -145,6 +145,19 @@ const handCard = (name: RegExp) => within(screen.getByRole("group", { name: /You
 describe("touch: play and select from the cards (coarse pointer)", () => {
   const play: Choice = { type: "play", action: 0, card: 101 };
   const coarse = () => mockPointer();
+  it("keeps the shared log in place while tapping a hand card opens controls on the right", async () => {
+    coarse();
+    const view = await position([play, { ...play, action: 1 }, { type: "end-phase" }]);
+    const { container } = renderWith(<Table sharedPlaymat view={view} pack={{ ...pack, game: "onepiece" }}
+      onChoose={vi.fn()} slots={{ log: <span>Match log</span> }} />);
+    const log = screen.getByText("Match log");
+    await tapOn(container.querySelector('[data-card-handle="101"]')!);
+    expect(sidebar().querySelector("[data-card-panel]")).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Left bar" })).toContainElement(log);
+    await tapOn(container.querySelector(".board")!);
+    expect(sidebar().querySelector("[data-card-panel]")).toBeNull();
+    expect(log).toBeInTheDocument();
+  });
   it("plays a card in one tap when the engine offers one way", async () => {
     coarse();
     const view = await position([play, { type: "end-phase" }]);

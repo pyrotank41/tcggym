@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { Sheet } from "../components/Sheet.tsx";
 import { ActionHistory, MatchPause } from "../components/MatchPause.tsx";
 import { OnlineRoom } from "./OnlineRoom.tsx";
 import { clockText, roomMinutes } from "../lib/matchTimer.ts";
@@ -33,25 +35,21 @@ function replayNote(file: string): string {
   return /[\\/]/.test(file) ? `Replay written to ${file}.` : "Replay saved. Find it under Replays.";
 }
 
-function resultLine(o: Outcome, seat: number) {
-  const how = o.reason.kind === "timeout" ? `Time ran out · ${o.reason.cutoff} · ${o.reason.comparison}` :
-    o.reason.kind === "counter-loss"
-      ? `a player's ${o.reason.counter} ran out`
-      : o.reason.kind === "deck-out"
-        ? "a player could not draw"
-        : o.reason.kind === "turn-limit"
-          ? "the turn limit was reached"
-          : o.reason.kind === "damage-out"
-            ? "a player was hit with nothing left to lose"
-            : o.reason.kind === "loop"
-              ? "effects kept triggering each other without end"
-              : o.reason.kind === "effect"
-                ? "a card's effect decided the game"
-                : o.reason.kind === "score"
-                  ? "a player reached the target score"
-                  : o.winner === seat ? "your opponent conceded" : "you conceded";
-  if (o.winner === null) return { head: o.reason.kind === "timeout" ? "Time ran out. No winner." : "The game is a draw.", how };
-  return o.winner === seat ? { head: "You win!", how } : { head: o.reason.kind === "conceded" ? "You conceded." : "You lose.", how };
+function resultReason({ reason, winner, conceded_by }: Outcome, seat: number, onePiece: boolean) {
+  switch (reason.kind) {
+    case "conceded":
+      if (winner === null && conceded_by === undefined) return "A player conceded";
+      return (conceded_by !== undefined ? conceded_by === seat : winner !== seat) ? "You conceded" : "Your opponent conceded";
+    case "abandoned": return winner === null ? "The game was abandoned" : winner === seat ? "Your opponent left" : "You left";
+    case "timeout": return "Time ran out";
+    case "counter-loss": return `${reason.counter} reached zero`;
+    case "deck-out": return "A player ran out of cards to draw";
+    case "turn-limit": return "The turn limit was reached";
+    case "damage-out": return onePiece ? "Damage with no Life cards left" : "Damage with no cards left to lose";
+    case "loop": return "Effects kept triggering each other";
+    case "effect": return "A card effect decided the game";
+    case "score": return "The final score decided the game";
+  }
 }
 
 export function GameScreen() {
@@ -103,6 +101,8 @@ function VisibleGame() {
   const snapshot = useGame(s => s.review?.snapshot ?? s.snapshot);
   const pack = useGame((s) => s.pack);
   const roundResult = useGame(s => s.roundResult);
+  const appMatch = useGame(s => s.appMatch);
+  const [resultClosed, setResultClosed] = useState(false);
   const allowUndo = useGame(s => s.allowUndo);
   const fullLog = useGame(s => s.log);
   const log = review ? fullLog.slice(0, review.logLength) : fullLog;
@@ -142,7 +142,7 @@ function VisibleGame() {
     return () => { stopped = true; clearTimeout(timer); };
   }, [game, room, every]);
 
-  useEffect(() => { if (review) setMatchOpen(false); }, [review]);
+  useEffect(() => { if (review || status === "over") setMatchOpen(false); }, [review, status]);
   const [skip, setSkip] = useState<{ view: View; choice: Choice; action: string } | null>(null);
   // Every input path (including All moves and its number keys) comes here.
   // A confirmation only applies to the exact position that opened it.
@@ -208,7 +208,7 @@ function VisibleGame() {
   if (nextRoom) return <main className="mx-auto max-w-xl p-6">
     <OnlineRoom pack={pack} rematch={{ room: nextRoom, deck: snapshot.observation.decks[view.viewer] ?? "", back: () => setNextRoom(null) }} />
   </main>;
-  const onlineRematch = snapshot.online && client.rematchRoom && !snapshot.online.programs?.some(Boolean) && <Button disabled={joining} onClick={async () => {
+  const onlineRematch = snapshot.online && !appMatch && client.rematchRoom && !snapshot.online.programs?.some(Boolean) && <Button disabled={joining} onClick={async () => {
     setJoining(true);
     try { setNextRoom(await client.rematchRoom!(snapshot.game_id)); }
     catch (e) { game.setState({ error: String(e) }); }
@@ -225,12 +225,13 @@ function VisibleGame() {
   const readyText = friend ? `Player ${view.viewer + 1} to act` : opponent ?? "Your move";
   const thinkingText = opponent ? `${opponent} is thinking…` : "Opponent is thinking...";
   const program = snapshot.online?.programs?.[1 - view.viewer];
+  const programName = appMatch?.name ?? (program && `${program.program_name} · ${program.level}`);
   const onlineClock = snapshot.online?.clock;
   const minutes = pack.layout && pack.game === "onepiece" ? 0 : roomMinutes(onlineClock?.timer);
   const overtime = onlineClock?.overtime_turn != null;
   const time = onlineClock && minutes ? `${overtime ? "Extra " : ""}${clockText((minutes + (overtime ? 5 : 0)) * 60000 - onlineClock.elapsed_ms, true)}${onlineClock.paused ? " · Reconnecting" : ""}` : null;
   const statusText = [over ? "Game over" : snapshot.status === "your-move" ? readyText : thinkingText,
-    program && `${program.program_name} · ${program.level}`, time].filter(Boolean).join(" · ");
+    programName, time].filter(Boolean).join(" · ");
   const mat = !!pack.layout;
   const shared = mat && pack.game === "onepiece" && view.players.length === 2;
   const endPhase = !over && snapshot.status === "your-move" && !view.prompt && view.legal_choices.some((c) => c.type === "end-phase") ? () => choose({ type: "end-phase" }) : null;
@@ -240,43 +241,62 @@ function VisibleGame() {
     if (path) await game.getState().exportReplay(path);
   };
   const watch = async () => {
-    if (snapshot.online) {
-      if (await replay.getState().openRoom(snapshot, pack)) void nav({ to: "/replay" });
-      else game.setState({ error: replay.getState().error });
+    if (snapshot.online || roundResult) {
+      const result = roundResult ? {
+        winner: roundResult.winner, turn: view.turn, decks: [],
+        reason: { kind: "timeout" as const, cutoff: roundResult.cutoff, comparison: roundResult.reason },
+      } : outcome;
+      const opened = snapshot.online && await replay.getState().openRoom(snapshot, pack);
+      if (game.getState().snapshot !== snapshot) return;
+      if (opened || await replay.getState().openVisible(game.getState().visibleFrames(), pack, result)) {
+        void nav({ to: "/replay" });
+      } else game.setState({ error: replay.getState().error ?? "Replay unavailable." });
       return;
     }
     const id = await game.getState().exportReplay();
-    if (id && (await replay.getState().open({ kind: "saved", id }))) void nav({ to: "/replay" });
+    if (!id || game.getState().snapshot !== snapshot) return;
+    const opened = await replay.getState().open({ kind: "saved", id });
+    if (game.getState().snapshot !== snapshot) return;
+    if (opened) void nav({ to: "/replay" });
+    else game.setState({ error: replay.getState().error });
   };
   const leave = async () => {
-    if (await game.getState().tryLeave() === "left") void nav({ to: back });
+    // A closed referee must not delay leaving a finished board.
+    if (over) {
+      void game.getState().leave();
+      void nav({ to: "/hub" });
+    } else if (await game.getState().tryLeave() === "left") void nav({ to: back });
   };
   const rematch = () => game.getState().rematch();
 
-  const resultBox = (outcome: NonNullable<typeof snapshot.outcome>) => (
-        <section role="dialog" aria-modal="false" aria-label="Game result" className={`rounded-xl border-2 border-accent bg-surface p-4 shadow-lg ${mat ? "absolute left-1/2 top-1/2 z-50 w-[min(560px,90%)] -translate-x-1/2 -translate-y-1/2" : ""}`}>
-          <h2 className="text-2xl font-semibold">{friend && outcome.winner !== null ? `Player ${outcome.winner + 1} wins!` : resultLine(outcome, view.viewer).head}</h2>
-          <p className="text-muted">
-            {resultLine(outcome, view.viewer).how}; turn {outcome.turn}. {!snapshot.online && <>Decks: {outcome.decks.join(" vs ")}.</>}
-          </p>
-          {outcome.seed && <p className="mt-1 text-sm">
-            Seed for this game: <code className="rounded bg-surface2 px-1.5 py-0.5">{outcome.seed}</code> <span className="text-muted">(use it in the advanced panel to replay the same deal)</span>
-          </p>}
-          <div className="mt-3 flex flex-wrap gap-2">
-            {onlineRematch}
-            {!snapshot.online && <><Button kind="primary" onClick={rematch}>
-              Rematch
-            </Button>
-            <Button onClick={exportReplay} disabled={!platform.native}>Export replay</Button></>}
-            <FinalCards piles={snapshot.final_zones} reveal={snapshot.post_game_reveal} viewer={view.viewer} pack={pack} />
-            <Button onClick={watch}>Watch replay</Button>
-            <Button onClick={leave}>
-              {snapshot.hub || snapshot.online ? "Back to hub" : "Back to Home"}
-            </Button>
-          </div>
-          {replayFile && <p role="status" className="mt-2 text-sm text-good">{replayNote(replayFile)}</p>}
-        </section>
-  );
+  const result = roundResult ?? outcome;
+  const title = !result || result.winner === null ? "Draw" : result.winner === view.viewer ? "You win" : "You lose";
+  const resultBox = over && result && !resultClosed && createPortal(
+    <Sheet title={title} className="match-result" onClose={() => setResultClosed(true)}
+      actions={<>
+        <Button onClick={leave}>Back to Play</Button>
+        <Button kind="primary" onClick={watch}>Watch replay</Button>
+      </>}>
+      <p className="text-muted">{roundResult ? `${roundResult.cutoff} · ${roundResult.reason}` :
+        outcome && resultReason(outcome, view.viewer, pack.game === "onepiece")}</p>
+      {appMatch && <button type="button" className="play-again" onClick={() => {
+        void game.getState().leave();
+        void nav({ to: "/play/$mode", params: { mode: "app" }, search: { program: appMatch.id }, state: { playAgain: appMatch } });
+      }}>Play {appMatch.name} again</button>}
+      <ErrorNote message={error} onClose={() => game.getState().clearError()} />
+    </Sheet>, document.body);
+
+  const finishedActions = <>
+    <Button onClick={leave}>Back to Play</Button>
+    <Button onClick={() => { setMatchOpen(false); setResultClosed(false); }}>Show result</Button>
+    {!roundResult && <>
+      {onlineRematch}
+      {!snapshot.online && <Button disabled={busy} onClick={rematch}>Rematch</Button>}
+      {!snapshot.online && platform.native && <Button onClick={exportReplay}>Export replay</Button>}
+      <FinalCards piles={snapshot.final_zones} reveal={snapshot.post_game_reveal} viewer={view.viewer} pack={pack} />
+      {!snapshot.online && outcome?.seed && <p className="break-words text-xs text-muted">Deal {outcome.seed}</p>}
+    </>}
+  </>;
   const live = !review && !over && snapshot.status === "your-move" && !busy;
   const sessionButtons = (
     <section key="session" aria-label="Game" className="flex shrink-0 flex-col gap-1.5">
@@ -306,20 +326,20 @@ function VisibleGame() {
       {savedAs && <p role="status" className="text-xs text-good">Saved as {savedAs}. Resume it from Home.</p>}
     </section>
   );
-  const matchControls = shared && !roundResult && (!over || (platform.native && !snapshot.online)) ? (
-    <div className="match-strip">
+  const matchControls = (
+    <div className="match-strip" data-open-above={over && !shared || undefined}>
       <section ref={matchControlsRef} aria-label="Match" className="match-controls">
         {canPause(snapshot) && <MatchPause leave={leave} />}
         {!review && <>
           <button ref={matchToggle} type="button" className="match-toggle" aria-controls={matchMenuId} aria-expanded={matchOpen}
-            onClick={() => setMatchOpen((open) => !open)}>{over ? "Replay options" : "Match menu"}</button>
+            onClick={() => setMatchOpen((open) => !open)}>Match menu</button>
           <div id={matchMenuId} hidden={!matchOpen} className="match-menu" role="group" aria-label="Match actions">
             {!over && <>
               {snapshot.online ? null : allowUndo ? <Button onClick={() => { setMatchOpen(false); game.getState().pause(); }}>Review options</Button> :
                 <Button disabled={busy} onClick={() => { setMatchOpen(false); matchToggle.current?.focus(); void game.getState().save(); }}>Save game</Button>}
               <Button disabled={busy} onClick={() => { setMatchOpen(false); concedeDialog.current?.showModal(); }}>Concede…</Button>
             </>}
-            {over && platform.native && !snapshot.online && <Button onClick={exportReplay}>Export replay</Button>}
+            {over && finishedActions}
             {!over && <Button onClick={leave}>Leave game</Button>}
             {replayFile && <p role="status" className="text-xs text-good">{replayNote(replayFile)}</p>}
           </div>
@@ -337,7 +357,7 @@ function VisibleGame() {
       </section>
       {allowUndo && !over && <ActionHistory />}
     </div>
-  ) : <div />;
+  );
   const restedGift = boardRestedGift(view, pack);
   const confirmSkip = confirmEffectSkip && live && skip?.view === view && <ConfirmSkip
     action={skip.action} ability={currentAbility(view, pack, snapshot.observation.pending)}
@@ -374,26 +394,6 @@ function VisibleGame() {
       {moves}
       {endButton}
       {shared && savedAs && <p role="status" className="text-xs text-good">Saved as {savedAs}.</p>}
-      {shared && roundResult && <>
-        <section className="prompt-box" role="status">
-          <h2>{roundResult.winner === null ? "Draw" : friend ? "Player " + (roundResult.winner + 1) + " wins" :
-            roundResult.winner === view.viewer ? "You win!" : "Opponent wins"}</h2>
-          <p>{roundResult.cutoff}</p>
-          <p>{roundResult.reason}</p>
-        </section>
-        <Button kind="primary" disabled={busy} onClick={leave}>Back to game hub</Button>
-      </>}
-      {shared && over && !roundResult && <>
-        {outcome && <p className="text-sm font-semibold" role="status">
-          {friend && outcome.winner !== null ? `Player ${outcome.winner + 1} wins!` : resultLine(outcome, view.viewer).head}
-        </p>}
-        {outcome?.reason.kind === "timeout" && <p>{resultLine(outcome, view.viewer).how}</p>}
-        {onlineRematch}
-        {!snapshot.online && <Button kind="primary" className="end-btn" disabled={busy} onClick={rematch}>Rematch</Button>}
-        <FinalCards piles={snapshot.final_zones} reveal={snapshot.post_game_reveal} viewer={view.viewer} pack={pack} />
-        <Button onClick={watch}>Watch replay</Button>
-        <Button onClick={leave}>{snapshot.online ? "Back to hub" : snapshot.hub ? "Change decks" : "Back to Home"}</Button>
-      </>}
     </section>
   );
   const turn = <TurnLine over={over} view={view} pack={pack} status={review ? "" : statusText} canAct={live} pending={snapshot.observation.pending} ending={snapshot.observation.ending ?? false} />;
@@ -410,26 +410,16 @@ function VisibleGame() {
           scope={String(snapshot.game_id)}
           outcome={outcome}
           rulesMarkdown={pack.rules_markdown ?? ""}
-          status={[program && `${program.program_name} · ${program.level}`, time].filter(Boolean).join(" · ") || undefined}
+          status={[programName, time].filter(Boolean).join(" · ") || undefined}
           side={<>
             <ErrorNote message={error} onClose={() => game.getState().clearError()} />
             {error && snapshot.online && !over && <Button disabled={busy} onClick={() => void game.getState().reconnect()}>Reconnect to match</Button>}
             <LogPanel log={log} {...chat} viewer={view.viewer} pack={pack} collapsible />
-            {over ? <section aria-label="Game" className="flex shrink-0 flex-col gap-1.5">
-              {onlineRematch}
-              {!snapshot.online && <Button kind="primary" disabled={busy} onClick={rematch}>Rematch</Button>}
-              <Button onClick={watch}>Watch replay</Button>
-              <Button onClick={leave}>{back === "/hub" ? "Back to hub" : "Back to Home"}</Button>
-              {replayFile && <p role="status" className="text-xs text-good">{replayNote(replayFile)}</p>}
-            </section> : sessionButtons}
+            {over ? matchControls : sessionButtons}
           </>}
-          matchEnd={<>
-            {onlineRematch}
-            {!snapshot.online && <Button kind="primary" disabled={busy} onClick={rematch}>Rematch</Button>}
-            {!snapshot.online && platform.native && <Button onClick={exportReplay}>Export replay</Button>}
-            <Button onClick={watch}>Watch replay</Button>
-          </>}
+          deferFinalScore
         />
+        {resultBox}
       </main>
     );
   }
@@ -466,11 +456,11 @@ function VisibleGame() {
                   preview: <PreviewPanel key="preview" card={shared && previewed ? { info: previewed.info, id: previewed.id } : previewed} pack={pack} stacked emptyHint={touch ? "Hold a card to read it." : ""} enlargeHint={!touch} />,
                   prompt,
                   controls,
-                  session: shared ? matchControls : sessionButtons,
+                  session: shared || over ? matchControls : sessionButtons,
                 }}
               />
             </div>
-            {!shared && over && outcome && resultBox(outcome)}
+            {resultBox}
           </div>
         </main>
       </PreviewContext.Provider>
@@ -497,10 +487,10 @@ function VisibleGame() {
           <div className="flex min-h-[7rem] flex-1 flex-col overflow-hidden">
             <LogPanel log={log} {...chat} viewer={view.viewer} pack={pack} />
           </div>
-          {sessionButtons}
+          {over ? matchControls : sessionButtons}
         </aside>
       </div>
-      {over && outcome && resultBox(outcome)}
+      {resultBox}
     </div>
     </PreviewContext.Provider>
   );

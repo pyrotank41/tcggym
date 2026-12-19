@@ -290,17 +290,21 @@ label, summary, select { cursor: pointer; }
 .contender-card .cf-features, .contender-card .cf-id { display: none; }
 .setup-actions .bg-accent { font-size: 18px; }
 .room-page > section > h2 { font: 700 26px/1.15 var(--display); }
-/* The preview temporarily replaces the log in the same grid cell.
-   Keep the list mounted so a player reading older events keeps their place. */
+/* Keep the reader the size of the log, floating just inside the mat.
+   Pointer events pass through to the cards and targets underneath. */
 .page-shared > .bar-left:has(.shared-log) {
   display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  overflow: visible;
 }
-.page-shared .bar-left > :is(.shared-log, .preview-box, .touch-card) {
+.page-shared .bar-left > :is(.shared-log, .preview-box) {
   grid-area: 2 / 1; min-height: 0; min-width: 0;
 }
 .page-shared .bar-left > .empty-preview { display: none; }
-.page-shared .bar-left:has(> .preview-plate, > .touch-card) > .shared-log { visibility: hidden; }
-.page-shared .shared-log { min-height: 0; }
+.page-shared .bar-left > .preview-plate {
+  translate: calc(100% + var(--mat-gap, 10px)) 0;
+  z-index: 45; pointer-events: none; border: 1px solid var(--border); background: var(--surface);
+}
+.page-shared .shared-turn > .touch-card { flex: none; }
 .shared-log .log-open { height: 100%; min-height: 0; }
 .shared-log .log-open ol { overscroll-behavior: contain; scrollbar-width: thin; }
 .log-reveal {
@@ -694,7 +698,7 @@ label, summary, select { cursor: pointer; }
     background: #ffffff04;
     box-shadow: inset 0 0 0 1px rgb(238 229 255 / calc(.12 + var(--glass-rim) * .42));
   }
-  [data-glass] :is(.seat-summary, .bar-left > .preview-box, .shared-turn > .turn-summary, .shared-turn > .prompt-box,
+  [data-glass] :is(.seat-summary, .shared-turn > .turn-summary, .shared-turn > .prompt-box,
                     .match-toggle, .shared-log, .glass-sample-panel) {
     border-color: transparent;
     background: var(--glass-sheen), color-mix(in srgb, var(--surface) var(--glass-panels), transparent);

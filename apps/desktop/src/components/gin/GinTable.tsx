@@ -28,6 +28,8 @@ export interface GinTableProps {
   side?: ReactNode;
   /** Buttons for the end of the match, shown with the final tally. */
   matchEnd?: ReactNode;
+  /** The game screen opens its shared result first. Keep the score available in the rail. */
+  deferFinalScore?: boolean;
   /** The final outcome of the game, if it is over. A concession ends the match without a final hand, so only this tells it. */
   outcome?: Outcome | null;
   /** The pack's rules text (Markdown); it enables the "How to play" panel over the table. */
@@ -37,7 +39,7 @@ export interface GinTableProps {
 const KIND_LABEL = { set: "Set", run: "Run", deadwood: "Deadwood", hand: "Hand" } as const;
 
 /** The table of a two-player knock-rummy game (Gin Rummy): opponent's backs, stock and discard pile, the viewer's hand grouped by melds. */
-export function GinTable({ view, onChoose, busy = false, mode = "live", names, target = 100, scope = "table", status, side, matchEnd, outcome, rulesMarkdown }: GinTableProps) {
+export function GinTable({ view, onChoose, busy = false, mode = "live", names, target = 100, scope = "table", status, side, matchEnd, deferFinalScore, outcome, rulesMarkdown }: GinTableProps) {
   const me = view.viewer;
   const them = view.players.find((p) => p.seat !== me)?.seat ?? 1 - me;
   const canAct = !!onChoose && view.decision_maker === me && !view.result;
@@ -55,7 +57,8 @@ export function GinTable({ view, onChoose, busy = false, mode = "live", names, t
   // A replay shows a hand's summary only at the step where that hand ended; the live table shows it until it is closed.
   const [replayView, setReplayView] = useState<{ turn: number; open: boolean } | null>(null);
   const replayOpen = replayView?.turn === view.turn ? replayView.open : atHandEnd(view);
-  const [concededClosed, setConcededClosed] = useState(false);
+  const [concededClosed, setConcededClosed] = useState(!!deferFinalScore);
+  const [scoreRequested, setScoreRequested] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [notice, setNotice] = useState("");
   useEffect(() => {
@@ -63,10 +66,14 @@ export function GinTable({ view, onChoose, busy = false, mode = "live", names, t
     const t = setTimeout(() => setNotice(""), 3500);
     return () => clearTimeout(t);
   }, [notice]);
-  const showSummary = !conceded && !!finished && (mode === "replay" ? replayOpen : dismissed !== round.hand);
+  const showSummary = !conceded && !!finished && (!deferFinalScore || !view.result || scoreRequested) && (mode === "replay" ? replayOpen : dismissed !== round.hand);
   const showConceded = !!conceded && !concededClosed;
   const closeSummary = () => (mode === "replay" ? setReplayView({ turn: view.turn, open: false }) : dismiss(key, round!.hand));
-  const reopenSummary = () => (mode === "replay" ? setReplayView({ turn: view.turn, open: true }) : reopen(key));
+  const reopenSummary = () => {
+    if (view.result) setScoreRequested(true);
+    if (mode === "replay") setReplayView({ turn: view.turn, open: true });
+    else reopen(key);
+  };
 
   const dealer = dealerSeat(view);
   const hand = handNumber(view);

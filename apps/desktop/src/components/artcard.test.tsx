@@ -4,7 +4,7 @@ import { FAKE_PACK, FakeClient, type PackInfo } from "@tcggym/engine-client";
 import { describe, expect, it } from "vitest";
 import { CardFace } from "./CardFace.tsx";
 import type { ArtOutcome, ArtProgress, ArtTools } from "../stores/art.ts";
-import { renderApp, renderWith } from "../test/helpers.tsx";
+import { renderApp, renderGameSettings, renderWith } from "../test/helpers.tsx";
 import { createServices } from "../app/context.tsx";
 import { testPlatform } from "../test/helpers.tsx";
 
@@ -39,14 +39,14 @@ function fakeTools(present = 0) {
   return { tools, calls, finish: (o: ArtOutcome) => finish(o), report: (p: ArtProgress) => report(p), cancelled: () => cancelled };
 }
 
-function open(tools: ArtTools | undefined, path = "/settings", pack: PackInfo | null = withSource) {
+function open(tools: ArtTools | undefined, path = "/hub?tab=settings", pack: PackInfo | null = withSource) {
   const client = new FakeClient();
   const ui = renderApp({ path, client, platform: { art: tools } });
   if (pack) act(() => ui.services.library.setState({ pack }));
   return ui;
 }
 
-describe("Settings > Card art", () => {
+describe("Game settings > Card art", () => {
   it("shows the source and notice, asks before downloading, and nothing starts until the player says yes", async () => {
     const f = fakeTools();
     open(f.tools);
@@ -138,20 +138,22 @@ describe("Settings > Card art", () => {
   });
 
   it("keeps the own-folder option, and says so plainly when there is no source or no desktop app", async () => {
-    const ui = renderApp({ path: "/settings", platform: { art: fakeTools().tools, pickFolder: async () => "/example/art" } });
+    const ui = renderGameSettings({ art: fakeTools().tools, pickFolder: async () => "/example/art" }, FAKE_PACK);
+    await userEvent.click(await screen.findByText("Card art"));
     expect(await screen.findByText(/does not name a place to get card pictures/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Get card art" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Use my own folder" }));
     await waitFor(() => expect(ui.services.settings.getState().artFolder).toBe("/example/art"));
     ui.unmount();
-    renderApp({ path: "/settings", platform: { art: undefined, native: false } });
+    renderGameSettings({ art: undefined, native: false }, FAKE_PACK);
+    await userEvent.click(await screen.findByText("Card art"));
     expect(await screen.findByText("Getting card art needs the desktop app.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use my own folder" })).toBeDisabled();
   });
 
   it("has no unexplained jargon in what it says", async () => {
     open(fakeTools().tools);
-    const card = (await screen.findByRole("heading", { name: "Card art" })).closest("section")!;
+    const card = (await screen.findByText("Card art")).closest("details")!;
     expect(card.textContent).not.toMatch(/https|URL|template|magic|extension|HTTP/i);
   });
 });
@@ -160,9 +162,9 @@ describe("Game hub art prompt", () => {
   it("shows one line only when the pack has a source and the folder has no art", async () => {
     const f = fakeTools(0);
     const ui = open(f.tools, "/hub", withSource);
-    expect(await screen.findByTestId("art-prompt")).toHaveTextContent("Card art not downloaded yet. Get it in Settings");
-    await userEvent.click(screen.getByRole("button", { name: "Get it in Settings" }));
-    await screen.findByRole("heading", { name: "Card art" });
+    expect(await screen.findByTestId("art-prompt")).toHaveTextContent("Card art not downloaded yet. Get it in Game settings");
+    await userEvent.click(screen.getByRole("button", { name: "Get it in Game settings" }));
+    await screen.findByText("Card art");
     ui.unmount();
     // art present: no prompt
     open(fakeTools(3).tools, "/hub", withSource);

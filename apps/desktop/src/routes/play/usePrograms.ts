@@ -3,14 +3,14 @@ import type { PackInfo } from "@tcggym/engine-client";
 import { useAccount, useServices, useSettings } from "../../app/context.tsx";
 import { loadApps, showsFor, type AppListing } from "../../lib/apps.ts";
 
-export type Program = Pick<AppListing, "name" | "action" | "min_app_version" | "link_domains"> & { id: string; maker?: string };
+export type Program = Pick<AppListing, "name" | "action" | "min_app_version" | "link_domains" | "terms_url" | "homepage"> & { id: string; maker?: string };
 
 /** Only the room registry establishes identity. The reviewed directory supplies labels and links. */
 export function programsFor(ids: string[], apps: AppListing[], game: string, advanced: boolean): Program[] {
   return [...new Set(ids)].flatMap((id): Program[] => {
     const listings = apps.filter(app => app.program === id);
     const match = listings.find(app => showsFor(app, game));
-    if (match) return [{ id, name: match.name, maker: match.maker, action: match.action, min_app_version: match.min_app_version, link_domains: match.link_domains }];
+    if (match) return [{ id, name: match.name, maker: match.maker, action: match.action, min_app_version: match.min_app_version, link_domains: match.link_domains, terms_url: match.terms_url, homepage: match.homepage }];
     return advanced && !listings.length ? [{ id, name: id }] : [];
   });
 }

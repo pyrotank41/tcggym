@@ -301,6 +301,23 @@ describe("Apps", () => {
     expect(up.apps.map((a) => a.name)).toEqual(["Built-in opponent", "Example"]);
   });
 
+  it("offers Website only on listings with an approved homepage and uses the matching opener", async () => {
+    const openProgramLink = vi.fn(async () => {});
+    const openLink = vi.fn(async () => {});
+    const app = { ...listing, link_domains: ["example.org"], homepage: "https://example.org/" };
+    renderApp({ path: "/apps", platform: { openProgramLink, openLink, appsDirectory: async () => [
+      { ...app, program: "sample" }, { ...app, id: "tool", homepage: "https://tools.example.org/" },
+      { ...app, id: "wrong", homepage: "https://otherexample.org/" }, { ...listing, id: "missing" },
+    ] } });
+    const links = await screen.findAllByRole("link", { name: "Website" });
+    expect(links).toHaveLength(2);
+    await userEvent.click(links[0]!);
+    expect(openProgramLink).toHaveBeenCalledWith("sample", app.homepage);
+    expect(openLink).not.toHaveBeenCalled();
+    await userEvent.click(links[1]!);
+    expect(openLink).toHaveBeenCalledWith("https://tools.example.org/");
+  });
+
   it("starts the filter on the game you came from, opens the listing's link natively, and goes back there", async () => {
     const openLink = vi.fn(async () => {});
     const ui = renderApp({ path: "/apps?from=hub&game=onepiece", platform: { openLink,

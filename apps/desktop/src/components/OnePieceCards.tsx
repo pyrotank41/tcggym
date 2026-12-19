@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useArt, useGame, useLibrary, useServices, useUpdates } from "../app/context.tsx";
 import type { Account } from "./AccountCard.tsx";
 import type { CardDataStatus } from "../stores/art.ts";
-import { Button, Card, ErrorNote } from "./Ui.tsx";
+import { Button, ErrorNote } from "./Ui.tsx";
 
 // The card list comes with the app (public, no sign-in). Pictures follow the online-play rule:
 // signed in, current agreement accepted, not blocked or banned. No invitation is needed.
@@ -48,7 +48,7 @@ function useCardData(): CardDataStatus | null | undefined {
 
 function CardListLine({ data }: { data: CardDataStatus }) {
   if (data.community && data.problem) return <p role="status">{data.problem} New games use the official card list{data.version ? ` ${data.version}` : ""}.</p>;
-  if (data.community) return <p role="status"><strong>{COMMUNITY}</strong> · version {data.community.version}, {data.community.count.toLocaleString()} cards. Remove it in Settings → Advanced to return to the official card list.</p>;
+  if (data.community) return <p role="status"><strong>{COMMUNITY}</strong> · version {data.community.version}, {data.community.count.toLocaleString()} cards. Enable the advanced panel in app Settings, then remove it under Game settings → Community card source to return to the official card list.</p>;
   if (data.version) return <p role="status">One Piece card list {data.version} comes with the app. No sign-in needed. It updates automatically and works offline.</p>;
   return <p role="status">{NOT_INSTALLED}</p>;
 }
@@ -188,7 +188,7 @@ function CardNotice({ account, onCancel, onAccepted }: { account?: Account; onCa
   </dialog>;
 }
 
-/** Settings → Advanced: play with a card package from someone else. Loaded once, never updated, never verified. */
+/** Game settings (advanced panel): play with a card package from someone else. Loaded once, never updated, never verified. */
 export function CommunityCards() {
   const { art, platform, library } = useServices();
   const data = useCardData();
@@ -218,7 +218,8 @@ export function CommunityCards() {
     }
   }
   const blocked = busy || live || room;
-  return <Card title="Community card source">
+  return <details className="game-options">
+    <summary>Community card source</summary>
     <div className="flex flex-col gap-2 text-sm">
       <p>Play One Piece with a card package from someone else, instead of the official card list. TCGgym doesn’t check or update it, and online rooms don’t have it.</p>
       {data?.community ? <>
@@ -237,5 +238,5 @@ export function CommunityCards() {
       {(live || room) && <p>Finish your match before changing the card source.</p>}
       <ErrorNote message={error} />
     </div>
-  </Card>;
+  </details>;
 }

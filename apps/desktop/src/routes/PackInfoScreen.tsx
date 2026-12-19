@@ -166,7 +166,7 @@ export function PackInfoScreen() {
           <dt className="text-muted">Licence</dt>
           <dd>{pack.license}</dd>
           <dt className="text-muted">Card art</dt>
-          <dd>{pack.art === "own-faces" ? "our own generated faces" : `${pack.art} (uses your own art folder from Settings if you set one, otherwise our faces)`}</dd>
+          <dd>{pack.art === "own-faces" ? "our own generated faces" : `${pack.art} (uses your own art folder from Game settings if you set one, otherwise our faces)`}</dd>
           <dt className="text-muted">Players</dt>
           <dd>{pack.players}</dd>
           <dt className="text-muted">Decks</dt>

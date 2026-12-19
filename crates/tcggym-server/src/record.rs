@@ -65,6 +65,7 @@ pub struct RecordReplay {
     initial: State,
     choices: Vec<Choice>,
     pub messages: Vec<Annotation>,
+    pub match_logs: Option<[Vec<MatchLine>; 2]>,
 }
 
 impl RecordReplay {
@@ -263,6 +264,11 @@ impl PostGameRecord {
             initial,
             choices,
             messages: self.messages()?,
+            match_logs: self
+                .result
+                .get("match_logs")
+                .map(|logs| serde_json::from_value(logs.clone()).map_err(|_| BAD))
+                .transpose()?,
         })
     }
 }

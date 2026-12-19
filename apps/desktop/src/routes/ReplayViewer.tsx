@@ -81,7 +81,7 @@ export function ReplayViewer() {
         </Button>
         {info.onlineSeat !== undefined && step === info.total_steps && frame.post_game_reveal &&
           <FinalCards reveal={frame.post_game_reveal} viewer={seat} pack={pack} />}
-        {o && info.onlineSeat === undefined && info.players === 2 && (step === info.total_steps
+        {o && !info.sessionOnly && info.onlineSeat === undefined && info.players === 2 && (step === info.total_steps
           ? <FinalCards piles={frame.final_zones} viewer={seat} pack={pack} openOnMount={review} />
           : <Button onClick={() => {
               setPlaying(false);
@@ -91,7 +91,7 @@ export function ReplayViewer() {
         <input type="range" min={0} max={info.total_steps} value={step} onChange={(e) => go(Number(e.target.value))} aria-label="Move number" className="min-w-40 flex-1" />
         {elapsed !== undefined && <time className="text-sm tabular-nums" title="Time into the original match"
           dateTime={"PT" + elapsed / 1000 + "S"}>{clockText(elapsed)}</time>}
-        {(info.onlineSeat === undefined || info.fullRoom) && <label className="flex items-center gap-2 text-sm">
+        {!info.sessionOnly && (info.onlineSeat === undefined || info.fullRoom) && <label className="flex items-center gap-2 text-sm">
           Seen from
           <select className="rounded-md border border-line bg-surface px-2 py-1" value={seat} onChange={(e) => { setReview(false); setPlaying(false); void replay.getState().setSeat(Number(e.target.value)); }}>
             {Array.from({ length: info.players }, (_, i) => (
@@ -104,7 +104,7 @@ export function ReplayViewer() {
         <Button
           onClick={async () => {
             await replay.getState().close();
-            if (info.onlineSeat !== undefined && !info.downloaded) void nav({ to: "/game" });
+            if (info.sessionOnly || (info.onlineSeat !== undefined && !info.downloaded)) void nav({ to: "/game" });
             else void nav({ to: "/hub", search: { tab: "replays" } });
           }}
         >

@@ -31,6 +31,7 @@ use tokio::{
 };
 
 type Result<T> = std::result::Result<T, Status>;
+const PROGRAM_ONLINE_MS: u64 = 30_000;
 const LOBBY_IDLE_MS: u64 = 600_000;
 const QUEUE_LIFETIME_MS: u64 = 3_600_000;
 const SEAT_LIFETIME_MS: u64 = 3_600_000;
@@ -67,6 +68,8 @@ fn token() -> Result<String> {
 struct Stream {
     first: usize,
     frames: Vec<Arc<Position>>,
+    // The engine step is private. Only a released two-sided record uses it.
+    lines: Vec<(u64, MatchLine)>,
     refs: refs::References,
     receipts: HashMap<u64, Receipt>,
 }
@@ -98,8 +101,59 @@ impl PostGameReveal {
     }
 }
 
+struct Played {
+    actor: usize,
+    choice: Choice,
+    decision: Option<&'static str>,
+    before: [Observation; 2],
+    // Only a taken card needs a visible transfer to identify its Trigger.
+    places: Option<Vec<tcggym_engine::view::CardPlace>>,
+}
+
+impl Played {
+    fn describe(&self, state: &State, after: &Observation) -> String {
+        let before = &self.before[after.view.viewer];
+        let moves = self
+            .places
+            .as_ref()
+            .map(|places| {
+                tcggym_app::moves_between(places, &state.card_places(), &before.view, &after.view)
+            })
+            .unwrap_or_default();
+        tcggym_app::describe_choice(
+            state.game(),
+            self.actor,
+            before,
+            &after.view,
+            &self.choice,
+            self.decision,
+            &moves,
+        )
+    }
+}
+
 impl Stream {
-    fn record(&mut self, state: &State, viewer: usize, acted: bool, meta: &Meta) {
+    fn match_log(&self, both: bool) -> Vec<MatchLine> {
+        self.lines
+            .iter()
+            .map(|(step, line)| {
+                let mut line = line.clone();
+                if both {
+                    line.revision = *step;
+                }
+                line
+            })
+            .collect()
+    }
+
+    fn record(
+        &mut self,
+        state: &State,
+        viewer: usize,
+        acted: bool,
+        meta: &Meta,
+        played: Option<&Played>,
+    ) {
         let conceded_by = meta.conceded_by;
         let timeout = meta.timeout.clone();
         let mut observation = state.observe(viewer);
@@ -114,6 +168,9 @@ impl Stream {
             observation.view.decision_maker = None;
             observation.view.prompt = None;
         }
+        // Describe with engine handles before translating them. Only publish
+        // the sentence if this viewer actually gets a new position below.
+        let sentence = played.map(|p| (p.actor, p.describe(state, &observation)));
         let mut references = self.refs.clone();
         references.translate(&mut observation);
         // While the other player is deciding, changes within the effect
@@ -128,17 +185,53 @@ impl Stream {
         {
             return;
         }
-        // Only the engine's public reveal events survive across turns.
-        // Other marks can disappear, so count reveals alone, including copies.
+        // Keep the legacy reveal list and its chat offsets for older clients.
         let previous = self.frames.last();
         let mut reveals = previous.map_or_else(Vec::new, |last| last.reveals.clone());
         record::append_reveals(&mut reveals, previous.map(|p| &p.observation), &observation);
+        let revision = (self.first + self.frames.len()) as u64;
+        let mut push = |seat, text| {
+            self.lines.push((
+                meta.private_revision,
+                MatchLine {
+                    revision,
+                    seat,
+                    text,
+                },
+            ));
+        };
+        let mut described_reveal = false;
+        if let Some((actor, text)) = sentence {
+            described_reveal = actor != viewer && text.starts_with("Opponent revealed ");
+            push(actor, text);
+        }
+        for (seat, card) in &reveals[previous.map_or(0, |p| p.reveals.len())..] {
+            if !described_reveal || *seat == viewer {
+                let who = if *seat == viewer { "You" } else { "Opponent" };
+                push(*seat, format!("{who} revealed {card}."));
+            }
+        }
+        let view = &observation.view;
+        if let Some(last) = previous
+            && (last.observation.view.turn != view.turn
+                || last.observation.view.phase != view.phase)
+        {
+            let whose = if view.active == viewer {
+                "Your"
+            } else {
+                "Opponent’s"
+            };
+            push(
+                view.active,
+                format!("Turn {} · {whose} {} phase.", view.turn, view.phase),
+            );
+        }
         self.refs = references;
         self.frames.push(Arc::new(Position {
             post_game_reveal: (finished && meta.post_game_reveal && meta.program_seat.is_none())
                 .then(|| PostGameReveal::from_opponent(state, 1 - viewer)),
             reveals,
-            revision: (self.first + self.frames.len()) as u64,
+            revision,
             observation,
             conceded_by,
             timeout,
@@ -170,6 +263,9 @@ fn digest(bytes: impl AsRef<[u8]>) -> [u8; 32] {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Target {
+    // Keep the creator's consent flow across restarts and paired rematches.
+    #[serde(default)]
+    shares_on_ready: bool,
     id: String,
     account: String,
     person: String,
@@ -180,6 +276,12 @@ struct Target {
 }
 
 impl Target {
+    fn shares_on_ready(app_version: Option<&str>) -> bool {
+        app_version
+            .and_then(|raw| tcggym_app::cards::stable(raw).ok())
+            .is_some_and(|v| (v.major, v.minor, v.patch) >= (0, 3, 4))
+    }
+
     fn queued(&self) -> bool {
         self.pending && matches!(self.reply, Some((_, InviteStatus::Queued { .. })))
     }
@@ -401,6 +503,10 @@ impl Room {
         RoomStatus {
             chat_enabled: me.owner.is_some() && (me.program.is_none() || me.program_id.is_some()),
             messages: self.messages(Some(viewer)),
+            match_log: self
+                .state
+                .as_ref()
+                .map(|_| self.streams[viewer].match_log(false)),
             invite_status: m
                 .target
                 .as_ref()
@@ -456,7 +562,14 @@ impl Room {
         {
             return Err(Status::CONFLICT);
         }
+        // Older clients choose whether to share at Ready, even in a named room.
         m.ready[viewer] = true;
+        if viewer == 0
+            && let Some(target) = &m.target
+            && target.shares_on_ready
+        {
+            m.chosen_program = Some(target.id.clone());
+        }
         m.ready_until.get_or_insert(now + 90_000);
         if m.ready == [true; 2] {
             m.clock = Clock::new(m.clock.view.timer, now);
@@ -499,9 +612,12 @@ impl Room {
         Ok(())
     }
     fn record(&mut self, actor: Option<usize>) {
+        self.record_step(actor, None);
+    }
+    fn record_step(&mut self, actor: Option<usize>, played: Option<&Played>) {
         let state = self.state.as_ref().unwrap();
         for (viewer, stream) in self.streams.iter_mut().enumerate() {
-            stream.record(state, viewer, actor == Some(viewer), &self.meta);
+            stream.record(state, viewer, actor == Some(viewer), &self.meta, played);
         }
     }
     fn play(
@@ -524,6 +640,7 @@ impl Room {
             return Err(Status::CONFLICT);
         }
         let state = self.state.as_mut().ok_or(Status::CONFLICT)?;
+        let mut played = None;
         match command.decision {
             Decision::Choose(choice) => {
                 if state.decision_maker() != Some(viewer) {
@@ -538,6 +655,14 @@ impl Room {
                     .ok_or(INVALID)?;
                 let original = *state.legal_choices().get(i).ok_or(INVALID)?;
                 let before = state.card_places();
+                let decision = state.public_decision();
+                played = Some(Played {
+                    actor: viewer,
+                    choice: original,
+                    decision,
+                    before: std::array::from_fn(|seat| state.observe(seat)),
+                    places: (decision == Some("taken")).then(|| before.clone()),
+                });
                 let turn = state.turn();
                 let shuffled = state
                     .apply_tracking_shuffles(original)
@@ -552,7 +677,7 @@ impl Room {
         }
         self.meta.changed = now;
         self.meta.private_revision += 1;
-        self.record(Some(viewer));
+        self.record_step(Some(viewer), played.as_ref());
         let stream = &mut self.streams[viewer];
         stream.receipts.insert(
             command.id,
@@ -618,6 +743,8 @@ impl Room {
         if !meta.messages.is_empty() {
             result["messages"] = serde_json::json!(self.messages(None));
         }
+        result["match_logs"] =
+            serde_json::json!(self.streams.each_ref().map(|s| s.match_log(true)));
         let body = json(&PostGameRecord {
             version: 1,
             manifest: meta.manifest.clone(),
@@ -799,6 +926,7 @@ impl Room {
             }
             Request::ShowMessage { .. }
             | Request::Programs
+            | Request::OnlinePrograms
             | Request::ProgramInvites
             | Request::SetInviteStatus { .. }
             | Request::CancelInvite { .. }
@@ -898,6 +1026,7 @@ impl Request {
             | Self::Play { key, .. }
             | Self::Rematch { key } => Some(key),
             Self::Programs
+            | Self::OnlinePrograms
             | Self::ProgramInvites
             | Self::SetInviteStatus { .. }
             | Self::RoomManifest { .. }
@@ -947,6 +1076,7 @@ pub struct Server {
     memory_only: bool,
     catalogs: Arc<Vec<Catalog>>,
     rooms: Arc<AsyncMutex<HashMap<String, Room>>>,
+    invite_polls: Arc<Mutex<HashMap<String, u64>>>,
     budget: Arc<Mutex<Budget>>,
     line: Arc<Mutex<capacity::Line>>,
     metrics: Arc<Mutex<capacity::Metrics>>,
@@ -1133,6 +1263,7 @@ impl Server {
             memory_only: false,
             catalogs: Arc::new(catalogs),
             rooms: Arc::default(),
+            invite_polls: Default::default(),
             line: Default::default(),
             metrics: Default::default(),
             hosted: false,
@@ -1420,13 +1551,32 @@ impl Server {
                 _ => {}
             }
         }
-        if matches!(request, Request::ProgramInvites | Request::Programs) {
+        if matches!(
+            request,
+            Request::ProgramInvites | Request::Programs | Request::OnlinePrograms
+        ) {
             let account = owner.as_ref().ok_or(Status::UNAUTHORIZED)?;
             let store = self.store.as_ref().ok_or(Status::FORBIDDEN)?;
-            if matches!(request, Request::Programs) {
-                return json(&store.programs().await?);
+            if matches!(request, Request::Programs | Request::OnlinePrograms) {
+                let mut ids = store.programs().await?;
+                if matches!(request, Request::OnlinePrograms) {
+                    let polls = self.invite_polls.lock().unwrap();
+                    let now = self.now();
+                    ids.retain(|id| {
+                        polls
+                            .get(id)
+                            .is_some_and(|&last| now.saturating_sub(last) < PROGRAM_ONLINE_MS)
+                    });
+                }
+                return json(&ids);
             }
             let program = program_id.ok_or(Status::FORBIDDEN)?;
+            {
+                let mut polls = self.invite_polls.lock().unwrap();
+                let now = self.now();
+                polls.retain(|_, last| now.saturating_sub(*last) < PROGRAM_ONLINE_MS);
+                polls.insert(program.clone(), now);
+            }
             let rooms = self.rooms.lock().await;
             let now = self.now();
             let mut list = rooms
@@ -1558,6 +1708,7 @@ impl Server {
                 return json(&room.meta.manifest);
             }
             Request::Enter {
+                app_version,
                 requested_program,
                 has_program_seat,
                 post_game_reveal,
@@ -1598,6 +1749,7 @@ impl Server {
                         .program_account(&id)
                         .await?;
                     target = Some(Target {
+                        shares_on_ready: Target::shares_on_ready(app_version.as_deref()),
                         id,
                         account,
                         person,
@@ -1696,6 +1848,14 @@ impl Server {
                         now,
                     )?,
                 };
+                // Only restore the named pairing when both original seats have returned.
+                if let Some(peer) = &room.meta.members[1 - seat]
+                    && let Some(original) = &old.meta.members[1 - seat]
+                    && peer.owner == original.owner
+                    && peer.program_id == original.program_id
+                {
+                    target = old.meta.target.clone();
+                }
                 (id, room, seat, member)
             }
             other => {
@@ -1868,6 +2028,7 @@ impl Server {
                 | Request::SetInviteStatus { .. }
                 | Request::ShowMessage { .. }
                 | Request::Programs
+                | Request::OnlinePrograms
                 | Request::RoomManifest { .. }
                 | Request::Enter { .. }
                 | Request::Rematch { .. }

@@ -225,6 +225,11 @@ impl Room {
         if !self.meta.messages.is_empty() {
             board["messages"] = value!(self.messages((!both).then_some(viewer)));
         }
+        board["match_logs"] = if both {
+            value!(self.streams.each_ref().map(|s| s.match_log(true)))
+        } else {
+            value!([self.streams[viewer].match_log(false)])
+        };
         let details = download::Details {
             manifest: self.meta.manifest.clone(),
             timer: self.meta.clock.view.timer,

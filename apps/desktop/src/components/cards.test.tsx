@@ -1,8 +1,8 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FAKE_PACK, FakeClient, type PackSource } from "@tcggym/engine-client";
 import { expect, it, vi } from "vitest";
-import { renderApp } from "../test/helpers.tsx";
+import { managePictures, renderApp, renderGameSettings } from "../test/helpers.tsx";
 import type { Account } from "./AccountCard.tsx";
 import type { ArtTools, CardDataStatus } from "../stores/art.ts";
 import { COMMUNITY, NOT_INSTALLED } from "./OnePieceCards.tsx";
@@ -19,7 +19,8 @@ function tools(cardData: CardData, pictures: Pictures = vi.fn<Pictures>(async ()
 
 it("says the card list isn't installed yet without asking anyone to sign in", async () => {
   const account = vi.fn<Account>().mockResolvedValue(null);
-  renderApp({ path: "/settings", platform: { account, art: tools(vi.fn<CardData>(async () => none)) } });
+  renderGameSettings({ account, art: tools(vi.fn<CardData>(async () => none)) });
+  await managePictures();
   await screen.findByText(NOT_INSTALLED);
   expect(NOT_INSTALLED).toBe("The One Piece card list isn't installed yet. You can play the practice decks. It's added automatically when you're online.");
   // Signing in is only for pictures.
@@ -30,7 +31,8 @@ it("says the card list isn't installed yet without asking anyone to sign in", as
 it("shows the installed card list as coming with the app, separate from pictures", async () => {
   const account = vi.fn<Account>().mockResolvedValue(null);
   const pictures = vi.fn<Pictures>(async action => action === "status" ? "1.0.0" : null);
-  renderApp({ path: "/settings", platform: { account, art: tools(vi.fn<CardData>(async () => official), pictures) } });
+  renderGameSettings({ account, art: tools(vi.fn<CardData>(async () => official), pictures) });
+  await managePictures();
   await screen.findByText(/One Piece card list 1.0.0 comes with the app. No sign-in needed./);
   await screen.findByText(/Pictures 1.0.0 installed/);
   await userEvent.click(screen.getByText("Remove pictures"));
@@ -48,11 +50,12 @@ it("loads a community card source on request, labels it as unverified and remove
     if (action.type === "community_remove") current = official;
     return current;
   });
-  renderApp({ path: "/settings", platform: { account: vi.fn<Account>().mockResolvedValue(null), art: tools(cardData) } });
+  const ui = renderGameSettings({ account: vi.fn<Account>().mockResolvedValue(null), art: tools(cardData) });
+  await managePictures();
   await screen.findByText(/comes with the app/);
   expect(screen.queryByText("Community card source")).toBeNull();
-  await userEvent.click(screen.getByLabelText(/Show the advanced panel/));
-  await screen.findByText("Community card source");
+  act(() => ui.services.settings.getState().set({ advanced: true }));
+  await userEvent.click(await screen.findByText("Community card source"));
   await userEvent.type(screen.getByLabelText(/direct HTTPS link/), "https://example.org/cards.tar");
   await userEvent.click(screen.getByRole("button", { name: "Load from link" }));
   expect(cardData).toHaveBeenCalledWith({ type: "community_link", link: "https://example.org/cards.tar" });
@@ -114,8 +117,10 @@ it("says nothing about cards in the hub when the official list and pictures are 
 it("says when a community card source doesn't work with the current rules", async () => {
   const problem = "This community card source doesn't work with the current One Piece rules.";
   const unusable: CardDataStatus = { ...community, problem, active: "0.1.1+cards.1.0.0" };
-  renderApp({ path: "/settings", platform: { account: vi.fn<Account>().mockResolvedValue(null), art: tools(vi.fn<CardData>(async () => unusable)) } });
+  const ui = renderGameSettings({ account: vi.fn<Account>().mockResolvedValue(null), art: tools(vi.fn<CardData>(async () => unusable)) });
+  await managePictures();
   await screen.findByText(`${problem} New games use the official card list 1.0.0.`);
-  await userEvent.click(screen.getByLabelText(/Show the advanced panel/));
+  act(() => ui.services.settings.getState().set({ advanced: true }));
+  await userEvent.click(await screen.findByText("Community card source"));
   expect(await screen.findByRole("alert")).toHaveTextContent(problem);
 });

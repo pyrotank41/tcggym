@@ -180,7 +180,7 @@ describe("opponent's side: upright (default) or upside-down", () => {
   });
 });
 
-describe("Settings > Board look and the backdrop", () => {
+describe("Game settings > Board look and the backdrop", () => {
   it("the presets render a backdrop behind the table and persist across stores", () => {
     const first = createSettingsStore();
     expect(first.getState().tableBackground).toBe("midnight");
@@ -216,7 +216,7 @@ describe("Settings > Board look and the backdrop", () => {
     expect(createSettingsStore().getState().tableBackground).toBe("midnight");
   });
 
-  it("choosing a background, the dim slider and the opponent's side in Settings are saved", async () => {
+  it("choosing a background, the dim slider and the opponent's side in Game settings are saved", async () => {
     const services = createServices(new FakeClient(), testPlatform(), { programDelayMs: 0 });
     renderWith(
       <>

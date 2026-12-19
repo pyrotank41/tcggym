@@ -77,6 +77,7 @@ struct Checkpoint {
     programs: Value,
     chat_enabled: bool,
     messages: Vec<tcggym_server::Annotation>,
+    match_log: Option<Vec<tcggym_server::MatchLine>>,
 }
 
 #[derive(Deserialize)]
@@ -167,7 +168,7 @@ impl RoomCatalog {
             let stable = with_shell(s, |app| {
                 Ok(stable_twin(&app.hub, pack, &game.manifest.pack_version))
             })?
-            .ok_or("This format needs the stable rules, which aren't on this computer yet. Turn off Beta rules in Settings to create this room.")?;
+            .ok_or("This format needs the stable rules, which aren't on this computer yet. Turn off Beta rules in One Piece → Game settings to create this room.")?;
             files = tcggym_server::for_format(&stable, format)?;
             game = Arc::new(Game::load(&files).map_err(|e| e.to_string())?);
         }
@@ -194,7 +195,7 @@ fn stable_twin(hub: &crate::hub::Hub, pack: &str, version: &str) -> Option<Vec<(
 
 /// Shown to a player without beta rules who enters the code of a room on the beta server.
 pub(crate) const BETA_ROOM: &str =
-    "This room uses a beta format. Turn on Beta rules in Settings to join.";
+    "This room uses a beta format. Turn on Beta rules in One Piece → Game settings to join.";
 
 /// The beta server refused a new room: it doesn't have these beta rules or this card list yet.
 const BETA_BEHIND: &str =
@@ -247,6 +248,8 @@ pub enum Action {
     Programs {
         #[serde(default)]
         beta: bool,
+        #[serde(default)]
+        online_only: bool,
     },
     Connect {
         format: Option<String>,
@@ -405,11 +408,14 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
     use Action::*;
     const SIGN_IN: &str = "Sign in to view your online match history.";
     match action {
-        Programs { beta } => {
+        Programs { beta, online_only } => {
             let address = if beta { beta_server(endpoint()).unwrap_or(endpoint()) } else { endpoint() };
-            return Ok(json!(
-                Seat::programs(address, access.ok_or("Sign in to choose a program.")?).await?
-            ));
+            let access = access.ok_or("Sign in to choose a program.")?;
+            return Ok(json!(if online_only {
+                Seat::online_programs(address, access).await?
+            } else {
+                Seat::programs(address, access).await?
+            }));
         }
         History { before } => {
             let access = access.ok_or(SIGN_IN)?;
@@ -539,9 +545,11 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
                 return Err("Unknown seat.".into());
             }
             let replay = registry.records.get(&id).ok_or("No post-game record.")?;
-            let (observation, log) = replay.frame(step, seat)?;
-            return Ok(json!({"replay_id":id,"step":step,"observation":observation,"log":reveals(&log),
-                "messages":messages_at(&replay.messages, step as u64)}));
+            let (observation, reveals) = replay.frame(step, seat)?;
+            let history = replay.match_logs.as_ref().map(|logs| logs[seat].as_slice());
+            let (log, messages) = timeline(history, &reveals, &replay.messages, step as u64);
+            return Ok(json!({"replay_id":id,"step":step,"observation":observation,"log":log,
+                "messages":messages}));
         }
         Status { id } => return Ok(json!(lookup(id)?.status().await?)),
         Ready { id, generation } => return Ok(json!(lookup(id)?.ready(generation).await?)),
@@ -579,15 +587,19 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
         Concede { id, revision } => (id, lookup(id)?.concede(revision).await?),
         Frame { id, step } => {
             let pos = lookup(id)?.frame(step).await?;
-            let messages = registry.clocks.get(&id).map(|c| messages_at(&c.messages, step)).unwrap_or_default();
+            let checkpoint = registry.clocks.get(&id);
+            let (log, messages) = timeline(
+                checkpoint.and_then(|c| c.match_log.as_deref()), &pos.reveals,
+                checkpoint.map_or(&[][..], |c| &c.messages), step,
+            );
             return Ok(with_reveal(
                 &pos,
-                json!({"replay_id":id,"step":step,"log":reveals(&pos.reveals),"observation":pos.observation,"messages":messages}),
+                json!({"replay_id":id,"step":step,"log":log,"observation":pos.observation,"messages":messages}),
             ));
         }
     };
     let revision = position.revision;
-    let mut result = snapshot(id, position);
+    let mut result = snapshot(id, &position);
     // The board shows the format's own spots (the Double DON!!) from the start, as offline.
     if let Some((_, catalog)) = registry.active.get(&id) {
         result["online"]["format"] = json!(Manifest::new(&catalog.game).format);
@@ -609,6 +621,7 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             programs: json!(status.programs),
             chat_enabled: status.chat_enabled,
             messages: status.messages,
+            match_log: status.match_log,
         };
         result["online"]["clock"] = checkpoint.clock.clone();
         result["online"]["programs"] = checkpoint.programs.clone();
@@ -616,10 +629,16 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
     }
     // Keep the last successful poll across a missed checkpoint. The status
     // request may also have raced ahead of the position we just received.
-    if let Some(c) = registry.clocks.get(&id) {
+    let checkpoint = registry.clocks.get(&id);
+    let (log, messages) = timeline(
+        checkpoint.and_then(|c| c.match_log.as_deref()), &position.reveals,
+        checkpoint.map_or(&[][..], |c| &c.messages), revision,
+    );
+    result["log"] = log;
+    if let Some(c) = checkpoint {
         result["online"]["chat_enabled"] = json!(c.chat_enabled);
-        if !c.messages.is_empty() {
-            result["online"]["messages"] = json!(messages_at(&c.messages, revision));
+        if !messages.is_empty() {
+            result["online"]["messages"] = json!(messages);
         }
     }
     Ok(result)
@@ -676,17 +695,27 @@ async fn enter(
     rooms.0.lock().await.register(seat, catalog)
 }
 
-pub(crate) fn messages_at(messages: &[tcggym_server::Annotation], step: u64) -> &[tcggym_server::Annotation] {
-    &messages[..messages.partition_point(|m| m.revision <= step)]
-}
-
-pub(crate) fn reveals(events: &[(usize, String)]) -> Vec<Value> {
-    events
-        .iter()
-        .map(
-            |(seat, card)| json!({"seat":seat,"text":format!("Player {} revealed {card}.",seat+1)}),
-        )
-        .collect()
+// A status poll can be ahead of the board. Bound both streams by the same
+// revision, then translate the old reveal offsets to this viewer’s line count.
+pub(crate) fn timeline(
+    history: Option<&[tcggym_server::MatchLine]>,
+    reveals: &[(usize, String)],
+    annotations: &[tcggym_server::Annotation],
+    step: u64,
+) -> (Value, Vec<tcggym_server::Annotation>) {
+    let mut messages = annotations[..annotations.partition_point(|m| m.revision <= step)].to_vec();
+    let Some(history) = history else {
+        // Older referees and files have only public reveals.
+        let log = reveals.iter().map(|(seat, card)| {
+            json!({"seat":seat,"text":format!("Player {} revealed {card}.",seat+1)})
+        }).collect();
+        return (Value::Array(log), messages);
+    };
+    let lines = &history[..history.partition_point(|line| line.revision <= step)];
+    for message in &mut messages {
+        message.after = lines.partition_point(|line| line.revision <= message.revision);
+    }
+    (json!(lines), messages)
 }
 
 pub(crate) fn with_reveal(pos: &Position, mut reply: Value) -> Value {
@@ -698,7 +727,7 @@ pub(crate) fn with_reveal(pos: &Position, mut reply: Value) -> Value {
     reply
 }
 
-fn snapshot(id: u64, pos: Position) -> Value {
+fn snapshot(id: u64, pos: &Position) -> Value {
     let view = &pos.observation.view;
     let turn = view.turn;
     let outcome = if let Some(end) = &pos.timeout {
@@ -718,10 +747,10 @@ fn snapshot(id: u64, pos: Position) -> Value {
         "waiting-for-opponent"
     };
     with_reveal(
-        &pos,
+        pos,
         json!({"game_id":id,"human_seat":view.viewer,"pack_id":pos.observation.pack_id,
         "online":{"revision":pos.revision},"status":status,"observation":pos.observation,
-        "outcome":outcome,"log":reveals(&pos.reveals)}),
+        "outcome":outcome}),
     )
 }
 
@@ -732,6 +761,25 @@ mod tests {
     use Action::*;
     use tcggym_app::dto::PackSource;
     use tcggym_server::host::Server;
+
+    #[test]
+    fn chat_uses_the_visible_move_prefix_even_when_status_runs_ahead() {
+        let history = [1, 2, 2, 5].map(|revision| tcggym_server::MatchLine {
+            revision, seat: 1, text: format!("Move {revision}"),
+        });
+        let annotations = [0, 2, 3, 5].map(|revision| tcggym_server::Annotation {
+            seat: 0, program_id: None, revision, turn: 1, timestamp_ms: 0, after: 0,
+            message: tcggym_server::RoomMessage {
+                id: revision as u32, text: "Hello".into(), name: None, action: None,
+            },
+        });
+        let (log, chat) = timeline(Some(&history), &[], &annotations, 3);
+        assert_eq!(log, json!(&history[..3]));
+        assert_eq!(chat.iter().map(|m| m.after).collect::<Vec<_>>(), [0, 3, 3]);
+        let (log, chat) = timeline(None, &[(1, "test".into())], &annotations, 2);
+        assert_eq!(log[0]["text"], "Player 2 revealed test.");
+        assert_eq!(chat, annotations[..2]);
+    }
 
     #[test]
     fn online_history_merges_beta_games_newest_first_and_pages_each_server() {
@@ -1157,6 +1205,9 @@ mod tests {
             assert!(!cards["deck"].as_array().unwrap().is_empty());
             assert!(cards["hand"].is_array() && cards["life"].is_array());
             assert_eq!(last["post_game_reveal"], *cards);
+            assert_eq!(frame["log"], json!([]));
+            assert!(!end["log"].as_array().unwrap().is_empty());
+            assert_eq!(last["log"], end["log"]);
             for value in [created.clone(), end, frame, last] {
                 assert!(!value.to_string().contains("\"seed\""));
                 assert!(!value.to_string().contains("token"));

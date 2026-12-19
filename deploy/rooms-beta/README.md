@@ -13,7 +13,7 @@ Rooms in a beta format of the beta rules (for example Red Bull Double DON!!) run
 
 ## How the app finds it
 
-A new room in a beta format goes to the beta referee. A join code is looked up on the main referee first, then on the beta referee. Online history lists the games from both referees, newest first, and a replay download that the main referee doesn't have is fetched from the beta referee. A player without Beta rules who enters the code of a beta room reads "This room uses a beta format. Turn on Beta rules in Settings to join." Rooms in a format with resource variants name the variant engine identity from `WIRE_ENGINES` (0.2.3 for 0.2.3 and later), so players on any of those versions meet each other and the beta referee. Each new app version adds its row there (0.3.3: `("0.3.3", "0.1.40", "0.2.3")`). If a version plays those games differently, give it a new identity and redeploy the beta referee with it.
+A new room in a beta format goes to the beta referee. A join code is looked up on the main referee first, then on the beta referee. Online history lists the games from both referees, newest first, and a replay download that the main referee doesn't have is fetched from the beta referee. A player without Beta rules who enters the code of a beta room reads "This room uses a beta format. Turn on Beta rules in One Piece → Game settings to join." Rooms in a format with resource variants name the variant engine identity from `WIRE_ENGINES` (0.2.3 for 0.2.3 and later), so players on any of those versions meet each other and the beta referee. Each new app version adds its row there (0.3.4: `("0.3.4", "0.1.40", "0.2.3")`). If a version plays those games differently, give it a new identity and redeploy the beta referee with it.
 
 ## Build and deploy
 

@@ -128,6 +128,18 @@ impl Replay {
             .unwrap_or_else(|| Ok(Vec::new()))
     }
 
+    pub fn match_log(&self, seat: usize) -> Result<Option<Vec<MatchLine>>, String> {
+        self.frame(0, seat)?;
+        let index = if self.both_sides() { seat } else { 0 };
+        self.details
+            .board
+            .get("match_logs")
+            .map(|logs| {
+                serde_json::from_value(logs[index].clone()).map_err(|_| INVALID_FILE.to_string())
+            })
+            .transpose()
+    }
+
     pub fn pack_id(&self) -> &str {
         &self.details.manifest.pack
     }

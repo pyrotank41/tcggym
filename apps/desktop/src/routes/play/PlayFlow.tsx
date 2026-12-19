@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import type { CardInfo, DeckRulesInfo, GameMode, LocalDeck, PackInfo, ProgramLevel } from "@tcggym/engine-client";
 import { useAccount, useGame, useLibrary, useProfile, useServices, useSettings } from "../../app/context.tsx";
 import { PLAY_MODE_INFO, type PlayModeId } from "../../app/nav.ts";
@@ -18,7 +18,12 @@ import { BUILTIN_OPPONENT, PROGRAM_LEVELS } from "../../stores/profile.ts";
 import { EMPTY_DECKS, FormatNotes, useDeckRules } from "../GameHub.tsx";
 import { OnlineRoom } from "../OnlineRoom.tsx";
 import { usePrograms, type Program } from "./usePrograms.ts";
+import type { AppMatch } from "../../stores/game.ts";
 import "../../play.css";
+
+declare module "@tanstack/react-router" {
+  interface HistoryState { playAgain?: AppMatch }
+}
 
 export type Step = 1 | 2 | 3;
 export type Clock = "off" | "championship";
@@ -161,11 +166,15 @@ function Flow({ mode, pack, opponent }: { mode: PlayModeId; pack: PackInfo; oppo
   // A game with a built-in rules family (Gin Rummy) has one fixed deck: straight to the opponent.
   const fixed = !!pack.family;
   const engineMode = ENGINE_MODE[mode];
-  const [step, setStep] = useState<Step>(fixed ? 3 : 1);
+  // Only the result's Play again action skips the first two steps.
+  const previous = useLocation({ select: location => location.state.playAgain });
+  const again = previous && opponent?.id === previous.id && pack.pack_id === previous.packId &&
+    (previous.format ? groups.all.some(c => c.id === previous.format) : !groups.all.length) ? previous : undefined;
+  const [step, setStep] = useState<Step>(fixed || again ? 3 : 1);
   const [back, setBack] = useState(false);
   const [format, setFormat] = useState<string | undefined>(() =>
-    groups.all.some((c) => c.id === remembered?.format) ? remembered!.format : undefined);
-  const [deckId, setDeckId] = useState<string | undefined>(remembered?.deckId);
+    again ? again.format : groups.all.some((c) => c.id === remembered?.format) ? remembered!.format : undefined);
+  const [deckId, setDeckId] = useState<string | undefined>(again?.deckId ?? remembered?.deckId);
   const [viewing, setViewing] = useState<DeckRow | null>(null);
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<string | null>(null);
@@ -245,7 +254,9 @@ function Flow({ mode, pack, opponent }: { mode: PlayModeId; pack: PackInfo; oppo
           {imported && <span role="status" className="text-sm text-muted">Saved {imported}. It's in the list above.</span>}
         </div>
       </section>}
-      {step === 3 && <OpponentStep mode={mode} app={opponent} pack={pack} format={format} formatName={formatName} mine={fixed ? undefined : mine}
+      {step === 3 && again && (!rules?.rules || !mine || mine.problems.length) ?
+        <p role="status">{rules?.error ?? (!rules?.rules ? "Checking decks…" : "That deck is no longer available in this format. Go back to pick another deck.")}</p> :
+        step === 3 && <OpponentStep mode={mode} app={opponent} pack={pack} format={format} formatName={formatName} mine={fixed ? undefined : mine}
         rows={rows} onView={setViewing} joinCode={locked?.code}
         onDeckNotAllowed={(roomFormat, code) => { setFormat(roomFormat); setLocked({ format: roomFormat, code }); go(2); }} />}
     </div>

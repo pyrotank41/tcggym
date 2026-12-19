@@ -102,6 +102,8 @@ it("gates test rooms, waits for the other seat and watches a personal replay", a
   client.position = { ...client.position, online: { revision: 2 }, status: "over",
     outcome: { winner: 0, reason: { kind: "conceded" }, turn: 1, decks: [] } };
   await act(async () => services.game.getState().pollRoom());
+  expect(screen.getByRole("dialog", { name: "You win" })).toHaveTextContent("Your opponent conceded");
+  expect(app.router.state.location.pathname).toBe("/game");
   expect(screen.queryByText(/Seed for this game/)).toBeNull();
   expect(screen.queryByRole("button", { name: "Rematch" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Watch replay" }));
@@ -130,9 +132,12 @@ it.each([true, false])("shows the room reveal only at the result and final repla
     outcome: { winner: 0, reason: { kind: "conceded" }, turn: 1, decks: [] },
     ...(enabled && { post_game_reveal: { hand: [card], life: [], deck: [card, card] } }) };
   await act(async () => services.game.getState().pollRoom());
-  const watch = await screen.findByRole("button", { name: "Watch replay" });
+  await screen.findByRole("dialog", { name: "You win" });
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(screen.getByRole("button", { name: "Match menu" }));
   expect(!!button()).toBe(enabled);
-  await userEvent.click(watch);
+  await userEvent.click(screen.getByRole("button", { name: "Show result" }));
+  await userEvent.click(screen.getByRole("button", { name: "Watch replay" }));
   const end = await screen.findByRole("button", { name: "Go to the end" });
   expect(button()).toBeNull();
   await userEvent.click(end);
@@ -142,6 +147,40 @@ it.each([true, false])("shows the room reveal only at the result and final repla
   await userEvent.click(screen.getByRole("button", { name: "Previous move" }));
   await waitFor(() => expect(services.replay.getState().frame?.step).toBe(1));
   expect(button()).toBeNull();
+});
+
+it("keeps the result and final board after a room closes, until the player leaves", async () => {
+  const client = new RoomClient();
+  const app = renderApp({ client });
+  const { services, router } = app;
+  await openRoom(app);
+  client.setup = { ...client.setup, generation: 3, programs: [null, null] };
+  await userEvent.click(screen.getByRole("button", { name: "Create room" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Ready" }));
+  await screen.findByRole("region", { name: "Your hand" }, { timeout: 3500 });
+  client.position = { ...client.position, status: "over",
+    outcome: { winner: 1, reason: { kind: "timeout", cutoff: "Overtime", comparison: "Life" }, turn: 3, decks: [] } };
+  await act(async () => services.game.getState().pollRoom());
+  const read = vi.spyOn(client, "snapshot").mockRejectedValue(new Error("Room closed."));
+  await act(async () => { await services.game.getState().pollRoom(); await services.game.getState().reconnect(); });
+  expect(read).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "You lose" })).toHaveTextContent("Time ran out");
+  expect(screen.queryByText(/Play .* again/)).toBeNull();
+  vi.spyOn(client, "replayFrame").mockRejectedValue(new Error("Room closed."));
+  await userEvent.click(screen.getByRole("button", { name: "Watch replay" }));
+  await screen.findByRole("region", { name: "Replay controls" });
+  expect(screen.queryByLabelText("Seen from")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Go to the end" }));
+  expect(services.replay.getState().frame?.observation).toBe(client.position.observation);
+  await userEvent.click(screen.getByRole("button", { name: "Close" }));
+  await screen.findByRole("dialog", { name: "You lose" });
+  await userEvent.keyboard("{Escape}");
+  expect(router.state.location.pathname).toBe("/game");
+  expect(services.game.getState().snapshot).toBe(client.position);
+  expect(screen.getByRole("region", { name: "Your hand" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Match menu" }));
+  await userEvent.click(screen.getByRole("button", { name: "Back to Play" }));
+  await screen.findByRole("region", { name: "Ways to play" });
 });
 
 it("submits only the selected saved deck's public card IDs and counts", async () => {
@@ -169,6 +208,17 @@ it("keeps online friend rooms limited to creating and joining by code", async ()
   expect(screen.queryByText(listing.name)).toBeNull();
   expect(screen.queryByText("A friend")).toBeNull();
   expect(screen.queryByText("Create room for a program")).toBeNull();
+  client.setup.programs = [null, null];
+  client.setup.generation = 3;
+  const ready = vi.spyOn(client, "readyRoom");
+  await userEvent.click(screen.getByRole("button", { name: "Create room" }));
+  const confirm = await screen.findByRole("button", { name: "Ready" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText(/shared with|and ready/i)).toBeNull();
+  expect(client.entered.mock.calls[0]!.slice(4)).toEqual([false, { version: FAKE_PACK.pack_version, format: undefined }]);
+  expect(ready).not.toHaveBeenCalled();
+  await userEvent.click(confirm);
+  expect(ready).toHaveBeenCalledWith(client.position.game_id, 3);
 });
 
 it("reserves a program seat by code from the advanced app page", async () => {
@@ -200,6 +250,99 @@ async function openApp(app: App, format?: RegExp, name = /^Sparring Partner/) {
   await screen.findByRole("region", { name: "Pick a format" });
   await pickFormatAndDeck("Ash", format);
 }
+
+it.each([undefined, "https://example.com.invalid/", "http://example.com/", "https://play.example.com/"])(
+  "links the maker on the opponent step only for an approved homepage (%s)", async homepage => {
+    const openProgramLink = vi.fn(async () => {});
+    const client = Object.assign(new RoomClient(), { registeredPrograms: async () => [listing.program] });
+    const app = renderApp({ client, platform: { openProgramLink,
+      appsDirectory: async () => [{ ...listing, link_domains: ["example.com"], homepage }] } });
+    await openApp(app);
+    await screen.findByRole("button", { name: "Start" });
+    expect(screen.getByText("by Example")).toBeVisible();
+    const maker = screen.queryByRole("link", { name: "by Example" });
+    expect(openProgramLink).not.toHaveBeenCalled();
+    if (homepage === "https://play.example.com/") {
+      await userEvent.click(maker!);
+      expect(openProgramLink).toHaveBeenCalledWith(listing.program, homepage);
+    } else expect(maker).toBeNull();
+    expect(client.entered).not.toHaveBeenCalled();
+  });
+
+it("asks before inviting, cancels without saving and remembers only the current terms for this program", async () => {
+  const entry = { ...listing, link_domains: ["example.com"], terms_url: "https://play.example.com/terms/" };
+  const client = Object.assign(new RoomClient(), { registeredPrograms: async () => [entry.program] });
+  const openProgramLink = vi.fn(async () => {});
+  const start = async () => {
+    const app = renderApp({ client, platform: { appsDirectory: async () => [entry], openProgramLink } });
+    await openApp(app);
+    await userEvent.click(await screen.findByRole("button", { name: "Start" }));
+    return app;
+  };
+  const app = await start();
+  const popup = () => screen.getByRole("dialog", { name: "Play Sparring Partner" });
+  expect(popup()).toHaveTextContent("Sparring Partner is an app made by Example. To play it, you agree to Example's terms. During the game, TCGgym never shares anything an opponent isn't allowed to see. The complete game is shared with Sparring Partner only when it ends.");
+  expect(popup()).not.toHaveTextContent(/seed|decks|hidden cards|chat/i);
+  await userEvent.click(within(popup()).getByRole("link", { name: "Read the terms" }));
+  expect(openProgramLink).toHaveBeenCalledWith(entry.program, entry.terms_url);
+  for (const dismiss of ["Not now", "Close", "Escape"]) {
+    if (dismiss === "Escape") await userEvent.keyboard("{Escape}");
+    else await userEvent.click(within(popup()).getByRole("button", { name: dismiss }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(client.entered).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(popup()).toBeVisible();
+  }
+  expect(client.entered).not.toHaveBeenCalled();
+  await userEvent.click(within(popup()).getByRole("button", { name: "Agree and play" }));
+  expect(client.entered).toHaveBeenCalledOnce();
+  app.unmount();
+  const next = await start();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(client.entered).toHaveBeenCalledTimes(2);
+  next.unmount();
+  entry.program = "another";
+  const another = await start();
+  expect(popup()).toBeVisible();
+  another.unmount();
+  entry.program = listing.program;
+  entry.terms_url = "https://example.com/new-terms/";
+  await start();
+  expect(popup()).toBeVisible();
+  expect(client.entered).toHaveBeenCalledTimes(2);
+});
+
+it("remembers agreement without a URL separately for each player", async () => {
+  const client = Object.assign(new RoomClient(), { registeredPrograms: async () => [listing.program] });
+  const start = async (player: string) => {
+    const app = renderApp({ client, platform: { appsDirectory: async () => [listing] } });
+    await openApp(app);
+    act(() => app.services.account.setState({ status: { public_id: player } as never }));
+    await userEvent.click(await screen.findByRole("button", { name: "Start" }));
+    return app;
+  };
+  const first = await start("first");
+  await userEvent.click(screen.getByRole("button", { name: "Agree and play" }));
+  first.unmount();
+  const next = await start("first");
+  expect(client.entered).toHaveBeenCalledTimes(2);
+  next.unmount();
+  await start("second");
+  expect(screen.getByRole("dialog", { name: "Play Sparring Partner" })).toBeVisible();
+  expect(client.entered).toHaveBeenCalledTimes(2);
+});
+
+it.each([undefined, "https://example.com.invalid/", "https://otherexample.com/", "http://example.com/"])(
+  "still asks without offering an unapproved terms link (%s)", async terms_url => {
+    const client = Object.assign(new RoomClient(), { registeredPrograms: async () => [listing.program] });
+    const app = renderApp({ client, platform: { openProgramLink: vi.fn(),
+      appsDirectory: async () => [{ ...listing, link_domains: ["example.com"], terms_url }] } });
+    await openApp(app);
+    await userEvent.click(await screen.findByRole("button", { name: "Start" }));
+    expect(screen.getByRole("dialog", { name: "Play Sparring Partner" })).toBeVisible();
+    expect(screen.queryByText("Read the terms")).toBeNull();
+    expect(client.entered).not.toHaveBeenCalled();
+  });
 
 it("matches only verified programs for this game and keeps unlisted IDs in Advanced", () => {
   expect(programsFor(["other"], [listing], FAKE_PACK.game, false)).toEqual([]);
@@ -260,14 +403,14 @@ it("keeps program replies separate from the app and checks the link domain", asy
 it("checks the minimum version at both entry points and updates through the safe lobby", async () => {
   vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
   const client = Object.assign(new RoomClient(), { registeredPrograms: async () => [listing.program] });
-  const updater = { appVersion: async () => "0.3.3", confirm: async () => {}, check: vi.fn<Updater["check"]>(async () => null),
+  const updater = { appVersion: async () => "0.3.4", confirm: async () => {}, check: vi.fn<Updater["check"]>(async () => null),
     download: vi.fn(async () => {}), apply: vi.fn(async () => false), restart: vi.fn(async () => {}) };
   const app = renderApp({ client, platform: { updater, appsDirectory: async () => [{ ...listing, min_app_version: "0.3.10" }] } });
   await enterTestGame();
   act(() => app.services.account.setState({ status: { signed_in: true } as never }));
   await userEvent.click(await screen.findByRole("button", { name: /^Sparring Partner/ }));
   const dialog = await screen.findByRole("dialog", { name: "Update TCGgym to play Sparring Partner" });
-  expect(dialog).toHaveTextContent("Sparring Partner needs TCGgym 0.3.10 or newer. You have 0.3.3.");
+  expect(dialog).toHaveTextContent("Sparring Partner needs TCGgym 0.3.10 or newer. You have 0.3.4.");
   await userEvent.click(within(dialog).getByRole("button", { name: "Update" }));
   expect(await screen.findByText("No newer release is available yet.")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Not now" }));
@@ -276,7 +419,7 @@ it("checks the minimum version at both entry points and updates through the safe
   await pickFormatAndDeck();
   await userEvent.click(await screen.findByRole("button", { name: "Start" }));
   expect(client.entered).not.toHaveBeenCalled();
-  updater.check.mockResolvedValue({ version: "0.3.10", currentVersion: "0.3.3", notes: null, date: null });
+  updater.check.mockResolvedValue({ version: "0.3.10", currentVersion: "0.3.4", notes: null, date: null });
   await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Update" }));
   await waitFor(() => expect(updater.restart).toHaveBeenCalledOnce());
   expect(updater.download).toHaveBeenCalledOnce();
@@ -293,6 +436,7 @@ it.each([undefined, "card_list"] as const)("offers the matching update on a prog
   const app = renderApp({ client, platform: { appsDirectory: async () => [listing] } });
   await openApp(app);
   await userEvent.click(screen.getByRole("button", { name: "Start" }));
+  await userEvent.click(screen.getByRole("button", { name: "Agree and play" }));
   const dialog = await screen.findByRole("dialog", { name: "Update" });
   expect(client.closeGame).toHaveBeenCalledOnce();
   expect(within(dialog).getByText("From Sparring Partner")).toBeVisible();
@@ -317,6 +461,7 @@ it("keeps the named opponent in its panel and allows retry after an unanswered i
   vi.useFakeTimers();
   try {
     fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    fireEvent.click(screen.getByRole("button", { name: "Agree and play" }));
     await act(() => vi.advanceTimersByTimeAsync(1));
     await act(() => vi.advanceTimersByTimeAsync(29_000));
     expect(screen.queryByText(/invite-only/)).toBeNull();
@@ -326,7 +471,7 @@ it("keeps the named opponent in its panel and allows retry after an unanswered i
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(client.entered).toHaveBeenCalledTimes(2);
-    expect(screen.getByText("Waiting for Sparring Partner to join…")).toBeVisible();
+    expect(screen.getByText("Waiting for Sparring Partner…")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(client.closeGame).toHaveBeenCalledWith(client.position.game_id);
     expect(screen.queryByText(/invite-only/)).toBeNull();
@@ -339,7 +484,8 @@ it.each([
   ["event-2026-11-27", "Test event", true],
 ] as const)("uses the selected referee's program registry for %s", async (id, name, beta) => {
   const registeredPrograms = vi.fn(async (channel?: boolean) => channel === beta ? [listing.program] : []);
-  const client = Object.assign(new RoomClient(), { registeredPrograms });
+  const onlinePrograms = vi.fn(async () => beta ? [] : [listing.program]);
+  const client = Object.assign(new RoomClient(), { registeredPrograms, onlinePrograms });
   client.loadPack = async () => ({ ...FAKE_PACK,
     formats: [{ id, name, beta, version: "1", effective_on: "2026-11-27", banned: [] }],
   });
@@ -347,7 +493,10 @@ it.each([
   await openApp(app, new RegExp("^" + name));
   await screen.findByRole("button", { name: "Start" });
   expect(registeredPrograms).toHaveBeenLastCalledWith(beta);
+  expect(await screen.findByText(beta ? "Offline right now" : "Online")).toBeVisible();
+  expect(onlinePrograms).toHaveBeenCalledWith(beta);
   await userEvent.click(screen.getByRole("button", { name: "Start" }));
+  await userEvent.click(screen.getByRole("button", { name: "Agree and play" }));
   await waitFor(() => expect(client.entered.mock.calls[0]?.[5]).toMatchObject({ format: id, requested_program: listing.program }));
 });
 
@@ -375,10 +524,52 @@ it("keeps the chosen app through breadcrumb changes even with other programs ins
   expect(screen.queryByText(listing.name)).toBeNull();
   expect(screen.getByText("by Another maker")).toBeVisible();
   await userEvent.click(await screen.findByRole("button", { name: "Start" }));
+  await userEvent.click(screen.getByRole("button", { name: "Agree and play" }));
   expect(client.entered.mock.calls[0]?.[5]).toMatchObject({ requested_program: other.program });
 });
 
-it("creates a hosted program room from Your apps and waits for a separate signed choice", async () => {
+it("cancels a pending create and withdraws a late admission without readying", async () => {
+  const client = Object.assign(new RoomClient(), {
+    registeredPrograms: async () => [listing.program], closeGame: vi.fn(async () => {}),
+  });
+  const create = client.enterRoom.bind(client);
+  let resume!: () => void;
+  const hold = new Promise<void>(resolve => { resume = resolve; });
+  vi.spyOn(client, "enterRoom").mockImplementation(async (...args) => { await hold; return create(...args); });
+  const ready = vi.spyOn(client, "readyRoom");
+  await openApp(renderApp({ client, platform: { appsDirectory: async () => [listing] } }));
+  await userEvent.click(await screen.findByText("Start"));
+  await userEvent.click(screen.getByText("Agree and play"));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  resume();
+  await waitFor(() => expect(client.closeGame).toHaveBeenCalledOnce());
+  expect(screen.getByText("Start")).toBeEnabled();
+  expect(ready).not.toHaveBeenCalled();
+});
+
+it("shows create and join failures in the panel and closes a failed invitation", async () => {
+  const client = Object.assign(new RoomClient(), {
+    registeredPrograms: async () => [listing.program], closeGame: vi.fn(async () => {}),
+    onlinePrograms: async () => { throw new Error("Old referee"); },
+  });
+  vi.spyOn(client, "enterRoom").mockRejectedValueOnce(new Error("Cannot create room."));
+  client.setup = { ...client.setup, program_id: listing.program, generation: 3 };
+  vi.spyOn(client, "readyRoom").mockRejectedValueOnce(new Error("Cannot confirm seat."));
+  await openApp(renderApp({ client, platform: { appsDirectory: async () => [listing] } }));
+  const panel = within(screen.getByRole("region", { name: "Pick an opponent" }));
+  expect(panel.queryByText(/Online|Offline right now/)).toBeNull();
+  await userEvent.click(await panel.findByText("Start"));
+  await userEvent.click(screen.getByText("Agree and play"));
+  expect(await panel.findByRole("alert")).toHaveTextContent("Cannot create room.");
+  await userEvent.click(panel.getByText("Try again"));
+  expect(await panel.findByText("Cannot confirm seat.")).toBeVisible();
+  expect(panel.getByText("Try again")).toBeEnabled();
+  await userEvent.click(panel.getByText("Close"));
+  expect(client.closeGame).toHaveBeenCalledWith(client.position.game_id);
+  expect(panel.getByText("Start")).toBeEnabled();
+});
+
+it("goes directly from Start through the app queue to the board without a review step", async () => {
   vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
   const client = Object.assign(new RoomClient(), { registeredPrograms: async () => ["program-9", "unlisted"] });
   const format = "standard-2026-11-27";
@@ -408,27 +599,49 @@ it("creates a hosted program room from Your apps and waits for a separate signed
   const panel = within(screen.getByRole("region", { name: "Pick an opponent" }));
   expect(panel.getByText("by Example")).toBeVisible();
   expect(panel.getByText("S")).toBeVisible();
-  expect(panel.getByText(/Start sends Sparring Partner an invitation/)).toBeVisible();
+  expect(panel.getByText("TCGgym shares nothing hidden during the game. The complete game goes to Example only when it ends.")).toBeVisible();
+  expect(panel.queryByText("Read the terms")).toBeNull();
   expect(panel.queryByText("Their deck")).toBeNull();
   expect(panel.queryByText("Clock")).toBeNull();
   expect(screen.queryByText("unlisted")).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Start" }));
-  await panel.findByText("Waiting for Sparring Partner to join…");
+  await userEvent.click(screen.getByRole("button", { name: "Agree and play" }));
+  await panel.findByText("Waiting for Sparring Partner…");
   expect(panel.queryByText("Start")).toBeNull();
   expect(panel.queryByRole("heading", { name: /Play online/ })).toBeNull();
   expect(client.entered).toHaveBeenCalledWith("https://tcggym-rooms.fly.dev", FAKE_PACK.pack_id,
     FAKE_PACK.decks[0]!.id, undefined, true, { version, format, requested_program: "program-9" });
   client.setup = { ...client.setup, joined: [true, true], generation: 3, program_id: "program-9",
     programs: [null, { program_name: "Example app", level: "regular" }] };
-  await screen.findByText(/Sparring Partner · regular/, {}, { timeout: 3000 });
+  const joined = client.setup;
+  client.setup = { ...joined, joined: [true, false], invite_status: { state: "queued", position: 2, message: "Waiting for a table." } };
+  await panel.findByText("Number 2 in line", {}, { timeout: 3000 });
+  expect(panel.getByText("Waiting for a table.")).toBeVisible();
   expect(ready).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Ready" })).toBeEnabled();
-  await userEvent.click(screen.getByRole("button", { name: "Choose Sparring Partner and ready" }));
-  expect(ready).toHaveBeenCalledWith(client.position.game_id, 3, "program-9");
+  ready.mockImplementationOnce(async () => client.setup = { ...joined, ready: [true, false] });
+  client.setup = joined;
+  await waitFor(() => expect(ready).toHaveBeenCalledWith(client.position.game_id, 3), { timeout: 3000 });
+  expect(panel.getByText("Waiting for Sparring Partner…")).toBeVisible();
+  expect(panel.queryByText(/ready|review the match|change settings|protocol|engine|catalog|game version|regular|Example app/i)).toBeNull();
+  client.setup = { ...client.setup, started: true, ready: [true, true] };
   await screen.findByRole("region", { name: "Your hand" }, { timeout: 3500 });
+  expect(ready).toHaveBeenCalledOnce();
+  client.position = { ...client.position, online: { revision: 2 }, status: "over",
+    outcome: { winner: 0, reason: { kind: "effect" }, turn: 5, decks: [] } };
+  await act(async () => services.game.getState().pollRoom());
+  const result = within(await screen.findByRole("dialog", { name: "You win" }));
+  expect(result.getByText("A card effect decided the game")).toBeVisible();
+  act(() => services.profile.getState().remember(FAKE_PACK.game, { deckId: "moss", format: "" }));
+  await userEvent.click(result.getByRole("button", { name: "Play Sparring Partner again" }));
+  await screen.findByRole("region", { name: "Pick an opponent" });
+  expect(screen.queryByRole("region", { name: "Pick a format" })).toBeNull();
+  expect(client.entered).toHaveBeenCalledOnce();
+  await userEvent.click(await screen.findByRole("button", { name: "Start" }));
+  expect(client.entered).toHaveBeenLastCalledWith("https://tcggym-rooms.fly.dev", FAKE_PACK.pack_id,
+    FAKE_PACK.decks[0]!.id, undefined, true, { version, format, requested_program: "program-9" });
 });
 
-it("offers a named program choice and switches replay seats only after the record opens", async () => {
+it("discloses sharing for an unlisted ID and switches replay seats only after the record opens", async () => {
   const client = new RoomClient();
   Object.assign(client, { registeredPrograms: async () => ["sample-4"] });
   client.setup.program_id = "sample-4";
@@ -444,16 +657,13 @@ it("offers a named program choice and switches replay seats only after the recor
   const { services } = app;
   act(() => services.settings.getState().set({ advanced: true }));
   await openApp(app, undefined, /^sample-4/);
-  expect(screen.getByText(/the seed, both decks and hidden cards/)).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Start" }));
-  const choose = await screen.findByRole("button", { name: "Choose sample-4 and ready" });
+  expect(screen.getByRole("dialog")).toHaveTextContent("The complete game is shared with sample-4 only when it ends.");
+  await userEvent.click(screen.getByRole("button", { name: "Agree and play" }));
   expect(client.entered.mock.calls[0]![5].requested_program).toBe("sample-4");
-  expect(ready).not.toHaveBeenCalled();
-  expect(screen.getByText(/including both decks and all moves/)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Ready" })).toBeTruthy();
-  await userEvent.click(choose);
+  expect(screen.queryByText(/and ready|seat-only/i)).toBeNull();
   await screen.findByRole("region", { name: "Your hand" }, { timeout: 3500 });
-  expect(ready).toHaveBeenCalledWith(client.position.game_id, 3, "sample-4");
+  expect(ready).toHaveBeenCalledWith(client.position.game_id, 3);
   expect(open).not.toHaveBeenCalled();
   client.position = { ...client.position, online: { revision: 2, programs: client.setup.programs }, status: "over",
     outcome: { winner: 0, reason: { kind: "conceded" }, turn: 1, decks: [] } };

@@ -1,65 +1,10 @@
-import gamePin from "../../../../crates/tcggym-app/onepiece.json";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import type { PreviewChannel } from "../stores/updates.ts";
+import { useEffect } from "react";
 import { useArt, useGame, useServices, useSettings, useUpdates } from "../app/context.tsx";
 import { Button, Card, ErrorNote } from "./Ui.tsx";
 
 function megabytes(n: number) {
   return `${(n / 1_048_576).toFixed(1)} MB`;
-}
-
-/** "Beta rules (test formats)": follow the beta rules, which add test formats (for example event variants) and officially revealed
- * cards that are not released yet. The stored choice is the same as before (the rules channel). */
-function PreviewCardsSetting() {
-  const { platform, library } = useServices();
-  const updater = platform.updater;
-  const [channel, setChannel] = useState<PreviewChannel | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let live = true;
-    updater?.previewCards?.().then(c => { if (live) setChannel(c); }, () => undefined);
-    return () => { live = false; };
-  }, [updater]);
-  if (!updater?.previewCards) return null;
-  const toggle = async (on: boolean) => {
-    setBusy(true);
-    setError(null);
-    setNote(null);
-    try {
-      const next = await updater.previewCards!(on);
-      setChannel(next);
-      if (!next.waiting) {
-        library.setState(s => ({ gameRevision: s.gameRevision + 1 }));
-        if (library.getState().pack?.pack_id === "onepiece-ruleset") await library.getState().loadIncluded();
-      }
-      if (on && updater.checkGames) {
-        const found = await updater.checkGames().catch(() => null);
-        if (found) setNote(found + ". It applies at your next game.");
-      }
-    } catch (e) {
-      setError(typeof e === "string" ? e : "Could not change Beta rules.");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return <div className="flex flex-col gap-1">
-    <label className="flex items-center gap-2">
-      <input type="checkbox" disabled={!channel || busy} checked={!!channel?.beta} onChange={(e) => void toggle(e.target.checked)} />
-      <span className="min-w-0 flex-1">Beta rules (test formats)</span>
-    </label>
-    <p className="text-sm text-muted">Adds test formats such as Red Bull Double DON!! (beta) to casual games. Never used for ranked.</p>
-    <p className="text-sm text-muted">
-      Also adds One Piece cards the publisher has officially revealed but not released yet, with a Preview format to play them.
-      Text and rules support may change. Preview cards are never legal in Standard or Extra Regulation.
-      Turn it off to return new games to the latest official rules. Saved games and replays keep their own version.
-    </p>
-    {channel?.version && <p className="text-sm text-muted">One Piece game version {channel.version}{channel.waiting ? ". The change applies after the current match." : ""}</p>}
-    {note && <p className="text-sm text-muted">{note}</p>}
-    <ErrorNote message={error} />
-  </div>;
 }
 
 /** Settings card for app updates. */
@@ -148,7 +93,6 @@ export function UpdatesCard() {
         </p>
       )}
       <div className="mt-4 flex flex-col gap-2 border-t border-line pt-3 text-sm">
-        {!gamePin.feed.startsWith("https://") && <p className="text-muted">One Piece updates are not available yet. You can play offline with the included rules.</p>}
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={auto} onChange={(e) => set({ autoCheckUpdates: e.target.checked })} />
           {/* A text item that can shrink keeps a long label beside its box when the label wraps. */}
@@ -161,7 +105,6 @@ export function UpdatesCard() {
         <p className="text-sm text-muted">{auto && install
           ? "Updates download while you play. At Home or in the game hub, the interface refreshes in place. Engine updates reopen the app automatically."
           : "Choose when to update. Interface changes refresh in place. Engine updates need a restart."} Updates are signed. Your games and saves stay on this computer.</p>
-        <PreviewCardsSetting />
         {/* Only for developers and testers: players never see a server address. */}
         {advanced && <details className="mt-1">
         <summary>Update source</summary>

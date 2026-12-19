@@ -16,6 +16,9 @@ pub mod cards;
 mod describe;
 mod effect_preview;
 mod moves;
+// The room referee uses the same viewer-filtered wording and transfers as local play.
+pub use describe::describe as describe_choice;
+pub use moves::moves_between;
 pub mod dto;
 pub mod files;
 

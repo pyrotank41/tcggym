@@ -269,7 +269,7 @@ pub async fn check(data: &Path, accounts: &Accounts) -> Option<String> {
         _ => return None,
     };
     (stable(&item.version).ok()? > current)
-        .then(|| format!("One Piece card pictures {} available in Settings", item.version))
+        .then(|| format!("One Piece card pictures {} available in Game settings", item.version))
 }
 
 async fn download(

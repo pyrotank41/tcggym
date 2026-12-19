@@ -1,9 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { RouterProvider } from "@tanstack/react-router";
-import { FakeClient, type EngineClient } from "@tcggym/engine-client";
+import { FAKE_PACK, FakeClient, type EngineClient, type PackInfo } from "@tcggym/engine-client";
 import { createServices, ServicesProvider, type Platform, type Services } from "../app/context.tsx";
 import { createMemoryHistory, makeRouter } from "../app/router.tsx";
 
@@ -27,6 +27,21 @@ export function renderApp(opts: { path?: string; client?: EngineClient; platform
     </ServicesProvider>,
   );
   return { ...utils, services, client: client as FakeClient, router };
+}
+
+/** Open the selected game's settings, including after a rules or card list refresh. */
+export function renderGameSettings(platform: Partial<Platform> = {}, pack: PackInfo = {
+  ...FAKE_PACK, game: "onepiece", title: "One Piece", pack_id: "onepiece-ruleset",
+}) {
+  const client = new FakeClient();
+  client.loadPack = async () => pack;
+  const ui = renderApp({ path: "/hub?tab=settings", client, platform });
+  act(() => ui.services.library.getState().select(pack));
+  return ui;
+}
+
+export async function managePictures() {
+  await userEvent.click(await screen.findByRole("button", { name: /· Manage$/ }));
 }
 
 export function renderWith(ui: React.ReactNode, services?: Services) {

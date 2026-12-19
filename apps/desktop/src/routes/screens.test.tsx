@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FAKE_PACK, FakeClient } from "@tcggym/engine-client";
 import { describe, expect, it } from "vitest";
-import { enterTestGame, openPlayMode, pickFormatAndDeck, renderApp, startTestMatch } from "../test/helpers.tsx";
+import { enterTestGame, openPlayMode, pickFormatAndDeck, renderApp, renderGameSettings, startTestMatch } from "../test/helpers.tsx";
 
 async function startFromHub(opts: Parameters<typeof startTestMatch>[0] = {}) {
   await startTestMatch(opts);
@@ -147,7 +147,7 @@ describe("a whole game in the window", () => {
     await waitFor(() => expect(ui.services.game.getState().log.some((l) => l.text.includes("You end the main phase."))).toBe(true));
   });
 
-  it("concedes after a confirmation, shows the result and the seed, and starts a rematch", async () => {
+  it("shows a local loss until dismissed, then keeps the deal and rematch in the match menu", async () => {
     const ui = renderApp();
     ui.client.defaultSeed = 31337;
     await enterTestGame();
@@ -156,14 +156,35 @@ describe("a whole game in the window", () => {
     await userEvent.click(screen.getByRole("button", { name: "Concede" }));
     expect(ui.services.game.getState().snapshot!.status).toBe("your-move"); // not yet: asks first
     await userEvent.click(screen.getByRole("button", { name: "Yes, concede" }));
-    const dialog = await screen.findByRole("dialog", { name: "Game result" });
-    expect(dialog).toHaveTextContent("You conceded.");
-    expect(dialog).toHaveTextContent("31337");
+    const dialog = await screen.findByRole("dialog", { name: "You lose" });
+    expect(dialog).toHaveTextContent("You conceded");
+    expect(dialog).not.toHaveTextContent("31337");
+    expect(ui.router.state.location.pathname).toBe("/game");
     const oldId = ui.services.game.getState().snapshot!.game_id;
-    await userEvent.click(within(dialog).getByRole("button", { name: "Rematch" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Match menu" }));
+    const menu = within(screen.getByRole("group", { name: "Match actions" }));
+    expect(menu.getByText(/31337/)).toBeVisible();
+    expect(menu.getByText("Back to Play")).toBeEnabled();
+    await userEvent.click(menu.getByRole("button", { name: "Rematch" }));
     await waitFor(() => expect(ui.services.game.getState().snapshot!.game_id).not.toBe(oldId));
     expect(ui.services.game.getState().snapshot!.status).not.toBe("over");
-    expect(screen.queryByRole("dialog", { name: "Game result" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "You lose" })).toBeNull();
+  });
+
+  it("shows a draw on the final board until Back to Play is chosen", async () => {
+    const ui = renderApp();
+    await enterTestGame();
+    await startFromHub();
+    const snapshot = ui.services.game.getState().snapshot!;
+    act(() => ui.services.game.setState({ snapshot: { ...snapshot, status: "over",
+      outcome: { winner: null, reason: { kind: "turn-limit" }, turn: 1, decks: [] } } }));
+    const dialog = await screen.findByRole("dialog", { name: "Draw" });
+    expect(dialog).toHaveTextContent("The turn limit was reached");
+    await userEvent.click(within(dialog).getByText("Back to Play"));
+    await screen.findByRole("region", { name: "Ways to play" });
+    expect(ui.services.game.getState().snapshot).toBeNull();
   });
 
   it("saves a game and resumes it from Home", async () => {
@@ -233,7 +254,7 @@ describe("a whole game in the window", () => {
     await waitFor(() => expect(ui.services.game.getState().snapshot!.observation.view.turn).toBe(2));
     await userEvent.click(screen.getByRole("button", { name: "Concede" }));
     await userEvent.click(screen.getByRole("button", { name: "Yes, concede" }));
-    await screen.findByRole("dialog", { name: "Game result" });
+    await screen.findByRole("dialog", { name: "You lose" });
     await userEvent.click(screen.getByRole("button", { name: "Watch replay" }));
     const controls = await screen.findByRole("region", { name: "Replay controls" });
     const total = ui.services.replay.getState().info!.total_steps;
@@ -265,9 +286,10 @@ describe("a whole game in the window", () => {
 });
 
 describe("Game info and Settings", () => {
-  it("offers the shared table settings and both personal card backs without retired controls", async () => {
-    renderApp({ path: "/settings" });
+  it("offers One Piece table settings and both personal card backs without retired controls", async () => {
+    renderGameSettings();
     await screen.findByLabelText("Show turn phases");
+    await userEvent.click(screen.getByText("Card appearance"));
     expect(screen.queryByText(/classic|phase strip on the mat|log expanded by default/i)).toBeNull();
     expect(screen.queryByLabelText("One Piece board layout")).toBeNull();
     expect(screen.getByRole("group", { name: "Card thickness" })).toBeInTheDocument();
@@ -331,7 +353,8 @@ describe("Game info and Settings", () => {
   });
 
   it("chooses the art folder through the shell's dialog", async () => {
-    const ui = renderApp({ path: "/settings", platform: { pickFolder: async () => "/example/art" } });
+    const ui = renderGameSettings({ pickFolder: async () => "/example/art" });
+    await userEvent.click(await screen.findByText("Card art"));
     await userEvent.click(await screen.findByRole("button", { name: "Use my own folder" }));
     await waitFor(() => expect(ui.services.settings.getState().artFolder).toBe("/example/art"));
   });

@@ -32,6 +32,31 @@ it("merges cumulative chat once at each public log position and skips malformed 
   expect(chatLines(moves, undefined, 0, false)).toBe(moves);
 });
 
+it("recovers delayed room lines without replacing the selected board or duplicating chat", async () => {
+  const { services } = setup();
+  const { client, game } = services;
+  const start = await client.startGame({ pack_id: FAKE_PACK.pack_id, decks: ["ash", "moss"], human_seat: 0 });
+  const clock = { timer: { preset: "off" as const }, elapsed_ms: 0, spent_ms: [0, 0] as [number, number],
+    grace_ms: [0, 0] as [number, number], paused: false, overtime_turn: null };
+  const snapshot = { ...start, log: [], online: { revision: 2, clock, messages } };
+  await game.getState().openRoom(snapshot, FAKE_PACK);
+  const read = vi.spyOn(client, "snapshot").mockResolvedValue({ ...snapshot, log: moves });
+  await game.getState().pollRoom();
+  await game.getState().pollRoom();
+  expect(game.getState().snapshot?.observation).toBe(start.observation);
+  expect(game.getState().log).toEqual(moves);
+  expect(chatLines(game.getState().log, game.getState().snapshot?.online?.messages, 0, false).map(l => l.text))
+    .toEqual(["First move.", "Hello", "Hi there", "Second move."]);
+  const finalMessages = [...messages, { ...entry(1, 3, "Good game!", 2), revision: 6 }];
+  read.mockResolvedValue({ ...snapshot, status: "over", log: moves, online: { revision: 7, messages: finalMessages } });
+  await game.getState().pollRoom();
+  const frames = game.getState().visibleFrames();
+  expect(frames).toHaveLength(2);
+  expect(frames[0]?.log).toEqual(moves);
+  expect(frames[0]?.messages).toEqual(messages);
+  expect(frames[1]?.messages).toEqual(finalMessages);
+});
+
 it("asks before sending, remembers confirmation locally and sends future messages directly", async () => {
   const { services, sendRoomMessage } = setup();
   const user = userEvent.setup();

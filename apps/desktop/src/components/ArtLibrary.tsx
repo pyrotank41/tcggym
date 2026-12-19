@@ -76,7 +76,7 @@ export function ArtLibrary() {
         {receipt && <p className="art-result" role="status">{receipt}</p>}
         <details>
           <summary>Share a package</summary>
-          <p>Export a .tcgart file with your own images. The One Piece download, decks, replays and logins stay private.</p>
+          <p>Export a .tcgart file with your own images. {info.game === "onepiece" ? "The One Piece download, decks" : "Decks"}, replays and logins stay private.</p>
           <Button disabled={busy || !info.present} onClick={() => void movePackage("export", pack)}>Export package</Button>
         </details>
       </>}

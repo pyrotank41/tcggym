@@ -56,6 +56,7 @@ export class TauriClient implements EngineClient {
     return room<RoomAdmission>("connect", { pack, deck, format });
   }
   registeredPrograms(beta = false) { return room<string[]>("programs", { beta }); }
+  onlinePrograms(beta = false) { return room<string[]>("programs", { beta, online_only: true }); }
   enterRoom(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat = false, selection?: RoomGame) {
     return room<RoomAdmission>("enter", { address, pack, deck, code: code ?? null, has_program_seat: hasProgramSeat, ...(selection && { selection }) });
   }

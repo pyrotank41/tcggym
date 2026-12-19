@@ -25,6 +25,9 @@ export interface AppListing {
   program?: string;
   min_app_version?: string;
   link_domains?: string[];
+  /** Optional HTTPS page, opened only on a listed program domain. */
+  terms_url?: string;
+  homepage?: string;
   games: string[];
   description: string;
   /** e.g. "Join the waitlist"; `link` opens with `openLink`. */

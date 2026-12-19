@@ -8,7 +8,7 @@ import { ChatInput, ChatLine, chatLines, useChatApp } from "./RoomChat.tsx";
 import { useGame, useServices, useSettings } from "../app/context.tsx";
 
 /**
- * The shared board swaps this list with the card preview. Other layouts
+ * The shared board keeps the log and chat open alongside the card preview. Other layouts
  * can fold it down to one line and remember that setting across games.
  */
 export function LogPanel({ log: moves, viewer, pack, collapsible = false, messages, roomId, chatSeat = viewer, over }: {

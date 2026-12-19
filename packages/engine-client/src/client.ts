@@ -32,6 +32,7 @@ export interface EngineClient extends Partial<HubCommands> {
   startGame(request: StartRequest): Promise<GameSnapshot>;
   connectProgram?(pack: string, deck: RoomDeck, format?: string): Promise<RoomAdmission>;
   registeredPrograms?(beta?: boolean): Promise<string[]>;
+  onlinePrograms?(beta?: boolean): Promise<string[]>;
   enterRoom?(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat?: boolean, selection?: RoomGame): Promise<RoomAdmission>;
   sendRoomMessage?(id: number, messageId: number, text: string, name?: string): Promise<void>;
   roomStatus?(id: number): Promise<RoomStatus>;

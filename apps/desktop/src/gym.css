@@ -55,15 +55,16 @@
 .gym-shell input::placeholder, .sheet input::placeholder { color: var(--muted); opacity: 1; }
 .gym-shell :is(b, strong), .sheet strong { font-weight: 600; }
 .gym-shell .gym-panel, .sheet { min-width: 0; overflow-wrap: anywhere; }
-.gym-shell .settings-grid .picture-settings { border: 0; border-top: 1px solid var(--border); border-radius: 0; padding: 16px 0 0; margin: 4px 0 0; }
+.game-settings .picture-settings { border: 0; padding: 0; margin: 0; }
 .gym-shell .settings-grid :is(label, legend) { font-size: 13px; }
 .gym-shell .settings-grid label:has(input[type="checkbox"]) { flex-wrap: nowrap; }
-.gym-shell .settings-grid .print-row { margin-top: 16px; }
-.gym-shell .settings-grid .print-row legend { font-weight: 500; color: var(--muted); }
-.gym-shell .settings-grid .print-choices button { box-shadow: none; }
-.gym-shell .settings-grid .print-choices button[aria-pressed=true] { border-color: var(--accent); }
+.gym-shell .game-settings .print-row { margin-top: 16px; }
+.gym-shell .game-settings .print-row legend { font-weight: 500; color: var(--muted); }
+.gym-shell .game-settings .print-choices button { box-shadow: none; }
+.gym-shell .game-settings .print-choices button[aria-pressed=true] { border-color: var(--accent); }
+.gym-shell .settings-grid .beta-chip { margin-left: 4px; }
 .gym-shell .settings-grid .room-button { padding: 8px 12px; }
-.gym-shell .settings-grid select { background-color: var(--field); }
+.gym-shell :is(.settings-grid, .game-settings) select { background-color: var(--field); }
 .gym-shell .room-page h1, .gym-page h1 { font: 700 28px/1.45 var(--display); }
 .gym-panel { padding: 16px; border: 1px solid var(--border); border-radius: var(--panel-radius); background: var(--surface); }
 .gym-panel > :is(h2,h3), .room-page .gym-panel > h2, .settings-grid .gym-panel > h2 {
@@ -195,6 +196,14 @@
   border: 1px solid var(--accent); border-radius: 16px; background: var(--surface); color: var(--text);
 }
 :root[data-theme="dark"] .sheet { background: #231d35; }
+.match-strip[data-open-above] .match-menu { inset: auto 0 calc(100% + 4px) auto; }
+.sheet.match-result { width: min(408px,100%); text-align: center; }
+.match-result .sheet-head { position: relative; justify-content: center; margin: 8px 0; }
+.match-result .sheet-head h2 { font: 700 clamp(44px,6vw,64px)/1.1 var(--display); }
+.match-result .sheet-close { position: absolute; right: -8px; top: -16px; }
+.match-result .sheet-actions { justify-content: center; padding-top: 24px; gap: 8px; }
+.match-result .play-again { margin-top: 12px; color: var(--accent); font-weight: 600; }
+.match-result .play-again:hover { text-decoration: underline; }
 .sheet-wide { width: min(780px,100%); }
 .sheet-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
 .sheet-head h2 { margin: 0; font: 700 22px/1.45 var(--display); overflow-wrap: anywhere; }
@@ -299,16 +308,26 @@ button.shelf-feature { border: 2px solid var(--accent); }
 .profile-actions button:disabled { color: var(--muted); }
 .profile-layout .profile-fields dd { background: none; padding: 4px 0 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
 
-.game-settings a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
-.game-settings input { flex: none; }
-.game-settings { max-width: 100%; }
+.game-settings a, .picture-row > dd > button { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.game-settings { max-width: 620px; margin-inline: auto; }
 .game-settings .stats-rows { margin: 0; }
-.game-settings label { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 12px; }
-.game-settings input { appearance: none; width: 34px; height: 20px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; cursor: pointer; }
-.game-settings input::after { content: ""; display: block; width: 14px; height: 14px; background: var(--muted); border-radius: 50%; margin: 2px; }
-.game-settings input:checked { background: var(--accent); }
-.game-settings input:checked::after { background: var(--accent-text); transform: translateX(14px); }
-.game-settings p { margin: 11.5px 0; }
+.game-settings .picture-row { flex-wrap: wrap; }
+.picture-row #picture-tools { width: 100%; text-align: left; }
+.game-settings .game-switch { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.game-settings > .game-switch, .game-settings .beta-rules { margin-top: 12px; }
+.game-switch input { flex: none; appearance: none; width: 34px; height: 20px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; cursor: pointer; }
+.game-switch input::after { content: ""; display: block; width: 14px; height: 14px; background: var(--muted); border-radius: 50%; margin: 2px; }
+.game-switch input:checked { background: var(--accent); }
+.game-switch input:checked::after { background: var(--accent-text); transform: translateX(14px); }
+.game-settings > p.gym-sub, .beta-rules .gym-sub { margin-top: 4px; }
+.game-settings > a { display: inline-block; margin-top: 12px; }
+.game-settings summary { cursor: pointer; }
+.game-options { border-bottom: 1px solid var(--border); }
+.game-options:first-of-type { border-top: 1px solid var(--border); margin-top: 14px; }
+.game-options > summary { padding-block: 10px; font-weight: 600; }
+.game-options[open] { padding-bottom: 12px; }
+.game-options > summary .gym-sub { float: right; font-weight: 400; }
+.game-options > summary:hover, .beta-rules summary:hover { color: var(--accent); }
 
 @media (max-width: 703px) {
   .shelf .shelf-tile { width: min(208px,calc(50% - 8px)); min-height: 148px; }
@@ -321,6 +340,7 @@ button.shelf-feature { border: 2px solid var(--accent); }
   .app-listing > :last-child { margin-left: 42px; }
 }
 @media (max-width: 480px) {
+  .game-options > summary .gym-sub { display: block; float: none; margin-left: 14px; }
   .gym-shell .top-bar { gap: 8px; padding-inline: 12px; }
   .top-bar .back-to-game { white-space: nowrap; font-size: 12px; }
   .top-bar:has(.back-to-game) .beta-chip { display: none; }

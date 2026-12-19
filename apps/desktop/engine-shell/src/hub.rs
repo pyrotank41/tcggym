@@ -399,7 +399,7 @@ impl Hub {
             .ok_or_else(|| {
                 // A pre-release (`0.1.2-beta.1`) is a Preview cards (beta) version of the rules.
                 if version.split('+').next().is_some_and(|v| v.contains('-')) {
-                    format!("This match needs game version {version}, a Preview cards (beta) version that is not on this computer. Turn on Preview cards (beta) in Settings and check for updates.")
+                    format!("This match needs game version {version}, a Preview cards (beta) version that is not on this computer. Turn on Beta rules in One Piece → Game settings and check for updates.")
                 } else {
                     format!("This match needs game version {version}.")
                 }

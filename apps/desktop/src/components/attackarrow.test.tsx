@@ -180,7 +180,7 @@ describe("attack arrow", () => {
 });
 
 describe("Show attack arrow setting", () => {
-  it("is on by default, is in Settings > Board, and is remembered", () => {
+  it("is on by default, is in Game settings > Board, and is remembered", () => {
     expect(createSettingsStore().getState().showAttackArrow).toBe(true);
     const services = createServices(new FakeClient(), testPlatform(), { programDelayMs: 0 });
     render(

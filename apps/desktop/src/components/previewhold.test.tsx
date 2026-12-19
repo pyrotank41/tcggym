@@ -12,7 +12,7 @@ function Card({ id }: { id: string }) {
 }
 const [a, b] = FAKE_PACK.cards;
 
-/** A board that re-renders, even re-mounts its cards (new keys), when "update" is pressed, like a new position of the game. */
+/** A board that re-renders when "update" is pressed, like a new position of the game. */
 function Board() {
   const [card, set] = usePreviewState();
   const [n, setN] = useState(0);
@@ -21,7 +21,7 @@ function Board() {
     <PreviewContext.Provider value={set}>
       <button type="button" onClick={() => setN(n + 1)}>update</button>
       <button type="button" onClick={() => setGone(true)}>remove</button>
-      <div key={n}>{!gone && <Card id={a!.id} />}<Card id={b!.id} /></div>
+      <div data-position={n}>{!gone && <Card id={a!.id} />}<Card id={b!.id} /></div>
       <PreviewPanel card={card} pack={FAKE_PACK} />
     </PreviewContext.Provider>
   );
@@ -29,11 +29,11 @@ function Board() {
 const heading = () => screen.queryByRole("heading", { level: 2 })?.textContent;
 
 describe("the hover preview stays put", () => {
-  it("is kept through updates that re-draw (re-mount) the whole board while the pointer stays on the card", () => {
+  it("is kept through unrelated board updates while the pointer stays on the card", () => {
     vi.useFakeTimers();
     renderWith(<Board />);
     act(() => { screen.getByTestId(`card-${a!.id}`).dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
-    // a new position arrives: the cards are re-created (no pointer event is sent for the pointer standing still)
+    // a new position arrives: the same card is present (no pointer event is sent for the pointer standing still)
     act(() => { screen.getByRole("button", { name: "update" }).click(); });
     act(() => { vi.advanceTimersByTime(PREVIEW_CLEAR_MS * 5); });
     expect(heading()).toBe(a!.name);
@@ -71,7 +71,7 @@ describe("the hover preview stays put", () => {
     vi.useRealTimers();
   });
 
-  it("if the hovered card disappears, its preview stays until the pointer moves", () => {
+  it("clears when the hovered card disappears without any pointer movement", () => {
     vi.useFakeTimers();
     renderWith(<Board />);
     act(() => { screen.getByTestId(`card-${a!.id}`).dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
@@ -79,8 +79,6 @@ describe("the hover preview stays put", () => {
     act(() => { screen.getByRole("button", { name: "remove" }).click(); });
     act(() => { vi.advanceTimersByTime(PREVIEW_CLEAR_MS * 5); });
     expect(screen.queryByTestId(`card-${a!.id}`)).toBeNull();
-    expect(heading()).toBe(a!.name);
-    act(() => { window.dispatchEvent(new MouseEvent("pointermove")); });
     expect(heading()).toBeUndefined();
     vi.useRealTimers();
   });

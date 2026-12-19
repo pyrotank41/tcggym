@@ -10,10 +10,13 @@
 //!
 //! ```json
 //! {"version": 1, "apps": [{"id": "example", "name": "Example", "maker": "Example Inc.",
-//!   "games": ["onepiece"], "description": "In the maker's words.",
+//!   "program": "sample-4", "link_domains": ["example.com"], "terms_url": "https://example.com/terms/",
+//!   "homepage": "https://example.com/", "games": ["onepiece"], "description": "In the maker's words.",
 //!   "action": {"label": "Join the waitlist", "link": "https://example.com/"}}]}
 //! ```
 //!
+//! Optional `terms_url` and `homepage` open only on listed HTTPS domains. Optional `action`
+//! requires both `label` and an HTTPS `link`. Earlier clients ignore unknown fields.
 //! `games` holds game IDs (`onepiece`, `gin-rummy`) or `any`. An entry that breaks a rule is left out.
 use crate::Res;
 use serde::{Deserialize, Serialize};
@@ -119,6 +122,10 @@ pub struct AppListing {
     pub min_app_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
     pub games: Vec<String>,
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,6 +143,7 @@ fn tag_ok(tag: &str) -> bool {
 impl AppListing {
     fn valid(&self) -> bool {
         tag_ok(&self.id)
+            && self.terms_url.as_deref().is_none_or(|link| https(link).is_some())
             && self.link_domains.iter().all(|d| valid_domain(d))
             && self.min_app_version.as_deref().is_none_or(|v| v.len() <= 64 && semver::Version::parse(v).is_ok())
             && self.program.as_deref().is_none_or(|id| {
@@ -170,7 +178,18 @@ pub fn parse_directory(body: &[u8]) -> Res<Vec<AppListing>> {
     Ok(directory
         .apps
         .into_iter()
-        .filter_map(|entry| serde_json::from_value::<AppListing>(entry).ok())
+        .filter_map(|mut entry| {
+            // An invalid optional homepage never hides an otherwise valid listing.
+            let homepage = entry.as_object_mut()?.remove("homepage");
+            let mut app = serde_json::from_value::<AppListing>(entry).ok()?;
+            app.link_domains.iter_mut().for_each(|domain| domain.make_ascii_lowercase());
+            if let Some(serde_json::Value::String(link)) = homepage {
+                if link.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://")) {
+                    app.homepage = program_page(&link, &app.link_domains).ok().map(String::from);
+                }
+            }
+            Some(app)
+        })
         .filter(|app| app.valid() && ids.insert(app.id.clone()))
         .take(MAX_APPS)
         .collect())
@@ -182,12 +201,14 @@ fn remember(apps: &[AppListing]) {
         entries.clear();
         for app in apps {
             if let Some(id) = &app.program {
-                entries.entry(id.clone()).or_default().extend(app.link_domains.iter().map(|d| d.to_ascii_lowercase()));
+                entries.entry(id.clone()).or_default().extend(app.link_domains.iter().cloned());
             }
         }
     }
     if let Ok(mut set) = LISTED.lock() {
         set.clear();
+        // Apps without a seat registration use the ordinary exact-link opener.
+        set.extend(apps.iter().filter(|app| app.program.is_none()).filter_map(|app| app.homepage.clone()));
         set.extend(apps.iter().filter_map(|a| a.action.as_ref()).map(|a| a.link.clone()));
     }
 }
@@ -263,7 +284,8 @@ mod tests {
             app("Bad ID", "https://example.com/"),
             app("plain-link", "http://example.com/"),
             app("odd-link", "https://example.com:9000/"),
-            {"id": "no-action", "name": "Quiet", "maker": "Me", "games": ["any"], "description": "No link."},
+            {"id": "no-action", "name": "Quiet", "maker": "Me", "games": ["any"], "description": "No action.",
+                "link_domains": ["example.org"], "homepage": "https://example.org/about"},
             {"id": "no-games", "name": "X", "maker": "Me", "games": [], "description": "x"},
             {"id": "long", "name": "x".repeat(61), "maker": "Me", "games": ["any"], "description": "x"},
             {"id": "control", "name": "a\u{7}b", "maker": "Me", "games": ["any"], "description": "x"},
@@ -276,8 +298,11 @@ mod tests {
         assert!(allowed("https://example.com/waitlist/").is_ok());
         assert!(allowed("https://example.com/duplicate/").is_err());
         assert!(allowed("https://example.com/").is_err());
+        assert!(allowed("https://example.org/about").is_ok());
+        assert!(allowed("https://example.org/elsewhere").is_err());
         // A newer list replaces the old links.
         remember(&[]);
+        assert!(allowed("https://example.org/about").is_err());
         assert!(allowed("https://example.com/waitlist/").is_err());
     }
 
@@ -314,6 +339,48 @@ mod tests {
         assert_eq!(parse(&entry)[0].program.as_deref(), Some("program-9"));
         for bad in [json!(""), json!("9-test"), json!("bad id"), json!("a".repeat(49)), json!(42)] {
             entry["program"] = bad;
+            assert!(parse(&entry).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_the_listings_own_domains_can_supply_a_homepage() {
+        let mut entry = app("partner", "https://example.com/join/");
+        let parse = |entry: &serde_json::Value| {
+            parse_directory(json!({"version": 1, "apps": [entry]}).to_string().as_bytes()).unwrap()
+        };
+        entry["program"] = json!("program-9");
+        entry["homepage"] = json!("https://example.com/");
+        assert_eq!(parse(&entry)[0].homepage, None);
+        entry["link_domains"] = json!(["Example.COM"]);
+        assert_eq!(parse(&entry)[0].homepage.as_deref(), Some("https://example.com/"));
+        entry["homepage"] = json!("https://play.example.com");
+        assert_eq!(parse(&entry)[0].homepage.as_deref(), Some("https://play.example.com/"));
+        for bad in [json!("http://example.com/"), json!("https://example.com.evil.org/"),
+            json!("https://otherexample.com/"), json!("https://user@example.com/"),
+            json!("https://example.com:8080/"), json!("/about"), json!(42)] {
+            entry["homepage"] = bad;
+            assert_eq!(parse(&entry)[0].homepage, None);
+        }
+        entry.as_object_mut().unwrap().remove("homepage");
+        assert_eq!(parse(&entry)[0].homepage, None);
+    }
+
+    #[test]
+    fn terms_are_optional_https_pages_and_actions_require_link() {
+        let mut entry = app("partner", "https://example.com/join/");
+        let parse = |entry: &serde_json::Value| {
+            parse_directory(json!({"version": 1, "apps": [entry]}).to_string().as_bytes()).unwrap()
+        };
+        assert!(parse(&entry)[0].terms_url.is_none());
+        entry["terms_url"] = json!("https://example.com/terms/");
+        assert_eq!(parse(&entry)[0].terms_url.as_deref(), Some("https://example.com/terms/"));
+        entry["action"] = json!({"label": "Join", "url": "https://example.com/join/"});
+        assert!(parse(&entry).is_empty());
+        entry.as_object_mut().unwrap().remove("action");
+        assert_eq!(parse(&entry).len(), 1);
+        for bad in [json!("http://example.com/"), json!("https://user@example.com/"), json!(42)] {
+            entry["terms_url"] = bad;
             assert!(parse(&entry).is_empty());
         }
     }

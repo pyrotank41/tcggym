@@ -199,7 +199,9 @@ rollback;
 -- Multiple pulls, including after a key replacement, have one audit entry
 -- per recipient. No audit row is written for a denied request.
 do $$begin
-  assert (select count(*)=5 from game.record_releases where program='sample-4');
+  -- Four manual choices, two current named games and two explicit legacy choices.
+  -- Neither private legacy rematch may add a release.
+  assert (select count(*)=8 from game.record_releases where program='sample-4');
   assert (select count(*)=0 from game.record_releases where program='sample-5');
   assert not exists(select from game.record_releases r join game.matches m on r.match_id=m.id
     where not m.has_program_seat or m.finished_at is null or r.released_at < m.finished_at

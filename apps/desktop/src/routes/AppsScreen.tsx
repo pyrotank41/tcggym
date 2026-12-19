@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useServices } from "../app/context.tsx";
+import { AppHomepage } from "../components/AppHomepage.tsx";
 import { Button } from "../components/Ui.tsx";
 import { isIncluded, loadApps, showsFor, type AppListing } from "../lib/apps.ts";
 import { LINKS } from "../lib/links.ts";
@@ -55,7 +56,7 @@ export function AppsScreen({ search }: { search: AppsSearch }) {
         <span aria-hidden="true" className={isIncluded(app) ? "app-logo included" : "app-logo"}>{isIncluded(app) ? "T" : app.name.slice(0, 1)}</span>
         <div className="min-w-0 flex-1">
           <h2>{app.name} {app.games.map((g) => <span key={g} className={g === "any" ? "app-tag" : "app-tag for-game"}>{GAME_NAME[g] ?? g}</span>)}</h2>
-          <p className="gym-sub">by {app.maker} · {isIncluded(app) ? app.description : <q>{app.description}</q>}</p>
+          <p className="gym-sub">by {app.maker} · {isIncluded(app) ? app.description : <q>{app.description}</q>}<AppHomepage app={app} /></p>
         </div>
         {isIncluded(app) ? <span className="app-included">Included</span> : app.action &&
           <Button kind="primary" disabled={!platform.openLink} onClick={() => void open(app.action!.link)}>{app.action.label}</Button>}

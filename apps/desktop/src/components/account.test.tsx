@@ -1,7 +1,7 @@
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { renderApp } from "../test/helpers.tsx";
+import { managePictures, renderApp, renderGameSettings } from "../test/helpers.tsx";
 import type { Account, SignInMethods } from "./AccountCard.tsx";
 import { CARD_NOTICE, NOTICE_REQUIRED } from "./OnePieceCards.tsx";
 
@@ -15,7 +15,7 @@ async function enable(account: Account) {
   await userEvent.click(screen.getByLabelText("Show developer account controls"));
 }
 
-it("asks for one code, requires age and both policies, opens online play and One Piece card pictures without an invitation", async () => {
+it("asks for one code, requires age and both policies, opens online play without an invitation", async () => {
   const account = vi.fn<Account>().mockResolvedValueOnce(null).mockResolvedValueOnce(null)
     .mockResolvedValueOnce(waiting).mockResolvedValueOnce({ ...waiting, accepted: true, online: true, one_piece: true })
     .mockResolvedValueOnce({ ...waiting, accepted: true, blocked: true })
@@ -32,7 +32,8 @@ it("asks for one code, requires age and both policies, opens online play and One
   await userEvent.click(screen.getByLabelText(/I am 13 or older/));
   await userEvent.click(accept);
   expect(account).toHaveBeenLastCalledWith({ type: "accept", confirmed: true, terms: "terms-draft-1", privacy: "privacy-draft-1" });
-  await screen.findByText(/Online access enabled. One Piece card pictures available./);
+  await screen.findByText("Online access enabled.");
+  expect(screen.queryByText(/One Piece/)).toBeNull();
   await userEvent.click(screen.getByText("Refresh account"));
   await screen.findByText(/This account can't play online/);
   expect(JSON.stringify(localStorage)).not.toMatch(/example.invalid|012345|aaaaaaa/);
@@ -53,7 +54,7 @@ it("cancels a browser attempt and restores an existing account without repeating
   await userEvent.click(await screen.findByText("Cancel"));
   expect(account).toHaveBeenLastCalledWith({ type: "cancel" });
   await userEvent.click(await screen.findByText("Sign in with Discord"));
-  await screen.findByText(/One Piece card pictures available/);
+  await screen.findByText("Online access enabled.");
   expect(screen.queryByText("Accept and continue")).toBeNull();
 });
 
@@ -89,9 +90,7 @@ it("offers the picture download to an uninvited account that accepted the agreem
     report({ phase: "Downloading", done: 10, total: 20 });
     return new Promise<string>(resolve => { finish = resolve; });
   });
-  renderApp({ path: "/settings", platform: { account, art: {
-    pictures: cards, status: vi.fn(), start: vi.fn(), cancel: vi.fn(),
-  } } });
+  const ui = await cardsPanel(account, cards);
   await userEvent.click(await screen.findByText("Add One Piece pictures"));
   await userEvent.click(await screen.findByLabelText("I understand"));
   await userEvent.click(screen.getByRole("button", { name: "Add pictures" }));
@@ -100,8 +99,8 @@ it("offers the picture download to an uninvited account that accepted the agreem
   expect(await screen.findByRole("progressbar", { name: "Downloading" })).toHaveValue(10);
   finish("1.0.0");
   await screen.findByText(/Pictures 1.0.0 installed/);
-  await userEvent.click(screen.getByText("Sign out"));
-  await screen.findByText("Sign in with Discord");
+  await act(async () => { await ui.services.platform.account!({ type: "sign_out" }); });
+  expect(screen.queryByText("Update One Piece pictures")).toBeNull();
   await userEvent.click(screen.getByText("Remove pictures"));
   await userEvent.click(screen.getByText("Confirm removal"));
   await screen.findByText("Sign in to add One Piece card pictures.");
@@ -213,16 +212,14 @@ it("shows the size before downloading and explains each reason the picture downl
     if (action === "status") return null;
     throw new Error("Too many downloads today. Try again tomorrow.");
   });
-  renderApp({ path: "/settings", platform: { account, art: {
-    pictures: cards, status: vi.fn(), start: vi.fn(), cancel: vi.fn(),
-  } } });
+  const ui = await cardsPanel(account, cards);
   await screen.findByText("Accept the agreement in Settings to add One Piece card pictures.");
   expect(screen.queryByText("Add One Piece pictures")).toBeNull();
-  await userEvent.click(screen.getByText("Refresh account"));
+  await act(async () => { await ui.services.platform.account!({ type: "status" }); });
   await screen.findByText("One Piece card pictures aren't available for this account.");
   expect(screen.queryByText("Add One Piece pictures")).toBeNull();
   expect(screen.queryByText(/One Piece card pictures available/)).toBeNull();
-  await userEvent.click(screen.getByText("Refresh account"));
+  await act(async () => { await ui.services.platform.account!({ type: "status" }); });
   await screen.findByText("The download is about 400 MB.");
   await userEvent.click(screen.getByText("Add One Piece pictures"));
   await screen.findByText("Too many downloads today. Try again tomorrow.");
@@ -230,14 +227,16 @@ it("shows the size before downloading and explains each reason the picture downl
 
 const ready = { ...waiting, accepted: true, online: true, one_piece: true };
 type Cards = NonNullable<import("../stores/art.ts").ArtTools["pictures"]>;
-function cardsPanel(account: Account, cards: Cards) {
-  renderApp({ path: "/settings", platform: { account, art: { pictures: cards, status: vi.fn(), start: vi.fn(), cancel: vi.fn() } } });
+async function cardsPanel(account: Account, cards: Cards) {
+  const ui = renderGameSettings({ account, art: { pictures: cards, status: vi.fn(), start: vi.fn(), cancel: vi.fn() } });
+  await managePictures();
+  return ui;
 }
 
 it("shows the card notice before the first download; Cancel downloads nothing; Add needs the tick", async () => {
   const account = vi.fn<Account>().mockResolvedValueOnce(ready).mockResolvedValueOnce({ ...ready, card_notice: true });
   const cards = vi.fn<Cards>(async action => action === "install" ? "1.0.0" : null);
-  cardsPanel(account, cards);
+  await cardsPanel(account, cards);
   await userEvent.click(await screen.findByText("Add One Piece pictures"));
   const dialog = await screen.findByRole("dialog", { name: "Before you add the One Piece card pictures" });
   expect(dialog).toHaveTextContent("TCGgym is an unofficial practice tool. It is not affiliated with, endorsed or sponsored by Bandai or the One Piece rights holders.");
@@ -269,7 +268,7 @@ it("downloads nothing when the notice can't be recorded", async () => {
   const account = vi.fn<Account>().mockResolvedValueOnce(ready)
     .mockRejectedValueOnce(new Error("Could not record the card notice. Check for updates and try again."));
   const cards = vi.fn<Cards>(async () => null);
-  cardsPanel(account, cards);
+  await cardsPanel(account, cards);
   await userEvent.click(await screen.findByText("Add One Piece pictures"));
   await userEvent.click(await screen.findByLabelText("I understand"));
   await userEvent.click(screen.getByRole("button", { name: "Add pictures" }));
@@ -285,7 +284,7 @@ it("remembers the accepted notice for the first download and for updates", async
     if (action === "install") installed = installed ? "1.1.0" : "1.0.0";
     return installed;
   });
-  cardsPanel(account, cards);
+  await cardsPanel(account, cards);
   await userEvent.click(await screen.findByText("Add One Piece pictures"));
   await screen.findByText(/Pictures 1.0.0 installed/);
   await userEvent.click(screen.getByText("Update One Piece pictures"));
@@ -304,7 +303,7 @@ it("shows the notice again when the server asks for a newer version, including b
     if (!asked) { asked = true; throw new Error(NOTICE_REQUIRED); }
     return "1.1.0";
   });
-  cardsPanel(account, cards);
+  await cardsPanel(account, cards);
   await userEvent.click(await screen.findByText("Update One Piece pictures"));
   await screen.findByRole("dialog", { name: "Before you add the One Piece card pictures" });
   expect(screen.queryByText(NOTICE_REQUIRED)).toBeNull();

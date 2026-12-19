@@ -3,12 +3,13 @@ import { createStore } from "zustand/vanilla";
 import type { EngineClient, GameSnapshot, PackInfo, ReplayFrame, ReplayInfo, ReplaySource } from "@tcggym/engine-client";
 
 export interface ReplayState {
-  info: ReplayInfo | null;
+  info: (ReplayInfo & { sessionOnly?: boolean }) | null;
   pack: PackInfo | null;
   frame: ReplayFrame | null;
   seat: number;
   steps: readonly number[];
   error: string | null;
+  openVisible(frames: ReplayFrame[], pack: PackInfo, outcome: GameSnapshot["outcome"]): Promise<boolean>;
   openRoom(snapshot: GameSnapshot, pack: PackInfo): Promise<boolean>;
   open(source: ReplaySource): Promise<boolean>;
   goto(step: number): Promise<void>;
@@ -21,6 +22,7 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export function createReplayStore(client: EngineClient) {
   // Responses from a prior seek, viewing seat or replay must never replace the current frame.
   let request = 0;
+  let visible: ReplayFrame[] | undefined;
   const read = (info: ReplayInfo, step: number, seat: number) => info.fullRoom && !info.downloaded
     ? client.roomRecordFrame!(info.replay_id, step, seat)
     : client.replayFrame(info.replay_id, step, seat);
@@ -30,6 +32,20 @@ export function createReplayStore(client: EngineClient) {
     frame: null,
     seat: 0, steps: [],
     error: null,
+    async openVisible(frames, pack, outcome) {
+      const first = frames[0];
+      if (!first) return false;
+      const seat = first.observation.view.viewer;
+      if (frames.some(frame => frame.observation.view.viewer !== seat)) return false;
+      await get().close();
+      visible = frames;
+      set({ info: { sessionOnly: true, replay_id: first.replay_id, pack_id: pack.pack_id,
+        ...(first.messages !== undefined && { onlineSeat: seat }),
+        players: pack.players, decks: [], total_steps: frames.length - 1, outcome,
+        notice: "Showing the positions seen from your seat during this session." },
+        pack, seat, frame: first, error: null, steps: [] });
+      return true;
+    },
     async openRoom(snapshot, pack) {
       if (!snapshot.online || snapshot.status !== "over") return false;
       await get().close();
@@ -87,7 +103,7 @@ export function createReplayStore(client: EngineClient) {
       const token = ++request;
       const s = Math.max(0, Math.min(info.total_steps, step));
       try {
-        const frame = await read(info, s, seat);
+        const frame = visible ? visible[s]! : await read(info, s, seat);
         if (token === request) set({ frame, error: null });
       } catch (e) {
         if (token === request) set({ error: msg(e) });
@@ -95,7 +111,7 @@ export function createReplayStore(client: EngineClient) {
     },
     async setSeat(seat) {
       const { info, frame } = get();
-      if (!info || (info.onlineSeat !== undefined && !info.fullRoom)) return;
+      if (!info || info.sessionOnly || (info.onlineSeat !== undefined && !info.fullRoom)) return;
       const token = ++request;
       try {
         const next = await read(info, frame?.step ?? 0, seat);
@@ -108,7 +124,8 @@ export function createReplayStore(client: EngineClient) {
       request++;
       const { info } = get();
       set({ info: null, frame: null, pack: null, error: null });
-      if (info) await client.closeReplay(info.replay_id).catch(() => undefined);
+      visible = undefined;
+      if (info && !info.sessionOnly) await client.closeReplay(info.replay_id).catch(() => undefined);
     },
   }));
 }

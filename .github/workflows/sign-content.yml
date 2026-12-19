@@ -1,0 +1,174 @@
+name: Sign content release
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Content repository
+        type: choice
+        required: true
+        options:
+          - pyrotank41/tcggym-onepiece
+          - pyrotank41/tcggym-onepiece-cards
+      commit:
+        description: Full reviewed commit SHA
+        type: string
+        required: true
+      channel:
+        description: Release channel
+        type: choice
+        required: true
+        options: [stable, beta]
+      notes:
+        description: One line for players (up to 160 characters)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'pyrotank41/tcggym' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      REPO: ${{ inputs.repository }}
+      REV: ${{ inputs.commit }}
+      CHANNEL: ${{ inputs.channel }}
+    steps:
+      - name: Require an approved source
+        run: |
+          [[ "$REPO" == pyrotank41/tcggym-onepiece || "$REPO" == pyrotank41/tcggym-onepiece-cards ]]
+          [[ "$REV" =~ ^[0-9a-fA-F]{40}$ ]]
+          [[ "$CHANNEL" == stable || "$CHANNEL" == beta ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Build without signing
+        run: |
+          [[ "$(git rev-parse HEAD)" == "${REV,,}" ]]
+          python3 -B release.py --channel "$CHANNEL"
+          cp dist/*.tar "$RUNNER_TEMP/pack.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-pack
+          path: ${{ runner.temp }}/pack.tar
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      # Fresh runner. Only the desktop repository provides executable code here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-pack
+          path: incoming
+      - name: Construct the canonical release.py payload from the archive
+        env:
+          REPO: ${{ inputs.repository }}
+          CHANNEL: ${{ inputs.channel }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, tarfile
+          from pathlib import Path
+          repo, channel, notes = (os.environ[k] for k in ("REPO", "CHANNEL", "NOTES"))
+          feed = {"pyrotank41/tcggym-onepiece": "onepiece", "pyrotank41/tcggym-onepiece-cards": "onepiece-cards"}[repo]
+          cards = feed == "onepiece-cards"
+          if not notes.isprintable() or not 1 <= len(notes.strip()) <= 160:
+              raise ValueError("Invalid release notes")
+          pack = Path("incoming/pack.tar")
+          if pack.is_symlink() or not pack.is_file() or pack.stat().st_size > 32 * 1024 * 1024:
+              raise ValueError("Invalid archive")
+          with tarfile.open(pack, "r:") as tar:
+              member = tar.getmember("manifest.json")
+              if not member.isfile() or member.size > 16384:
+                  raise ValueError("Invalid manifest")
+              m = json.load(tar.extractfile(member))
+          version = m["version" if cards else "pack_version"]
+          stable = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
+          suffix = {"stable": "", "beta": r"-beta\.[1-9][0-9]*"}[channel]
+          if not re.fullmatch(stable + suffix, version) or not re.fullmatch(stable, m["min_engine"]):
+              raise ValueError("Wrong channel or version")
+          if cards:
+              if m["id"] != feed or type(m["count"]) is not int or not re.fullmatch(stable, m["min_rules"]):
+                  raise ValueError("Invalid card release")
+          elif m["pack_id"] != "onepiece-ruleset":
+              raise ValueError("Invalid game")
+          digest = hashlib.sha256(pack.read_bytes()).hexdigest()
+          name = f"tcggym-{feed}-v{version}.tar"
+          url = f"https://github.com/{repo}/releases/download/v{version}/{name}"
+          release = dict(id=m["id"] if cards else m["pack_id"], version=version, min_engine=m["min_engine"],
+                         sha256=digest, url=url, notes=notes.strip())
+          if cards:
+              release.update(count=m["count"], min_rules=m["min_rules"])
+          Path("release.json").write_text(json.dumps(release, separators=(",", ":"), sort_keys=cards))
+          Path("dist").mkdir()
+          pack.rename(Path("dist", name))
+          Path("dist", name + ".sha256").write_text(f"{digest}  {name}\n")
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"VERSION={version}\nFEED={feed}", file=env)
+          PY
+      - name: Sign the exact feed bytes
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          ./node_modules/.bin/tauri signer sign --app-version "$VERSION" release.json >/dev/null 2>&1
+      - name: Package the signed feed
+        run: |
+          python3 -I - <<'PY'
+          import json, os
+          from pathlib import Path
+          version, feed = os.environ["VERSION"], os.environ["FEED"]
+          signed = json.dumps(dict(payload=Path("release.json").read_text(),
+                                   signature=Path("release.json.sig").read_text().strip())) + "\n"
+          out = Path("dist")
+          if "-beta." in version:
+              (out / f"{feed}-beta.json").write_text(signed)
+              out = out / f"v{version}"
+              out.mkdir()
+          (out / f"{feed}.json").write_text(signed)
+          PY
+      - name: Verify with the desktop's pinned key and install in a clean profile
+        run: |
+          rustup default stable
+          export CARGO_PROFILE_TEST_DEBUG=0
+          npm run build:ui
+          if [[ "$FEED" == onepiece ]]; then
+            export TCGGYM_GAME_CANDIDATE="$PWD/dist"
+            test_name=verify_release_candidate
+          else
+            export TCGGYM_CARD_CANDIDATE="$PWD/dist"
+            export TCGGYM_CARD_DECK_A="$RUNNER_TEMP/a.json" TCGGYM_CARD_DECK_B="$RUNNER_TEMP/b.json"
+            python3 -I - <<'PY'
+          import json, os
+          for seat, leader in [("A", 1), ("B", 22)]:
+              cards = [[f"OP09-{leader:03}", 1], ["DON", 10]]
+              cards += [[f"OP09-{leader+i:03}", 4 if i < 13 else 2] for i in range(1, 14)]
+              with open(os.environ["TCGGYM_CARD_DECK_" + seat], "w") as deck:
+                  json.dump(dict(cards=cards), deck)
+          PY
+            test_name=public_card_candidate
+          fi
+          set -o pipefail
+          cargo test --locked -p tcggym-desktop --lib "$test_name" -- --ignored | tee candidate.log
+          grep -F 'test result: ok. 1 passed' candidate.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-content
+          path: dist/
+          if-no-files-found: error

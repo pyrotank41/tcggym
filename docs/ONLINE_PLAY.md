@@ -1,6 +1,8 @@
 # Online play
 
-**Online play is open to anyone who signs in.** Sign in under **Settings** in the desktop release with Discord (email sign-in when available) and accept the current agreement. The [One Piece card list](CARD_DOWNLOAD.md) installs by itself, and the same account can add the card pictures without an invitation. A room uses the card list version its host chose. A joiner who lacks it gets it automatically. Then choose **One Piece → Play with a friend → Play online**. Choose a deck and create a room or enter a friend's room code. If all 30 rooms are in use, the app shows that you're in the queue and asks again every 20 seconds, which keeps your place. Choose **Stop waiting** to give it up.
+**Online play is open to anyone who signs in.** Sign in under **Settings** in the desktop release with Discord (email sign-in when available) and accept the current agreement. The [One Piece card list](CARD_DOWNLOAD.md) installs by itself, and the same account can add the card pictures without an invitation. A room uses the card list version its host chose. A joiner who lacks it gets it automatically. Then choose **One Piece → Play → Play a friend → Online room**. Choose a format and deck and create a room or enter a friend's room code. If all 30 rooms are in use, the app shows that you're in the queue and asks again every 20 seconds, which keeps your place. Choose **Stop waiting** to give it up.
+
+To [invite a registered program](SEAT_API.md#invite-a-registered-program), select its name under **Your apps** on the game’s Play tab. Pick a format and deck, check the opponent and select **Start**.
 
 The [hosted referee](../deploy/rooms/README.md) deals the cards, checks each choice and keeps the clock. It sends each player only what their seat can see. Each person can hold three unfinished rooms at a time. When the referee is busy or has trouble, the app says so in plain words and offline play keeps working. See the [capacity tests](LOAD_TEST.md) before raising the room limit.
 
@@ -24,12 +26,12 @@ export TCGGYM_LOOPBACK_TEST=1
 npm run dev
 ```
 
-1. In **Settings → Play**, enable **Show the advanced panel**. Choose **One Piece → Play with a friend → Play online (test)**.
+1. In **Settings → Play**, enable **Show the advanced panel**. Choose **One Piece → Play → Play a friend → Online room** and pick a format and deck.
 2. Keep the address `127.0.0.1:8787`, choose a deck and select **Create room**. The 12-character code works once. An idle waiting room expires after ten minutes.
 3. Open another development instance with the same flag. On macOS, run `TCGGYM_LOOPBACK_TEST=1 ./target/debug/tcggym-desktop` from the root in another terminal. The instances share a local profile. Choose the same game, enter the code and select **Join room**.
 4. Check your deck, format and timer. Desktop rooms between people reveal final card lists by default. To check this setting from a client, read `status.post_game_reveal` through the [Seat API](SEAT_API.md). Both players choose **Ready**. Changing a deck or the clock clears both confirmations.
 
-To try a program opponent, select **Create room for a program** in step 2 and replace `CODE` with the room code in this command.
+To try a program opponent, choose **Your apps → Play a program**, pick a format and deck, select **Create room for a program** and replace `CODE` with the room code in this command.
 
 ```sh
 env -u TCGGYM_PROGRAM_ACCESS cargo run --locked -p tcggym-server -- program CODE onepiece-ruleset test-green
@@ -50,6 +52,8 @@ Keep the app open if the connection drops and select **Reconnect to match**. Clo
 In games between people, **Opponent’s cards** shows the opponent's deck list, final hand and remaining Life by default. The room creator can disable this before play through the [Seat API](SEAT_API.md). Earlier replay steps still show only what your seat could see at that point. The reveal setting and community sharing are separate.
 
 Against a registered program, **Ready** alone keeps the program's replay limited to its seat. Explicitly choosing the program at confirmation allows it to request both decks, the deal and moves after this game. A rematch requires a fresh choice. See [game storage](GAME_STORAGE.md).
+
+In an online game, type at the bottom of the log and press Enter. Both seats receive your message. Set an optional public chat name in **Settings → Play** or leave it blank to use your seat number. Messages are saved with the game and appear between events when you watch a replay. **Mute** hides the other seat’s messages for this game. Turn off **Chat** under **Settings → Play** to hide incoming messages and the input. See [game storage](GAME_STORAGE.md).
 
 While signed in, open **Replays** and choose **Show online games**. A finished game stays in history after the 30-day [download window](SEAT_API.md#download-a-replay) closes. You can open a saved file offline. The program always downloads its own view. The person who explicitly chose that program can download both views.
 

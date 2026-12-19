@@ -8,7 +8,7 @@ import { Button, ErrorNote } from "./Ui.tsx";
  * Sign in with Discord, then the agreement step that online play needs. Closes by itself once the
  * account is signed in and has agreed; a blocked account sees why.
  */
-export function SignInSheet({ onClose, reason = "Sign in to play online, get card pictures and keep your bounty." }: {
+export function SignInSheet({ onClose, reason = "Sign in with Discord to play online and add card pictures. You can still play offline as a guest." }: {
   onClose: (signedIn: boolean) => void;
   reason?: string;
 }) {
@@ -40,20 +40,20 @@ export function SignInSheet({ onClose, reason = "Sign in to play online, get car
   };
 
   const close = () => onClose(!!status?.accepted);
-  return <Sheet title={status ? "Before you go online" : "Sign in"} onClose={close}>
-    <div className="flex flex-col gap-3 text-sm">
+  return <Sheet className="sign-in-sheet" title={status ? "Before you go online" : "Sign in"} onClose={close}>
+    <div className="flex flex-col gap-3">
       <ErrorNote message={error} />
       {!account ? <p>Accounts need the TCGgym app.</p> : !status ? <>
-        <p>{reason}</p>
+        <p className="gym-sub">{reason}</p>
         {busy === "discord" ? <>
           <p role="status">Continue in your browser, then come back here.</p>
           <Button onClick={() => void account({ type: "cancel" }).catch(() => setError("Couldn't cancel sign-in."))}>Cancel</Button>
         </> : <Button kind="primary" className="discord-button" onClick={() => void run("discord")}>Sign in with Discord</Button>}
-        <p className="text-xs text-muted">Offline play never needs an account.</p>
+        <button className="sheet-cancel" onClick={close}>Not now</button>
       </> : status.blocked ? <p>This account can't play online. Write to contact@tcggym.org if you think this is a mistake.</p> : <>
         <p>Play fairly and respect other players. We use Supabase to keep your sign-in details and agreement record.</p>
-        <p className="text-xs text-muted">Agreement · {TERMS_VERSIONS.terms} · {TERMS_VERSIONS.privacy}</p>
-        <label className="flex items-center gap-2">
+        <p className="gym-sub">Draft agreement · {TERMS_VERSIONS.terms} · {TERMS_VERSIONS.privacy}</p>
+        <label className="agreement-check">
           <input type="checkbox" disabled={!!busy} checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
           I am 13 or older and agree to the terms and privacy policy.
         </label>

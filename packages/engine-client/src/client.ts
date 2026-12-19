@@ -31,8 +31,9 @@ export interface EngineClient extends Partial<HubCommands> {
   /** Start a game. The human gets only its own observation; the seed is private until the end. */
   startGame(request: StartRequest): Promise<GameSnapshot>;
   connectProgram?(pack: string, deck: RoomDeck, format?: string): Promise<RoomAdmission>;
-  registeredPrograms?(): Promise<string[]>;
+  registeredPrograms?(beta?: boolean): Promise<string[]>;
   enterRoom?(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat?: boolean, selection?: RoomGame): Promise<RoomAdmission>;
+  sendRoomMessage?(id: number, messageId: number, text: string, name?: string): Promise<void>;
   roomStatus?(id: number): Promise<RoomStatus>;
   readyRoom?(id: number, generation: number, program?: string): Promise<RoomStatus>;
   openRoomRecord?(id: number): Promise<number | null>;

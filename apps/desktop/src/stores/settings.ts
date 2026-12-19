@@ -58,6 +58,7 @@ function readPrint(key: string): PrintChoice | DonFrontChoice {
 }
 
 export interface SettingsState {
+  soloClock: boolean;
   allowUndo: boolean;
   timer: TimerSettings;
   glass: Glass;
@@ -83,6 +84,9 @@ export interface SettingsState {
   showPhaseInTurn: boolean;
   /** The event log is open. The header button of the log changes this too, so the choice is remembered across games. */
   logExpanded: boolean;
+  chat: boolean;
+  chatName: string;
+  chatAcknowledged: boolean;
   /** Cards glide between zones when they move (cosmetic only; never delays a choice). */
   cardAnimations: boolean;
   animSpeed: AnimSpeed;
@@ -102,11 +106,11 @@ export interface SettingsState {
   autoCheckUpdates: boolean;
   /** Apply background offers between matches, reopening for native changes. */
   autoInstallUpdates: boolean;
-  set(patch: Partial<Pick<SettingsState, "allowUndo" | "timer" | "glass" | "cardDepth" | "donFront" | "donPrint" | "backPrint" | "theme" | "artFolder" | "programDelayMs" | "advanced" | "developerAccounts" | "casualFormats" | "showAllMoves" | "confirmEffectSkip" | "showPhaseStrip" | "showPhaseInTurn" | "logExpanded" | "cardAnimations" | "animSpeed" | "showAttackArrow" | "updateServer" | "autoCheckUpdates" | "autoInstallUpdates" | "opponentSide" | "tableBackground" | "tableDim" | "tableImage">>): void;
+  set(patch: Partial<Pick<SettingsState, "soloClock" | "allowUndo" | "timer" | "glass" | "cardDepth" | "donFront" | "donPrint" | "backPrint" | "theme" | "artFolder" | "programDelayMs" | "advanced" | "developerAccounts" | "casualFormats" | "showAllMoves" | "confirmEffectSkip" | "showPhaseStrip" | "showPhaseInTurn" | "chatName" | "chatAcknowledged" | "chat" | "logExpanded" | "cardAnimations" | "animSpeed" | "showAttackArrow" | "updateServer" | "autoCheckUpdates" | "autoInstallUpdates" | "opponentSide" | "tableBackground" | "tableDim" | "tableImage">>): void;
 }
 
 const KEY = "tcggym.settings";
-const DEFAULTS = { allowUndo: false, timer: defaultTimer, glass: defaultGlass, cardDepth: "flat" as CardDepth, theme: "system" as Theme, artFolder: "", programDelayMs: 450, advanced: false, developerAccounts: false, casualFormats: {} as Record<string, string>, showAllMoves: false, confirmEffectSkip: false, showPhaseStrip: false, showPhaseInTurn: true, logExpanded: true, cardAnimations: true, animSpeed: "normal" as AnimSpeed, showAttackArrow: true, updateServer: DEFAULT_UPDATE_SERVER, autoCheckUpdates: true, autoInstallUpdates: false, opponentSide: "upright" as OpponentSide, tableBackground: "midnight" as TableBackground, tableDim: 0 };
+const DEFAULTS = { soloClock: false, allowUndo: false, timer: defaultTimer, glass: defaultGlass, cardDepth: "flat" as CardDepth, theme: "system" as Theme, artFolder: "", programDelayMs: 450, advanced: false, developerAccounts: false, casualFormats: {} as Record<string, string>, showAllMoves: false, confirmEffectSkip: false, showPhaseStrip: false, showPhaseInTurn: true, logExpanded: true, chat: true, chatName: "", chatAcknowledged: false, cardAnimations: true, animSpeed: "normal" as AnimSpeed, showAttackArrow: true, updateServer: DEFAULT_UPDATE_SERVER, autoCheckUpdates: true, autoInstallUpdates: false, opponentSide: "upright" as OpponentSide, tableBackground: "midnight" as TableBackground, tableDim: 0 };
 type Stored = typeof DEFAULTS;
 
 const IMAGE_KEY = "tcggym.settings.tableImage";
@@ -132,6 +136,7 @@ function readBase(): Stored {
     const v = localOptions(JSON.parse(raw) as Partial<Stored>);
     return {
       allowUndo: v.allowUndo === true,
+      soloClock: v.soloClock === true,
       // 0.1.37 wrote the old 15-minute default on every preference change.
       // Only migrate that preset. Match saves retain their original limits.
       timer: readTimer(v.allowUndo === undefined && v.timer ? {
@@ -150,6 +155,9 @@ function readBase(): Stored {
       confirmEffectSkip: v.confirmEffectSkip === true,
       showPhaseStrip: v.showPhaseStrip === true,
       showPhaseInTurn: v.showPhaseInTurn !== false,
+      chatName: typeof v.chatName === "string" && /^[a-zA-Z0-9_-]{1,24}$/.test(v.chatName) ? v.chatName : "",
+      chat: v.chat !== false,
+      chatAcknowledged: v.chatAcknowledged === true,
       logExpanded: v.logExpanded !== false,
       cardAnimations: typeof v.cardAnimations === "boolean" ? v.cardAnimations : defaultAnimations(),
       animSpeed: v.animSpeed === "slow" || v.animSpeed === "fast" || v.animSpeed === "normal" ? v.animSpeed : DEFAULTS.animSpeed,
@@ -172,9 +180,9 @@ export function createSettingsStore() {
     ...read(),
     set(patch) {
       set(patch);
-      const { allowUndo, timer, glass, cardDepth, theme, artFolder, programDelayMs, advanced, developerAccounts, casualFormats, showAllMoves, confirmEffectSkip, showPhaseStrip, showPhaseInTurn, logExpanded, cardAnimations, animSpeed, showAttackArrow, updateServer, autoCheckUpdates, autoInstallUpdates, opponentSide, tableBackground, tableDim, tableImage } = get();
+      const { soloClock, allowUndo, timer, glass, cardDepth, theme, artFolder, programDelayMs, advanced, developerAccounts, casualFormats, showAllMoves, confirmEffectSkip, showPhaseStrip, showPhaseInTurn, logExpanded, chat, chatName, chatAcknowledged, cardAnimations, animSpeed, showAttackArrow, updateServer, autoCheckUpdates, autoInstallUpdates, opponentSide, tableBackground, tableDim, tableImage } = get();
       try {
-        localStorage.setItem(KEY, JSON.stringify({ allowUndo, timer, glass, cardDepth, theme, artFolder, programDelayMs, advanced, developerAccounts, casualFormats, showAllMoves, confirmEffectSkip, showPhaseStrip, showPhaseInTurn, logExpanded, cardAnimations, animSpeed, showAttackArrow, updateServer, autoCheckUpdates, autoInstallUpdates, opponentSide, tableBackground, tableDim }));
+        localStorage.setItem(KEY, JSON.stringify({ soloClock, allowUndo, timer, glass, cardDepth, theme, artFolder, programDelayMs, advanced, developerAccounts, casualFormats, showAllMoves, confirmEffectSkip, showPhaseStrip, showPhaseInTurn, logExpanded, chat, chatName, chatAcknowledged, cardAnimations, animSpeed, showAttackArrow, updateServer, autoCheckUpdates, autoInstallUpdates, opponentSide, tableBackground, tableDim }));
       } catch {
         /* storage unavailable: the choice lasts until the window closes */
       }

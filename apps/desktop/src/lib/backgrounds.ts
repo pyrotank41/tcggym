@@ -73,7 +73,7 @@ export function backgroundLayers(id: TableBackground, dark: boolean, dim: number
     return [shade, `url("${safe}") center / cover no-repeat`].filter(Boolean).join(",");
   }
   if (glass && id === "midnight") {
-    const glow = dark ? ["#7650bb80", "#b747844d", "#47349891"] : ["#a68ce899", "#f5a7cd80", "#9886e58c"];
+    const glow = dark ? ["#7650bb30", "#b7478414", "#47349838"] : ["#a68ce840", "#f5a7cd38", "#9886e540"];
     return [shade, `radial-gradient(ellipse at 18% 18%, ${glow[0]}, transparent 54%)`,
       `radial-gradient(ellipse at 92% 60%, ${glow[1]}, transparent 43%)`,
       `radial-gradient(ellipse at 46% 100%, ${glow[2]}, transparent 52%)`, "var(--bg)"].filter(Boolean).join(",");

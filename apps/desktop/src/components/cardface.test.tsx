@@ -245,3 +245,41 @@ describe("local card designs", () => {
     localStorage.clear();
   });
 });
+
+describe("One Piece paper face", () => {
+  const pack = { ...hinted, game: "onepiece" };
+  it("prints data and divides a two-colour frame and six wedges on the table", () => {
+    const info = card({
+      id: "TC01-016", name: "Quartermaster", kind: "character", colors: ["red", "blue"],
+      stats: { cost: 4, power: 5000, counter: 1000 }, attribute: "Strike", traits: ["Airship Crew"],
+      text: "[Blocker]\n[DON!! x1] [On Play] Draw 1 card.\n[Trigger] Play this card.", rarity: "R", block: "3",
+    });
+    const { container } = renderWith(<CardFace info={info} pack={pack} size="sm" hideText />);
+    expect(screen.getByTestId("cf-cost")).toHaveTextContent("4");
+    expect(screen.getByTestId("cf-power")).toHaveTextContent("5000");
+    expect(screen.getByTestId("cf-counter")).toHaveTextContent("+1000");
+    expect(container.querySelector(".op-attr")).toHaveTextContent("Strike");
+    expect(container.querySelector(".op-name")).toHaveTextContent(info.name);
+    expect(container.querySelector(".op-traits")).toHaveTextContent("Airship Crew");
+    expect(container.querySelector(".op-number")).toHaveTextContent("TC01-016R3");
+    expect(container.querySelector(".op-timing")).toHaveTextContent("On Play");
+    expect(container.querySelector(".op-don")).toHaveTextContent("DON!! x1");
+    expect(container.querySelector(".op-keyword")).toHaveTextContent("Blocker");
+    expect(container.querySelector(".op-effect")).toHaveTextContent("Draw 1 card.");
+    expect(container.querySelector(".op-trigger")).toHaveTextContent("Play this card.");
+    const print = container.querySelector<HTMLElement>(".op-face")!;
+    expect(print).not.toHaveTextContent(/red|blue/i);
+    expect(print.style.getPropertyValue("--left")).toBe("#c8202f");
+    expect(print.style.getPropertyValue("--right")).toBe("#1d6fb8");
+    const wedges = [...print.querySelectorAll(".op-hex polygon:not([fill=none])")];
+    expect(wedges.map((w) => w.getAttribute("fill"))).toEqual(["#1d6fb8", "#124a7d", "#1d6fb8", "#8f1420", "#c8202f", "#8f1420"]);
+  });
+
+  it("uses life instead of cost and keeps inline trigger references inside the effect", () => {
+    const info = card({ kind: "leader", stats: { life: 4, cost: 0, power: 5000 }, text: "Choose a card with [Trigger] in your hand." });
+    const { container } = renderWith(<CardFace info={info} pack={pack} />);
+    expect(screen.getByTestId("cf-life")).toHaveTextContent("4");
+    expect(screen.queryByTestId("cf-cost")).toBeNull();
+    expect(container.querySelector(".op-trigger")).toBeNull();
+  });
+});

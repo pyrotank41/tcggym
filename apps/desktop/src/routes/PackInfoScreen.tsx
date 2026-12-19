@@ -3,6 +3,8 @@ import { useNavigate } from "@tanstack/react-router";
 import type { SupportStatus } from "@tcggym/engine-client";
 import { useArt, useGame, useLibrary, useProfile, useServices } from "../app/context.tsx";
 import { useSelectedPack } from "./GameHub.tsx";
+import { cardRules } from "../lib/cards.ts";
+import { Sheet } from "../components/Sheet.tsx";
 import { CardFace } from "../components/CardFace.tsx";
 import { Button, Card, Page } from "../components/Ui.tsx";
 import { GinChoices, GinRulesText } from "../components/gin/GinRules.tsx";
@@ -34,7 +36,12 @@ export function PackInfoScreen() {
   const nav = useNavigate();
   const [filter, setFilter] = useState<"all" | SupportStatus>("all");
   const [open, setOpen] = useState<string | null>(null);
-  const cards = useMemo(() => (pack ? pack.cards.filter((c) => filter === "all" || c.support.status === filter) : []), [pack, filter]);
+  const [query, setQuery] = useState("");
+  const cards = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return pack?.cards.filter(c => (filter === "all" || c.support.status === filter) &&
+      (!term || c.name.toLowerCase().includes(term) || c.id.toLowerCase().includes(term))) ?? [];
+  }, [pack, filter, query]);
   if (!pack) {
     return (
       <Page title="Game info">
@@ -79,7 +86,72 @@ export function PackInfoScreen() {
           <span role="status" className="text-sm text-muted">{busy ? "Leave the table before refreshing." : downloading ? "Waiting for card images." :
             notice || "Read card data, images and decks from this Mac again."}</span>
         </div>}
-      <Card title="Game and rules">
+      <Card title="Cards">
+        <div className="catalog-tools">
+          <input type="search" className="hub-field" placeholder="Search by name or card number…"
+            aria-label="Search cards" value={query} onChange={e => { setQuery(e.target.value); setPage(0); }} />
+          <label className="inline-flex items-center gap-2 text-sm">
+            Show
+            <select className="hub-field" value={filter} onChange={(e) => { setFilter(e.target.value as typeof filter); setPage(0); }}>
+              <option value="all">all cards</option>
+              <option value="verified">verified</option>
+              <option value="not-started">not verified yet</option>
+              <option value="needs-block">needs a building block</option>
+            </select>
+          </label>
+        </div>
+        <p role="status" className="gym-sub my-3">{cards.length.toLocaleString()} {cards.length === 1 ? "card" : "cards"}
+          {cards.length === 0 && <> · <button className="underline" onClick={() => { setFilter("all"); setQuery(""); setPage(0); }}>Clear filters</button></>}
+        </p>
+        <ul className="catalog-cards">
+          {cards.slice(page * 36, (page + 1) * 36).map((c) => (
+            <li key={c.id}>
+              <button type="button" onClick={() => setOpen(c.id)} aria-label={`${c.name}, ${c.kind}, ${LABEL[c.support.status]}`} aria-haspopup="dialog" className="rounded-lg text-left">
+                <CardFace info={c} pack={pack} size="fill" />
+              </button>
+            </li>
+          ))}
+        </ul>
+        {cards.length > 36 && <div className="mt-3 flex items-center gap-2">
+          <Button disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
+          <span className="text-sm">{page + 1} / {Math.ceil(cards.length / 36)}</span>
+          <Button disabled={(page + 1) * 36 >= cards.length} onClick={() => setPage(page + 1)}>Next</Button>
+        </div>}
+        {selected && <Sheet title={selected.name} onClose={() => setOpen(null)}>
+          <div className="catalog-preview"><CardFace pack={pack} info={selected} size="fill" hideText /></div>
+          {selected.text && <p className="mt-3">{cardRules(selected)}</p>}
+          <p className="gym-sub mt-3">{selected.id} · {selected.kind} · {LABEL[selected.support.status]}
+            {selected.response_only && " · Can only be played in a response window"}
+          </p>
+        </Sheet>}
+      </Card>
+      <details className="gym-panel catalog-info">
+        <summary>Card support</summary>
+        <p className="mb-2 text-sm text-muted">
+          Every card carries a mark tied to the rules version. "Needs a building block" cards use an effect the engine does not have yet, so they cannot be played.
+        </p>
+        <ul className="mb-3 flex flex-wrap gap-3 text-sm">
+          {counts.map(([s, n]) => (
+            <li key={s} className="text-muted">
+              {LABEL[s]}: <b>{n}</b>
+            </li>
+          ))}
+        </ul>
+        {needs.length > 0 && (
+          <div className="mb-3 text-sm" aria-label="Cards that need a building block">
+            <h3 className="font-semibold">Cannot be played yet</h3>
+            <ul className="list-disc pl-5">
+              {needs.map((c) => (
+                <li key={c.id}>
+                  {c.name} ({c.id}): missing {c.support.missing.join(", ")}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </details>
+      <details className="gym-panel catalog-info">
+        <summary>Game and rules</summary>
         <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
           <dt className="text-muted">Pack</dt>
           <dd>
@@ -108,64 +180,9 @@ export function PackInfoScreen() {
           <dt className="text-muted">Phases</dt>
           <dd>{pack.phases.join(" → ")}</dd>
         </dl>
-      </Card>
-      <Card title="Card support">
-        <p className="mb-2 text-sm text-muted">
-          Every card carries a mark tied to the rules version. "Needs a building block" cards use an effect the engine does not have yet, so they cannot be played.
-        </p>
-        <ul className="mb-3 flex flex-wrap gap-3 text-sm">
-          {counts.map(([s, n]) => (
-            <li key={s} className="rounded-full border border-line px-3 py-1">
-              {LABEL[s]}: <b>{n}</b>
-            </li>
-          ))}
-        </ul>
-        {needs.length > 0 && (
-          <div className="mb-3 text-sm" aria-label="Cards that need a building block">
-            <h3 className="font-semibold">Cannot be played yet</h3>
-            <ul className="list-disc pl-5">
-              {needs.map((c) => (
-                <li key={c.id}>
-                  {c.name} ({c.id}): missing {c.support.missing.join(", ")}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        <label className="mb-3 inline-flex items-center gap-2 text-sm">
-          Show
-          <select className="rounded-md border border-line bg-surface px-2 py-1" value={filter} onChange={(e) => { setFilter(e.target.value as typeof filter); setPage(0); }}>
-            <option value="all">all cards</option>
-            <option value="verified">verified</option>
-            <option value="not-started">not verified yet</option>
-            <option value="needs-block">needs a building block</option>
-          </select>
-        </label>
-        <ul className="flex flex-wrap gap-3">
-          {cards.slice(page * 36, (page + 1) * 36).map((c) => (
-            <li key={c.id}>
-              <button type="button" onClick={() => setOpen(open === c.id ? null : c.id)} aria-label={`${c.name}, ${c.kind}, ${LABEL[c.support.status]}`} aria-pressed={open === c.id} className="rounded-lg text-left">
-                <CardFace info={c} pack={pack} size="md" />
-              </button>
-            </li>
-          ))}
-        </ul>
-        {cards.length > 36 && <div className="mt-3 flex items-center gap-2">
-          <Button disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
-          <span className="text-sm">{page + 1} / {Math.ceil(cards.length / 36)}</span>
-          <Button disabled={(page + 1) * 36 >= cards.length} onClick={() => setPage(page + 1)}>Next</Button>
-        </div>}
-        {selected && (
-          <div className="mt-3 rounded-lg border border-line p-3 text-sm" aria-live="polite">
-            <b>{selected.name}</b> ({selected.id}), {selected.kind}. {selected.text}
-            <div className="text-muted">
-              {LABEL[selected.support.status]}
-              {selected.response_only && "; can only be played in a response window"}
-            </div>
-          </div>
-        )}
-      </Card>
-      <Card title="Decks">
+      </details>
+      <details className="gym-panel catalog-info">
+        <summary>Decks</summary>
         <ul className="flex flex-col gap-2 text-sm">
           {pack.decks.map((d) => (
             <li key={d.id}>
@@ -173,7 +190,7 @@ export function PackInfoScreen() {
             </li>
           ))}
         </ul>
-      </Card>
+      </details>
     </Page>
   );
 }

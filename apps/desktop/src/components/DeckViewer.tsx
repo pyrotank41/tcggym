@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import type { DeckRulesInfo, LocalDeck, PackInfo } from "@tcggym/engine-client";
 import { Sheet } from "./Sheet.tsx";
 import { Button } from "./Ui.tsx";
+import { LeaderMark } from "./LeaderMark.tsx";
+import { CardReader } from "./Preview.tsx";
 import { CardFace } from "./CardFace.tsx";
 import { deckWarnings, exportDeck, leaderOf, shortDeckName, sortDeckEntries } from "../lib/decks.ts";
 import { localId } from "../lib/localId.ts";
@@ -40,6 +42,7 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
   onEdit?: () => void;
 }) {
   const { profile } = useServices();
+  const [reading, setReading] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [manual, setManual] = useState<string | null>(null);
   const byId = useMemo(() => new Map(pack.cards.map((c) => [c.id, c])), [pack]);
@@ -69,15 +72,19 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
     setStatus(`Saved a copy as "${copy.name}" in your decks. Edit it in Decks.`);
   };
 
-  return <Sheet wide title={deck.name} onClose={onClose} actions={<>
+  return <Sheet wide className="deck-viewer" title={deck.name} onClose={onClose} actions={<>
     <Button disabled={!rules} onClick={() => void copyDeck()}>Copy deck</Button>
     {readyMade && <Button onClick={copyToMine}>Copy to your decks</Button>}
     {onEdit && !readyMade && <Button onClick={onEdit}>Edit in Decks</Button>}
-    <Button onClick={onClose}>Close</Button>
     {onUse && <Button kind="primary" onClick={onUse}>Use this deck</Button>}
+    <Button onClick={onClose}>Close</Button>
   </>}>
+    {leader && pack.game === "onepiece" ? <button type="button" className="leader-mark" aria-label={`Inspect ${leader.name}`}
+      aria-haspopup="dialog" onClick={() => setReading(leader.id)}>
+      <CardFace info={leader} pack={pack} size="fill" />
+    </button> : <LeaderMark pack={pack} card={leader} />}
     <p className="deck-viewer-top">
-      {leader && <strong>{leader.name}</strong>}
+      {leader && <strong>Leader · {leader.name}</strong>}
       <span>{count} cards</span>
       {deck.edited ? <span>Edited {new Date(deck.edited).toLocaleDateString()}</span> : null}
     </p>
@@ -93,13 +100,17 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
       {diff.length === 0 ? `Same cards as ${other.name}` : `Compared with ${other.name}: This one has ${diffText}`}
     </p>}
     <ul className="deck-viewer-grid">
-      {shown.map(({ id, n }) => {
+      {shown.filter(({ id }) => id !== leaderId).map(({ id, n }) => {
         const info = byId.get(id);
-        return <li key={id} className="deck-viewer-tile" aria-label={`${info?.name ?? id} ×${n}`}>
-          {info ? <CardFace pack={pack} info={info} size="fill" hideText /> : <div className="deck-viewer-plain">{id}</div>}
-          <span className="deck-viewer-count" aria-hidden="true">×{n}</span>
+        return <li key={id} className="deck-viewer-tile"
+          title={info ? `${info.name} (${id})\n${info.text ?? ""}` : id} aria-label={`${info?.name ?? id} ×${n}`}>
+          <button type="button" disabled={!info} aria-label={`Inspect ${nameOf(id)}`} aria-haspopup="dialog" onClick={() => setReading(id)}>
+            <CardFace info={info} id={id} pack={pack} size="fill" hideText />
+            <span className="deck-viewer-count" aria-hidden="true">×{n}</span>
+          </button>
         </li>;
       })}
     </ul>
+    {reading && <CardReader pack={pack} reading={{ id: reading, info: byId.get(reading) }} onClose={() => setReading(null)} />}
   </Sheet>;
 }

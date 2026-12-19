@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { useArt, useLibrary, useServices, useSettings } from "../app/context.tsx";
+import { useArt, useVisiblePack, useServices, useSettings } from "../app/context.tsx";
 import type { LibraryInfo } from "../stores/art.ts";
 import { Button, ErrorNote } from "./Ui.tsx";
 import "./art-library.css";
 
 export function ArtLibrary() {
   const { art, platform } = useServices();
-  const pack = useLibrary((s) => s.pack);
+  const pack = useVisiblePack();
   const folder = useSettings((s) => s.artFolder);
   const { transfer, receipt, revision, kind, movePackage } = useArt((s) => s);
   const [info, setInfo] = useState<LibraryInfo | null>(null);

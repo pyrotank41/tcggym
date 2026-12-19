@@ -2,12 +2,11 @@ import { formatNotes, isBetaFormat } from "../lib/formats.ts";
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { DeckRulesInfo, GameMode, LocalDeck, PackInfo } from "@tcggym/engine-client";
-import { useArt, useGame, useLibrary, useProfile, useServices, useSettings } from "../app/context.tsx";
+import { useArt, useGame, useLibrary, useProfile, useServices, useSettings, useVisiblePack } from "../app/context.tsx";
 import { Button, ErrorNote } from "../components/Ui.tsx";
 import { inferredRules } from "../lib/decks.ts";
 import { OnePieceCards } from "../components/OnePieceCards.tsx";
 import { RulesBadge } from "./Home.tsx";
-import { SavedGames } from "./SavedGames.tsx";
 
 export const modeName: Record<GameMode, string> = { program: "Play against a program", friend: "Play with a friend", ranked: "Ranked", solo: "Solo practice" };
 export const EMPTY_DECKS: LocalDeck[] = [];
@@ -27,12 +26,14 @@ export function FormatNotes({ pack, format }: { pack: PackInfo; format?: string 
 
 export function useSelectedPack() {
   const { library, profile } = useServices();
-  const pack = useLibrary((s) => s.pack);
+  const advanced = useSettings(s => s.advanced);
+  const pack = useVisiblePack();
   useEffect(() => {
     const source = profile.getState().lastGame;
     if (library.getState().pack || library.getState().loading || !source) return;
+    if (!advanced && (source.kind === "private" || source.kind === "folder")) return;
     void library.getState().load(source);
-  }, [library, profile]);
+  }, [advanced, library, profile]);
   return pack;
 }
 
@@ -52,8 +53,8 @@ export function useDeckRules(pack: PackInfo | null) {
 }
 
 /**
- * What the Play tab keeps below the ways to play: "Back to your game", a storage warning, the card
- * pictures prompt and the saved games list.
+ * What the Play tab keeps below the ways to play: "Back to your game", a storage warning, and the card
+ * pictures prompt.
  */
 export function PlayExtras() {
   const pack = useSelectedPack();
@@ -71,13 +72,12 @@ export function PlayExtras() {
     <ErrorNote message={error} /><p className="text-muted">{loading ? "Loading the game…" : "Choose a game to open its hub."}</p>
     <Button onClick={() => nav({ to: "/" })}>All games</Button>
   </div>;
-  return <div className="play-extras mx-auto flex w-full max-w-6xl flex-col gap-3 px-4 pb-4">
-    <div className="hub-intro"><RulesBadge pack={pack} /></div>
+  return <div className="play-extras">
+    <div className="play-versions"><RulesBadge pack={pack} /></div>
     {pack.pack_id === "onepiece-ruleset" && platform.art?.cardData && <OnePieceCards />}
     {storageError && <ErrorNote message="Local storage is unavailable. Changes will last until you close this window." />}
     {active === pack.pack_id && <Button kind="primary" className="self-start" onClick={() => nav({ to: "/game" })}>Back to your game</Button>}
     {!platform.art?.library && platform.art && pack.art_source && artLocal?.present === 0 && artKind !== "running" &&
       <p className="text-sm text-muted" data-testid="art-prompt">Card art not downloaded yet. <button type="button" className="underline" onClick={() => nav({ to: "/settings" })}>Get it in Settings</button></p>}
-    <SavedGames packId={pack.pack_id} />
   </div>;
 }

@@ -5,7 +5,7 @@ import { useSettings } from "../app/context.tsx";
 import { cardIndex, choiceKey, describeChoice, effectCostText, sameAttackTarget } from "../lib/choices.ts";
 import { cardRules, infoOf, resourceDeck, variantBonuses } from "../lib/cards.ts";
 import { PAD, RATIO, behindParts, computeHalf, donSlots, fit1D, pageGeometry, unitParts, visualRect, type Rect, type ZoneGeom } from "../lib/board.ts";
-import { SHARED_PLAYMAT, SHARED_HALF_PAD, SHARED_HAND_GAP, SHARED_HAND_LIFT, SHARED_MAT_GAP, sharedPlaymatGeometry, widenDonRow } from "../lib/shared-playmat.ts";
+import { SHARED_PLAYMAT, SHARED_HALF_PAD, SHARED_HAND_GAP, SHARED_HAND_LIFT, SHARED_MAT_GAP, sharedDonSlots, sharedPlaymatGeometry, widenDonRow } from "../lib/shared-playmat.ts";
 import { counterBonuses, counterOutcome, handResponses } from "../lib/counters.ts";
 import { boardRestedGift } from "../lib/reach.ts";
 import type { PoolCardState } from "../stores/game.ts";
@@ -345,12 +345,12 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   }, [hasLayout, touchOn]);
   const natural = useMemo(() => {
     const { w, h } = pageDims ?? { w: 1280, h: 780 };
-    if (sharedPlaymat) return sharedPlaymatGeometry(w, h, !!revealedHand);
+    if (sharedPlaymat) return sharedPlaymatGeometry(w, h);
     if (layout?.fit !== "natural") return null;
     const caps: Record<string, number | null> = {};
     for (const z of pack.zones) caps[z.name] = z.capacity;
     return pageGeometry(layout, w, h, caps);
-  }, [layout, pack.zones, pageDims, sharedPlaymat, revealedHand]);
+  }, [layout, pack.zones, pageDims, sharedPlaymat]);
   const sectionsHasLog = [...(layout?.sidebars?.left ?? []), ...(layout?.sidebars?.right ?? DEFAULT_SIDEBARS.right)].includes("log");
 
   // Identical cards are interchangeable and the engine names one of them; remember which one the player really used, so the
@@ -1037,7 +1037,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
     );
     const nodes: ReactNode[] = [];
     const donRow = pack.game === "onepiece" && pl.zone === poolName && s.draw === "row";
-    const rowSlots = donRow ? donSlots(g, items) : g.slots;
+    const rowSlots = !donRow ? g.slots : sharedPlaymat ? sharedDonSlots(g, items) : donSlots(g, items);
     rowSlots.forEach((slot, j) => {
       const it = items[j];
       if (it?.double) {
@@ -1276,9 +1276,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   const handCh = natural?.ch ?? 98;
   const myCh = touchOn && !sharedPlaymat ? Math.round(Math.max(44, Math.min(64, handCh * 1.15))) : handCh;
   const myCw = myCh / RATIO;
-  // The shared mat budgets half a card for the upper fan. Fit the whole
-  // sleeve in that space, retaining full size for the final revealed hand.
-  const oppCh = sharedPlaymat ? Math.floor(handCh / 2) : touchOn ? Math.round(myCh * 0.5) : handCh;
+  const oppCh = touchOn && !sharedPlaymat ? Math.round(myCh * 0.5) : handCh;
   const oppCw = oppCh / RATIO;
   const respondable = live ? handResponses(view, pack) : new Set<Handle>();
   const bonuses = live ? counterBonuses(view) : new Map<Handle, number>();
@@ -1396,8 +1394,8 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
       return (
         <section aria-label="Opponent hand" className="shared-hand shared-opp-hand" data-count={n} data-zone-box={`${opp?.seat ?? 1}:${zoneName.hand}`} data-card-w={oppCw} data-card-h={oppCh}>
           <span className="shared-hand-count" aria-label={`Opponent hand: ${n} cards`}>Hand {n}</span>
-          <div className="shared-hand-fan">
-            {n > 0 && <HandRow scroll fan={0.6} lift={0} count={n} cw={oppCw} ch={oppCh} pop={false} label={`Opponent hand: ${n} cards`}
+          <div className="shared-hand-fan" style={{ height: oppCh }}>
+            {n > 0 && <HandRow scroll lift={0} count={n} cw={oppCw} ch={oppCh} pop={false} label={`Opponent hand: ${n} cards`}
               anchorOf={(i) => {
                 const card = visible.get(i);
                 return card ? `c${card.handle}` : undefined;
@@ -1446,7 +1444,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   /** Your hand: readable cards in two columns; click one to play it. Scrolls inside the bar when it holds many. */
   const renderYourHand = () =>
     rowHand ? (
-      <section key="hand" aria-label="Your hand" className={`hand-box bar-box ${sharedPlaymat ? "shared-hand shared-own-hand" : ""}`} data-zone-box={`${view.viewer}:${zoneName.hand}`} data-card-w={Math.round(myCw)} data-card-h={Math.round(myCh)}>
+      <section key="hand" aria-label="Your hand" className={`hand-box bar-box ${sharedPlaymat ? "shared-hand shared-own-hand" : ""}`} data-zone-box={`${view.viewer}:${zoneName.hand}`} data-card-w={myCw} data-card-h={myCh}>
         {sharedPlaymat ? <span className="shared-hand-count" aria-label={`Your hand: ${handCards.length} cards`}>Hand {handCards.length}</span> : <h2 className="bar-title">
           Your {zoneName.hand} · {handCards.length}
           {live && plays.size > 0 && !touchOn && <span className="ml-1 font-normal normal-case tracking-normal">click a card to play it</span>}
@@ -1619,7 +1617,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
     const leader = zone(pack.roles.primary_unit ?? pack.roles.leader)?.cards?.[0];
     const life = zone(pack.damage_zone);
     const hand = zone(pack.roles.hand);
-    return <div className="seat-summary" data-own={own} data-active={mode !== "finished" && view.active === player.seat}>
+    return <div className="seat-summary" data-replay={mode === "replay" || undefined} data-own={own} data-active={mode !== "finished" && view.active === player.seat}>
       <span>{mode === "replay" ? `Player ${player.seat + 1}` : own ? "You" : "Opponent"}</span>
       <strong>{leader && infoOf(pack, leader.id)?.name.replace(/"([^"]+)"/g, " “$1” ")}</strong>
       <div>{life && <span>Life <b>{life.count}</b></span>}{hand && <span>Hand <b>{hand.count}</b></span>}</div>

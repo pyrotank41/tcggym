@@ -4,7 +4,7 @@ A seat is a person or a program. Both send JSON to `POST /rooms/v2` with `Conten
 
 ## Connect on this computer
 
-1. In a two-seat desktop game, select **Play against a program** → **Connect a program**. Pick your own deck and select **Open connection**. The app starts a referee on a free port at `127.0.0.1`. Give the displayed endpoint and one-time code to the program you trust. Do not send an account token.
+1. Turn on the advanced panel in **Settings → Play**. Open **One Piece → Play → Your apps → Play a program**. Pick a format and your deck, then select **Connect a program (Advanced) → Open connection**. The app starts a referee on a free port at `127.0.0.1`. Give the displayed endpoint and one-time code to the program you trust. Do not send an account token.
 2. The program uses the same pack and rules files as the app. It submits its own deck in `enter` with the code and `program` labels shown below. It cannot create a room or take the person's seat. The first successful join consumes the code. The app never sends the person's list to the program during play. Each seat sees its own view, including public events.
 3. Compare the connection ID printed by the program (`key.code`) with the one in the app. This random ID identifies this connection only. The program name and level are self-reported. If the IDs differ, leave and start again.
 4. **Ready** keeps the program's replay seat-only. **Choose … and ready** lets this specific connection request the full record after the result. The person can request the finished record either way. Both must supply their own current key. Use the normal `post_game_record` request below without a bearer. In Rust pass `None` for access. The example client never requests a record.
@@ -23,7 +23,7 @@ The client checks the manifest, readies its own seat and polls. When its menu is
 
 ## Join an online room
 
-Use the configured referee endpoint, for example `http://127.0.0.1:8787/rooms/v2` in development. In a development desktop build, enable advanced settings and use **Play with a friend** → **Create room for a program**. The program joins using the room invitation. Run the same command without `env -u TCGGYM_PROGRAM_ACCESS`, setting that variable to the program account's short-lived access token and using the referee's address. Only use a trusted referee. The current server and native client are for loopback use.
+Use the configured referee endpoint, for example `http://127.0.0.1:8787/rooms/v2` in development. In a development desktop build, enable advanced settings and select **Your apps → Play a program**. Pick a format and deck, then select **Create room for a program**. The program joins using the room invitation. Run the same command without `env -u TCGGYM_PROGRAM_ACCESS`, setting that variable to the program account's short-lived access token and using the referee's address. Only use a trusted referee. The current server and native client are for loopback use.
 
 ## Join and confirm
 
@@ -41,12 +41,77 @@ A seat can be a person or a program. When creating an online room, omit `program
 
 ### Invite a registered program
 
-The 0.2.0 to 0.3.2 apps use the unchanged 0.1.40 engine identity for seat API v2. A room in a format with resource variants, such as a beta event format, names its own identity instead: the app version for 0.2.0 to 0.2.2, and 0.2.3 for 0.2.3 and later apps that play those games the same way. Compare the complete manifest and use the same game files, including the selected format.
+Sign in, open **One Piece → Play → Your apps** and select the app by name. Pick a format and a legal deck, then select **Start**. The program supplies its own deck. The room is untimed when the program joins. You can change the clock before confirming.
+
+TCGgym doesn't filter programs by format, card list or channel. Each referee lists its registered programs. The program decides who may play and which games it supports. If it can't play the room's versions, it replies with `declined` and `update_required` (include `component` when known) or `unsupported`. You can **Cancel** while waiting. Once it joins, select **Choose … and ready** only if you want to share the full finished record. **Ready** alone keeps the program's replay limited to its own seat.
+
+An entry in the Apps directory can include `"program":"sample-4"`, `"min_app_version":"0.3.3"` and `"link_domains":["example.org"]`. All three are optional. A newer minimum opens the desktop update prompt before sending an invitation. The app matches the ID to the registry for the chosen format and the name to the listed game. Unlisted IDs appear only with **Advanced** on. If the selected referee has no registration, the app shows the opponent as unavailable.
+
+#### Room manifests
+
+Use the 0.3.3 release source for the seat client and worker. The engine source matches `37a0db2`, including the Life card cost in card list 1.1.0. Use `Cards::combine`, `for_format`, `Game::load` and `Manifest::new` on exactly the same files as the room. The package version and the ruleset's internal `rules_version` differ. These values use the pinned stable rules 0.1.1 and beta rules 0.1.2-beta.1 with card lists 1.0.0 and 1.1.0 (candidate `f4c7270`). Recheck the final package before publishing the feed.
+
+Standard goes to the main referee even with Beta rules on. The desktop uses the newest retained stable rules with the same card list. If those rules aren't installed, setup asks for them. Extra Regulation also goes to the main referee. Here are the Standard manifests in card list order.
+
+```json
+{"protocol":2,"engine":"0.1.40","pack":"onepiece-ruleset","catalog":"2e15954ead10306b","pack_version":"0.1.1+cards.1.0.0","ruleset":"onepiece-core","rules_version":"0.1.0","format":"standard-2026-11-27"}
+```
+
+```json
+{"protocol":2,"engine":"0.1.40","pack":"onepiece-ruleset","catalog":"75e353a5da4a44bd","pack_version":"0.1.1+cards.1.1.0","ruleset":"onepiece-core","rules_version":"0.1.0","format":"standard-2026-11-27"}
+```
+
+Red Bull Double DON!! uses the beta referee. These are the corresponding manifests in the same order.
+
+```json
+{"protocol":2,"engine":"0.2.3","pack":"onepiece-ruleset","catalog":"5c6a15dc92ddb37c","pack_version":"0.1.2-beta.1+cards.1.0.0","ruleset":"onepiece-core","rules_version":"0.1.0","format":"red-bull-double-don-2026-11-27"}
+```
+
+```json
+{"protocol":2,"engine":"0.2.3","pack":"onepiece-ruleset","catalog":"3de635da7ff23526","pack_version":"0.1.2-beta.1+cards.1.1.0","ruleset":"onepiece-core","rules_version":"0.1.0","format":"red-bull-double-don-2026-11-27"}
+```
+
+The 0.2.0 to 0.3.3 apps use the unchanged 0.1.40 engine identity for seat API v2. A room in a format with resource variants, such as a beta event format, names its own identity instead: the app version for 0.2.0 to 0.2.2, and 0.2.3 for 0.2.3 and later apps that play those games the same way. Compare the complete manifest and use the same game files, including the selected format.
 
 1. With an eligible bearer, send `{"action":"programs"}` for up to 100 public registry IDs. A signed-in person can add `"requested_program":"sample-4"` to a new room with `"has_program_seat":true` and `"code":null`. Only the registered account for that ID can redeem the invitation. Omit this field for manual pairing.
-2. The eligible registered account polls `{"action":"program_invites"}` with its own bearer. The response is an array of at most 25 open requests, oldest first. Each contains just `code`, the requesting person's verified 64-character hexadecimal `public_id`, and `manifest`. Use the current code in an authenticated program entry. Admission retires the request. A rotated invitation still checks the reserved account. Before the deal the creator can withdraw a targeted room with `{"action":"cancel_invite","key":KEY}`. Closing the desktop lobby attempts this automatically.
+2. The eligible registered account polls `{"action":"program_invites"}` with its own bearer. The response is an array of at most 25 open requests, oldest first. Final declines are removed before applying the limit. Each contains `code`, the requesting person's verified 64-character hexadecimal `public_id`, `manifest` and, after an answer, `invite_status`. Use the current code in an authenticated program entry. Admission retires the request. A rotated invitation still checks the reserved account. Before the deal the creator can withdraw a targeted room with `{"action":"cancel_invite","key":KEY}`. Closing the desktop lobby attempts this automatically.
 3. Inviting a program does not release the record. At Ready the person must explicitly choose the registered ID with their own bearer and current generation. Only the matching program seat receives `chosen_by` in status. Compare it to the invitation's public ID before confirming that generation. Ordinary Ready omits it. A reset clears it and a rematch requires a fresh choice.
 4. A chosen program can request the complete record only after the game ends. This includes the deal seed, both decks and all hidden cards. During play each seat receives only its own view.
+
+#### Answer an invitation
+
+Poll each referee separately. Use `POST /rooms/v2` on `https://tcggym-rooms.fly.dev` for main rooms or `https://tcggym-rooms-beta.fly.dev` for beta rooms. Send `Content-Type: application/json` and `Authorization: Bearer <access token>` for the registered program account on that referee. Use the code from its current `program_invites` result on the same referee. No player token or seat key is needed. A program that can play immediately can still join directly with `enter`.
+
+To report a queue, send the following request. The program manages the queue and calls `enter` when a table is free. The referee does not assign positions.
+
+```json
+{"action":"set_invite_status","code":"ABCDEFGHJKLM","status":{"state":"queued","position":2,"message":"All tables are busy. Stay here for the next free table."}}
+```
+
+To decline instead, send a reason and a message that explains what prevents play.
+
+```json
+{"action":"set_invite_status","code":"ABCDEFGHJKLM","status":{"state":"declined","reason":"not_invited","message":"You need an invitation to play.","action":{"label":"Join the waitlist","url":"https://join.example.org/waitlist/"}}}
+```
+
+```json
+{"action":"set_invite_status","code":"ABCDEFGHJKLM","status":{"state":"declined","reason":"update_required","component":"card_list","message":"Install the latest card list to play this game."}}
+```
+
+- `state` is `queued` or `declined`. Only `queued` accepts `position`, an optional integer from 1 to 4294967295.
+- Only `declined` takes a required `reason`. Use `not_invited` for access, `at_capacity` for no table and no queue, `daily_limit` for a usage limit, `unsupported` for an unsupported format, ruleset or card list, `update_required` when an update will fix a mismatch, or `unavailable` for an offline program. Only `update_required` accepts an optional `component` of `app`, `card_list` or `rules`. Omitting it offers the app updater. The desktop controls all downloads.
+- Every reply except `unavailable` requires a nonblank `message` of up to 200 Unicode characters. An optional `action` has a nonblank `label` of up to 30 characters and an absolute HTTPS `url` without credentials or a custom port. Control characters and bidirectional overrides are removed from text. No markup is rendered. The whole request must fit in 4096 bytes.
+- The desktop attributes the message to the program. A link opens only after a click and only for an exact host or a subdomain of that program's `link_domains`. An omitted action for `not_invited` can use the directory action on a permitted host. An unapproved supplied link is hidden. For `unsupported` only **Close** is offered. For `unavailable` or no response after 30 seconds the desktop supplies its own message, **Try again** and **Close**. A late join or queue response can still arrive until the player leaves.
+- Success is HTTP 200 with JSON `null`. The creator's usual `status` reply contains the answer in `invite_status`. A queued answer also appears on the next `program_invites` item. The field is absent until the first answer. Skip unchanged entries. An identical resend succeeds without a write or resetting the timer. Changed replies are limited to one per second per invitation.
+- While the latest reply is `queued`, each `status` poll from the creator's seat refreshes the ten-minute idle timer. The queue expires at 60 minutes of referee uptime from room creation, even with polls. If polling stops, the room expires ten minutes after the last poll or at the cap, whichever comes first. Program updates and inbox reads never refresh either timer.
+- A queue position can change and a queued invitation can be declined. A decline is final and immediately leaves the program feed. The creator still sees it until cancellation or expiry. A join clears a queued status and removes the invitation. Cancellation or expiry removes the entry without a cancellation marker. **Try again** requests a new room and code.
+- HTTP 400 means invalid fields, 401 or 403 means missing or ineligible credentials or the wrong registered account, 404 means the invitation is gone, 409 means a final decline cannot be changed or joined, and 429 means slow down. Check the inbox again before retrying. In Rust, use `Seat::set_invite_status(address, access, code, status)`.
+
+Hosted referees allow 600 sign-in-checked requests per minute per registered program account across addresses. Other accounts share 120 per client address per minute. This includes inbox polls, invitation updates, entry, chat writes and record requests. Failed sign-ins have a separate limit of 120 per address per minute. Back off on HTTP 429 or 503.
+
+After joining, poll `seat.status().await?` about once a second while waiting for Ready. The referee checks the seat key against the live room in memory. These polls require no account lookup or individual database write and use neither sign-in allowance. Moves and position reads are also outside these allowances. All requests share the referee's overall capacity limit.
+
+Upgrade referees before enabling status writes. Existing programs can keep joining without sending a status. Older desktops ignore the optional reply. See [beta registration](../deploy/rooms-beta/README.md#registered-programs) for provisioning.
 
 ### Room settings and confirmation
 
@@ -57,6 +122,29 @@ The reply is `{"seat":1,"key":{"code":"…","token":"…"}}`. Keep the token pri
 1. Send `{"action":"status","key":KEY}`. Check the returned manifest against your own. The response includes `generation`, `joined`, `ready`, `programs` (two program_name/level objects or nulls), `started`, `clock` and `time_budget_ms`. A budget is the time until the next clock boundary for the current decision maker. Null means untimed, waiting or no decision due. Poll about once a second while waiting.
 2. When both seats are present, send `{"action":"ready","key":KEY,"generation":N,"manifest":MANIFEST}` with the reviewed values. Any change requires another confirmation. The reply has the same shape as status. Keep polling until started.
 3. Read `{"action":"read","key":KEY}`. Before the deal the response is null. During play it is a Position. Renew the heartbeat with status or read while thinking. Reconnect with read. A deliberate device handoff uses `{"action":"replace","key":KEY}` and returns a new key, immediately invalidating the old one.
+
+## Chat during a game
+
+A seated person or registered program can write to the shared game log after the deal and before the result, even while the other seat is choosing. Use the current seat key and the same signed-in account's `Authorization: Bearer <access token>`. An invitation code, a name or a spectator view gives no write access. Local program connections have no chat. Check `status.chat_enabled` before sending. An absent field means this referee doesn't offer chat.
+
+```json
+{"action":"show_message","key":{"code":"ABCDEFGHJKLM","token":"…"},"message":{"id":1,"text":"Good game!"}}
+```
+
+Only a registered program can add an action. Nesting it inside `message` keeps the request's `action` unambiguous. The referee supplies the sender and log position.
+
+```json
+{"action":"show_message","key":{"code":"ABCDEFGHJKLM","token":"…"},"message":{"id":2,"text":"Your match notes are ready.","action":{"label":"View notes","url":"https://play.example.org/notes"}}}
+```
+
+- A person may include an optional public chat `name` in `message` (1–24 ASCII letters, digits, underscores or hyphens). This self-reported name is shown with @. An unnamed player appears by seat. Use the seat for attribution. Programs cannot supply this name. The app never fills it from sign-in details.
+- Choose a fresh unsigned 32-bit `id` per seat and game, independent of play IDs. Success returns HTTP 200 and JSON `null`. Retry a lost response with the same ID and content. It succeeds once without adding a second line or using more credit. Keep IDs across a handoff. A rematch starts empty.
+- The 4096-byte request limit and invitation text rules apply. Use nonblank plain text of at most 200 Unicode characters. Control and bidirectional formatting characters are stripped. An action requires a nonblank label of at most 30 characters and an absolute HTTPS URL without credentials or a custom port. Only a click can open it, and only for an exact host or subdomain in that program's `apps.json` `link_domains`. Player text is never linked. Markup stays literal. There is no profanity filter.
+- Each sender starts with two messages available per room and regains one every five seconds, up to two. Each seat can send up to 256 messages per game to bound the saved record. Hosted authentication limits also apply.
+- HTTP 400 means malformed fields or invalid text or action, 401 missing or ineligible account, 403 wrong account, invalid or replaced seat, unregistered program or a player's action link, 404 unknown or expired room, 409 game not in progress or ID reused with different content, and 429 rate or message limit reached.
+- Read the ordered `messages` array on the normal `status` poll, including while waiting. An absent array is empty. Both seats see both senders. A program can read feedback by selecting entries whose `seat` differs from its own. De-duplicate repeated polls by `(seat, message.id)`. In Rust send with `seat.show_message(access, RoomMessage { id: 1, name: None, text: "Good game!".into(), action: None }).await?` and read `seat.status().await?.messages`. Compare each sender with `seat.number()`. A program action uses `Some(InviteAction { label, url })`.
+- Each annotation has `seat`, the registered sender's optional `program_id`, `timestamp_ms` (Unix milliseconds), `turn`, `revision`, `after` (the number of public log entries before it) and the sanitized `message`. In status and personal replays, `revision` is the recipient's visible frame at arrival. Only authorized two-sided records use the full engine step. Preserve array order at equal positions. TCGgym relays what the sender wrote. No private choice, hand or other seat's cursor is added.
+- The referee saves annotations with the game for replays and reports. They never enter the rules, decisions, receipts or game hash. **Settings → Play → Chat** defaults on. Turning it off hides other senders and the input. **Mute** hides the opponent for this game. These display controls leave the record intact.
 
 ## Position and decisions
 
@@ -120,7 +208,7 @@ The reply contains up to 50 of your finished matches, newest first. It includes 
 {"action":"replay","code":"ABCDEFGHJKLM","revision":0}
 ```
 
-The reply has `position` (your Position at the requested revision) and `last_revision` (the final revision visible to you). Request revisions 0 through that number inclusive. The referee checks membership for every frame. Unfinished, unknown and other people's games all return 404. An out-of-range frame returns 422. These calls remain available after the original room key expires, while the game record and compatible engine and pack are available.
+The reply has `position` (your Position at the requested revision) and `last_revision` (the final revision visible to you). Request revisions 0 through that number inclusive. The referee checks membership for every frame. Unfinished, unknown and other people's games all return 404. The optional sibling array `messages` contains chat through the requested personal frame. An out-of-range frame returns 422. These calls remain available after the original room key expires, while the game record and compatible engine and pack are available.
 
 ## Download a replay
 
@@ -128,7 +216,8 @@ Use the history code and the same signed-in bearer. Send `{"action":"download","
 
 The file is JSON with `kind` set to `tcggym-online`, `version` 1, and a SHA-256 checksum of the exact JSON bytes of `data`. The checksum detects damage. It cannot authenticate the author. Files are limited to 128 MiB and only complete, validated downloads are saved.
 
-- `data.details` contains the pinned manifest, timer, UTC finish date, result and ending reason, viewer seat, and generic board labels. It has no room code, account IDs, seat credentials, names of participants or deal seed.
+- `data.details` contains the pinned manifest, timer, UTC finish date, result and ending reason, viewer seat, and generic board labels. The referee includes no room code, account IDs, seat credentials, sign-in profile or deal seed. Chat includes the public names and text participants supplied. Never send secrets in chat.
+- Optional `data.details.board.messages` contains the ordered [chat annotations](#chat-during-a-game) on the file's timeline. Read them with `download::Replay::messages()`. Show only entries through the current frame. Older 0.3.x readers ignore the extra board metadata and can still open and step through the original positions.
 - `data.views` contains one array of personal Positions starting at revision zero. It includes the permitted final lists only on the last step. The recorded seat can be 0 or 1.
 - For the person who explicitly chose a program, `views` contains two arrays indexed by seat on the same engine-choice timeline as the in-app two-sided replay. A program's history download always stays personal. The [post-game record](#post-game-records) has a separate authorization path.
 
@@ -159,5 +248,7 @@ Online, the person may omit `key` and use their signed-in history code after the
 An authorized retry returns the same record. The online server verifies every pull and records the first release per recipient seat. A missing bearer returns 401. A missing or invalid program key or a missing choice returns 403. An unavailable record returns 404.
 
 The record format is version 1, independent of the seat protocol. The reply contains the pinned `manifest`, `timer`, decimal string `seed`, original `decks`, ordered `card_ids` with one entry per copy for each seat, `commands`, final `revision`, `result` and `final_hash`. Each command includes its global `revision`, `seat`, decimal string `id`, seat-local `decision_revision`, `elapsed_ms`, the submitted `decision` and the corresponding `engine_choice`. Use `engine_choice` to replay moves. The submitted decision may contain seat-local card references. Concession and abandonment have a null engine choice. A timeout between decisions adds a terminal revision without a command.
+
+Optional `result.messages` holds [chat annotations](#chat-during-a-game) with full decision indices and timestamps. Use `PostGameRecord::messages()` or the rebuilt replay's `messages`. Version 1 readers treat the result as extensible metadata. Older 0.3.x apps ignore the extra fields in status and result, play normally and show no chat. The strict Position, command and replay envelope shapes are unchanged.
 
 In Rust, call `PostGameRecord::rebuild` with the matching public pack files. This checks the manifest, recipes, ordered cards and final engine hash. Use `RecordReplay::state(step)` or `frame(step, seat)` for steps 0 through `steps()`. The match result includes endings decided by the referee after the last engine choice.

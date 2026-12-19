@@ -1,23 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { createHashHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useNavigate, useRouterState, type RouterHistory } from "@tanstack/react-router";
+import { isPrivatePack } from "../stores/library.ts";
 import { interrupted, disarm } from "../lib/recovery.ts";
 import { scheduleGameChecks } from "../stores/updates.ts";
 import { BountyScreen } from "../routes/BountyScreen.tsx";
 import { GamePage, PlayPage } from "../routes/GamePage.tsx";
-import { Home } from "../routes/Home.tsx";
-import { ReplaysScreen } from "../routes/ReplaysScreen.tsx";
+import { Home, displayName } from "../routes/Home.tsx";
+import { SavedGames } from "../routes/SavedGames.tsx";
 import { SettingsScreen } from "../routes/SettingsScreen.tsx";
 import { Welcome } from "../routes/Welcome.tsx";
 import { Profile } from "../routes/Profile.tsx";
 import { AppsScreen, appsSearch } from "../routes/AppsScreen.tsx";
+import { GameBar } from "../components/GameBar.tsx";
 import { TopBar } from "../components/TopBar.tsx";
-import { DEFAULT_HUB_TAB, hubSearch, isPlayMode, parseHubTab, type HubTab, type PlayModeId } from "./nav.ts";
-import { useArt, useGame, useServices, useSettings, useUpdates } from "./context.tsx";
+import { DEFAULT_HUB_TAB, availableTab, hubSearch, isGamePage, isPlayMode, parseHubTab, type HubTab, type PlayModeId } from "./nav.ts";
+import { useArt, useGame, useVisiblePack, useServices, useSettings, useUpdates } from "./context.tsx";
 
 // The shell stays mounted during recovery so the native updater can still
 // acknowledge a new interface.
 function RestoreMatch({ done }: { done: () => void }) {
-  const { game, library } = useServices();
+  const { client, game, library, settings } = useServices();
   const nav = useNavigate();
   const started = useRef(false);
   const [failed, setFailed] = useState(false);
@@ -25,6 +27,20 @@ function RestoreMatch({ done }: { done: () => void }) {
   const retry = async () => {
     if (game.getState().busy) return;
     setFailed(false);
+    if (!settings.getState().advanced) {
+      try {
+        const [saves, privatePacks] = await Promise.all([client.listSaves(), client.listPrivatePacks()]);
+        const save = saves.find(s => s.id === interrupted());
+        if (save && isPrivatePack(privatePacks, save.pack_id)) {
+          await nav({ to: "/", replace: true });
+          done();
+          return;
+        }
+      } catch {
+        setFailed(true);
+        return;
+      }
+    }
     if (await game.getState().recover()) {
       const pack = game.getState().pack;
       if (pack) library.getState().select(pack);
@@ -79,6 +95,7 @@ function Shell() {
   const idle = useGame((s) => !s.busy && !s.handover && (!s.snapshot || s.snapshot.status === "over"));
   const pathname = useRouterState({ select: (st) => st.location.pathname });
   const tab = useRouterState({ select: (st) => parseHubTab((st.location.search as { tab?: unknown }).tab) });
+  const pack = useVisiblePack();
   const handover = useGame((st) => !!st.handover);
   const hideNav = (pathname === "/game" && handover) || pathname === "/welcome";
   const inSettings = pathname === "/settings";
@@ -146,21 +163,21 @@ function Shell() {
     <>
       <Link to="/" className={link} onClick={closeMenu}>Home</Link>
       <Link to="/hub" className={link} onClick={closeMenu}>Game page</Link>
-      <Link to="/replays" className={link} onClick={closeMenu}>Replays</Link>
+      <Link to="/hub" search={{ tab: "replays" }} className={link} onClick={closeMenu}>Replays</Link>
       <Link to="/settings" className={link} onClick={closeMenu}>Settings</Link>
     </>
   );
   return (
     <>
     {status === "applying" && <div className="update-screen" role="status">Updating TCG Gym…</div>}
-    <div inert={confirming || status === "applying"} className="app-shell relative flex h-full flex-col">
+    <div inert={confirming || status === "applying"} className={`app-shell relative flex h-full flex-col${pathname === "/game" || pathname === "/replay" ? "" : " gym-shell"}`}>
       <a href="#main" className="sr-only focus:not-sr-only">
         Skip to content
       </a>
       {!hideNav && <>
         <TopBar>
-          {gameNotice && lobby && safe && <button className="update-notice" onClick={() => setGameNotice(null)}>{gameNotice} ×</button>}
-          {updated && lobby && safe && <span role="status" className="update-notice">Updated to {updated}</span>}
+          {isGamePage(pathname) && <GameBar name={pack ? displayName(pack) : "Game"} decks={!pack?.family}
+            tab={pathname === "/hub" ? availableTab(tab, !!pack?.family) : "play"} />}
         </TopBar>
         {pathname === "/game" && <details ref={menu} className="compact-game-nav">
           <summary>Menu</summary>
@@ -168,6 +185,10 @@ function Shell() {
         </details>}
       </>}
       <div ref={main} id="main" className={`min-h-0 flex-1 ${hideNav ? "overflow-hidden" : "overflow-y-auto"}`}>
+        {lobby && safe && (gameNotice || updated) && <div className="library-notices">
+          {gameNotice && <button className="update-notice" onClick={() => setGameNotice(null)}>{gameNotice} ×</button>}
+          {updated && <span role="status" className="update-notice">Updated to {updated}</span>}
+        </div>}
         <Outlet />
       </div>
       {lobby && safe && version && (offer || status === "downloading" || status === "staged" ||
@@ -191,6 +212,7 @@ const root = createRootRoute({ component: Shell });
 const hub = createRoute({ getParentRoute: () => root, path: "/hub", validateSearch: hubSearch, component: HubRoute });
 const play = createRoute({
   getParentRoute: () => root, path: "/play/$mode", component: PlayRoute,
+  validateSearch: (s): { program?: string } => typeof s.program === "string" ? { program: s.program } : {},
   // An unknown way to play opens the Play tab.
   beforeLoad: ({ params }) => { if (!isPlayMode(params.mode)) throw redirect({ to: "/hub" }); },
 });
@@ -221,7 +243,8 @@ const routeTree = root.addChildren([
   toTab("/game-replays", "replays"),
   toTab("/pack", "cards"),
   createRoute({ getParentRoute: () => root, path: "/bounty", component: BountyScreen }),
-  createRoute({ getParentRoute: () => root, path: "/replays", component: ReplaysScreen }),
+  createRoute({ getParentRoute: () => root, path: "/saved-games", component: SavedGames }),
+  toTab("/replays", "replays"),
   createRoute({ getParentRoute: () => root, path: "/replay", component: lazyRouteComponent(() => import("../routes/ReplayViewer.tsx"), "ReplayViewer") }),
   createRoute({ getParentRoute: () => root, path: "/settings", component: SettingsScreen }),
 ]);

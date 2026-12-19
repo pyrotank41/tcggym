@@ -4,7 +4,7 @@ import type { StoreApi } from "zustand/vanilla";
 import type { EngineClient } from "@tcggym/engine-client";
 import { createProfileStore, type ProfileState } from "../stores/profile.ts";
 import { createGameStore, type GameState } from "../stores/game.ts";
-import { createLibraryStore, type LibraryState } from "../stores/library.ts";
+import { createLibraryStore, isPrivatePack, type LibraryState } from "../stores/library.ts";
 import { createReplayStore, type ReplayState } from "../stores/replay.ts";
 import { createArtStore, type ArtState, type ArtTools } from "../stores/art.ts";
 import { createUpdatesStore, type Updater, type UpdatesState } from "../stores/updates.ts";
@@ -25,6 +25,7 @@ export interface Platform {
   pickReplaySavePath(defaultName: string): Promise<string | null>;
   /** Opens a page from `lib/links.ts`, a tcggym.org page or an Apps list link in the system browser. Anything else is refused. */
   openLink?(url: string): Promise<void>;
+  openProgramLink?(program: string, url: string): Promise<void>;
   /** The Apps list from tcggym.org. Rejects when offline: show only what comes with the app. */
   appsDirectory?(): Promise<import("../lib/links.ts").AppListing[]>;
   /** Tests can supply a platform without native integrations. */
@@ -105,6 +106,19 @@ export function useSettings<T>(sel: (s: SettingsState) => T): T {
 export function useLibrary<T>(sel: (s: LibraryState) => T): T {
   return useStore(useServices().library, sel);
 }
+/** Keep the full library intact so toggling Advanced never changes the files. */
+export function usePackVisible() {
+  const advanced = useSettings(s => s.advanced);
+  const packs = useLibrary(s => s.privatePacks);
+  return useMemo(() => (id: string) => advanced || !isPrivatePack(packs, id), [advanced, packs]);
+}
+
+/** A remembered folder or private game may still be selected when Advanced is turned off. */
+export function useVisiblePack() {
+  const advanced = useSettings(s => s.advanced);
+  return useLibrary(s => advanced || s.pack?.bundled ? s.pack : null);
+}
+
 export function useGame<T>(sel: (s: GameState) => T): T {
   return useStore(useServices().game, sel);
 }

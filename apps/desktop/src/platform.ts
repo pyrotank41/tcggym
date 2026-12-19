@@ -61,6 +61,7 @@ export async function nativePlatform(): Promise<Platform> {
     pickFolder: (title, purpose) => invoke<string | null>("pick_folder", { title, purpose }),
     pickReplayFile: () => invoke<string | null>("pick_replay_file"),
     pickReplaySavePath: (defaultName) => invoke<string | null>("pick_replay_save_path", { defaultName }),
+    openProgramLink: (program, url) => invoke<void>("open_program_link", { program, url }),
     openLink: (url) => invoke<void>("open_link", { url }),
     appsDirectory: () => invoke("apps_directory"),
     updater: nativeUpdater,

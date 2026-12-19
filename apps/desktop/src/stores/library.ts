@@ -3,6 +3,13 @@ import { forgetClock } from "../lib/matchTimer.ts";
 import { createStore } from "zustand/vanilla";
 import type { EngineClient, PackInfo, PackSource, PrivatePackListing, ReplayListing, SaveInfo } from "@tcggym/engine-client";
 
+export const privatePackId = (pack: PrivatePackListing) => pack.pack_id ?? pack.name;
+
+export function isPrivatePack(packs: PrivatePackListing[], id: string) {
+  // The desktop resolves built-in games first, even if a folder claims the same ID.
+  return id !== "onepiece-ruleset" && id !== "gin-rummy" && packs.some(p => privatePackId(p) === id);
+}
+
 export interface LibraryState {
   gameRevision: number;
   pack: PackInfo | null;

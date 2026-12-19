@@ -371,14 +371,20 @@ export function computeHalf(layout: BoardLayout, width: number, height: number, 
         // A stack of sideways cards sizes itself to its column, then fits its height.
         let w = Math.min(box.w, availW);
         let h = w / RATIO;
+        // Natural stacks with reserved slots have already budgeted a full print.
+        // Extra Life changes only the exposed strip, never the size of a card.
         const f = fit1D(availH, n, h, PREFERRED_OVERLAP * 1.2, Math.max(s.overlap, 0.5));
-        w *= f.scale;
-        h *= f.scale;
+        const fixed = natural && s.slots > 1 && availH >= h;
+        const pitch = fixed && n > 1 ? Math.min(f.pitch, (availH - h) / (n - 1)) : f.pitch;
+        if (!fixed) {
+          w *= f.scale;
+          h *= f.scale;
+        }
         box = { w, h };
-        const total = h + Math.max(0, n - 1) * f.pitch;
+        const total = h + Math.max(0, n - 1) * pitch;
         const y0 = INSET + Math.max(0, (availH - total) / 2);
         const x = alignX(w);
-        for (let j = 0; j < Math.max(n, 0); j++) slots.push(make(j, x, y0 + j * f.pitch, w, h, w));
+        for (let j = 0; j < Math.max(n, 0); j++) slots.push(make(j, x, y0 + j * pitch, w, h, w));
         content = { x, w };
       } else {
         const k = Math.min(1, availW / box.w);

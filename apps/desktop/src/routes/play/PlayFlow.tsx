@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useMemo, useState } from "react";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import type { CardInfo, DeckRulesInfo, GameMode, LocalDeck, PackInfo, ProgramLevel } from "@tcggym/engine-client";
 import { useAccount, useGame, useLibrary, useProfile, useServices, useSettings } from "../../app/context.tsx";
 import { PLAY_MODE_INFO, type PlayModeId } from "../../app/nav.ts";
 import { ComingSoon } from "../../components/ComingSoon.tsx";
+import { LeaderMark } from "../../components/LeaderMark.tsx";
 import { DeckViewer } from "../../components/DeckViewer.tsx";
 import { ImportDeckSheet } from "../../components/deck/ImportDeck.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
@@ -12,10 +13,11 @@ import { formatChoices, formatRules, isBetaFormat, today } from "../../lib/forma
 import { localId } from "../../lib/localId.ts";
 import { listingText } from "../../lib/listing.ts";
 import { roundSettings } from "../../lib/matchTimer.ts";
-import { interrupted } from "../../lib/recovery.ts";
+import { ResumeGame, useSavedGames } from "../SavedGames.tsx";
 import { BUILTIN_OPPONENT, PROGRAM_LEVELS } from "../../stores/profile.ts";
 import { EMPTY_DECKS, FormatNotes, useDeckRules } from "../GameHub.tsx";
 import { OnlineRoom } from "../OnlineRoom.tsx";
+import { usePrograms, type Program } from "./usePrograms.ts";
 import "../../play.css";
 
 export type Step = 1 | 2 | 3;
@@ -66,7 +68,8 @@ const matches = (row: DeckRow, query: string) => {
 };
 
 /** A search box over decks. Decks not allowed in the format are greyed out, with the reason as a tooltip. */
-export function DeckList({ rows, selected, formatName, onPick, onView, label, testId }: {
+export function DeckList({ pack, rows, selected, formatName, onPick, onView, label, testId }: {
+  pack: PackInfo;
   rows: DeckRow[];
   selected?: string;
   formatName: string;
@@ -78,7 +81,7 @@ export function DeckList({ rows, selected, formatName, onPick, onView, label, te
   const [query, setQuery] = useState("");
   const shown = rows.filter((row) => matches(row, query));
   return <div className="play-decklist" data-testid={testId}>
-    <input className="hub-field play-search" type="search" aria-label={`Search ${label}`} placeholder="Search by deck or leader"
+    <input className="hub-field play-search" type="search" aria-label={`Search ${label}`} placeholder="Search your decks or leaders…"
       value={query} onChange={(e) => setQuery(e.target.value)} />
     <ul role="list" aria-label={label}>
       {shown.map((row) => {
@@ -87,63 +90,68 @@ export function DeckList({ rows, selected, formatName, onPick, onView, label, te
         return <li key={row.deck.id} className="play-deck-row" data-selected={selected === row.deck.id || undefined}
           onContextMenu={onView ? (e) => { e.preventDefault(); onView(row); } : undefined}>
           <button type="button" className="play-pick" aria-disabled={blocked || undefined} title={tip}
-            aria-pressed={selected === row.deck.id} aria-describedby={undefined}
+            aria-pressed={selected === row.deck.id}
             onClick={() => { if (!blocked) onPick(row); }}>
+            <LeaderMark pack={pack} card={row.leader} />
             <strong>{deckLabel(row)}</strong>
             <span className="text-muted">{row.leader ? row.leader.name : row.ready ? "Ready-made" : "Your deck"}{row.ready && row.leader ? " · Ready-made" : ""}{row.ready && deckCode(row.deck.name) ? ` · ${deckCode(row.deck.name)}` : ""}</span>
-            {blocked && <span className="play-blocked">{tip}</span>}
+            {blocked && <span className="deck-restriction">{tip}</span>}
           </button>
           {onView && <button type="button" className="play-view" onClick={() => onView(row)} aria-label={`View cards of ${deckLabel(row)}`}>View cards</button>}
         </li>;
       })}
-      {!shown.length && <li className="text-sm text-muted">{rows.length ? "No deck matches." : "Build or import a deck to play."}</li>}
+      {!shown.length && <li className="text-sm text-muted">{rows.length ? <>No deck matches. <button type="button" className="underline" onClick={() => setQuery("")}>Clear search</button></> : "Build or import a deck to play."}</li>}
     </ul>
   </div>;
 }
 
-function Chips<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
+function Chips<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: [T, string, string?][]; onChange: (v: T) => void }) {
   return <div role="radiogroup" aria-label={label} className="play-chips">
     <span className="play-chips-label">{label}</span>
-    {options.map(([id, text]) => <button type="button" role="radio" key={id} aria-checked={value === id} className="play-chip" onClick={() => onChange(id)}>{text}</button>)}
+    {options.map(([id, text, detail]) => <button type="button" role="radio" key={id} aria-checked={value === id} className="play-chip" title={detail} onClick={() => onChange(id)}>{text}</button>)}
   </div>;
 }
 
 /** Continue: unfinished games of this way to play (local modes; online rooms can't be resumed later). */
 function ContinueStrip({ pack, mode }: { pack: PackInfo; mode: GameMode }) {
-  const { library, game } = useServices();
-  const nav = useNavigate();
-  const saves = useLibrary((s) => s.saves);
-  const busy = useGame((s) => s.busy);
-  const active = useGame((s) => !!s.handover || (!!s.snapshot && s.snapshot.status !== "over"));
-  useEffect(() => { void library.getState().refresh(); }, [library]);
-  const current = active ? interrupted() : null;
-  const shown = saves.filter((s) => s.pack_id === pack.pack_id && s.mode === mode && s.id !== current);
-  if (!shown.length) return null;
+  const { game, library } = useServices();
+  const { saves, active } = useSavedGames();
+  const error = useGame(s => s.error);
+  const listError = useLibrary(s => s.error);
+  const shown = saves.filter(s => s.pack_id === pack.pack_id && s.mode === mode);
+  if (!shown.length) return <ErrorNote message={listError} onClose={library.getState().clearError} />;
   return <section className="play-continue" aria-label="Continue">
-    <strong>Continue</strong>
-    {shown.slice(0, 3).map((save) => <button type="button" key={save.id} className="play-continue-item" disabled={busy || active}
-      onClick={async () => { if (await game.getState().resume(save.id)) void nav({ to: "/game" }); }}>
-      {listingText(save)}
-    </button>)}
+    <ErrorNote message={listError} onClose={library.getState().clearError} />
+    <ErrorNote message={error} onClose={game.getState().clearError} />
+    {shown.map(save => <div key={save.id} className="play-continue-item">
+      <span title={listingText(save)}>{listingText(save)}</span>
+      <ResumeGame id={save.id} active={active} compact />
+    </div>)}
   </section>;
 }
 
 /** The modes this flow can start today, and the engine mode each one uses. */
-const ENGINE_MODE: Partial<Record<PlayModeId, GameMode>> = { builtin: "program", app: "program", solo: "solo", "friend-local": "friend" };
+const ENGINE_MODE: Partial<Record<PlayModeId, GameMode>> = { builtin: "program", solo: "solo", "friend-local": "friend" };
 
 export function PlayFlow({ mode, pack }: { mode: PlayModeId; pack: PackInfo | null }) {
-  const info = PLAY_MODE_INFO[mode];
-  return <section className="play-flow" aria-label={info.title} data-mode={mode}>
+  const { program } = useSearch({ from: "/play/$mode" });
+  const requested = mode === "app" && program;
+  const programs = usePrograms(requested && pack ? pack : undefined);
+  const opponent = programs?.find(p => p.id === requested);
+  const info = opponent ? { title: opponent.name, subtitle: "Your app" } : PLAY_MODE_INFO[mode];
+  return <section className="play-flow" aria-label={mode.startsWith("friend-") ? `${info.title} · ${info.subtitle}` : info.title} data-mode={mode}>
     <header className="play-flow-head">
       <Link to="/hub" className="play-back">← Play</Link>
       <h2>{info.title}</h2>
-      <span className="text-muted">{info.subtitle}</span>
+      <span className="gym-sub">{info.subtitle}</span>
     </header>
-    {pack ? <Flow key={`${pack.pack_id}:${mode}`} mode={mode} pack={pack} /> : <p className="text-muted">Choose a game first.</p>}
+    {!pack ? <p className="text-muted">Choose a game first.</p> :
+      requested && !opponent ? <p role="status">{programs ? "This opponent is unavailable." : "Finding opponent…"}</p> :
+      <Flow key={`${pack.pack_id}:${mode}:${opponent?.id ?? ""}`} mode={mode} pack={pack} opponent={opponent} />}
   </section>;
 }
 
-function Flow({ mode, pack }: { mode: PlayModeId; pack: PackInfo }) {
+function Flow({ mode, pack, opponent }: { mode: PlayModeId; pack: PackInfo; opponent?: Program }) {
   const { profile } = useServices();
   const nav = useNavigate();
   const signedIn = useAccount((s) => !!s.status);
@@ -174,8 +182,7 @@ function Flow({ mode, pack }: { mode: PlayModeId; pack: PackInfo }) {
 
   const online = PLAY_MODE_INFO[mode].online;
   if (online && fixed) return <ComingSoon label={`Coming soon for ${pack.title ?? "this game"}`}><p>Online play for this game.</p></ComingSoon>;
-  if (mode === "bounty") return <BountyPreview />;
-  if (mode === "quick") return <QuickPreview />;
+  if (mode === "bounty" || mode === "quick") return <OnlinePreview bounty={mode === "bounty"} />;
   if (online && !signedIn) return <p className="play-locked">Sign in to play online. <Link to="/profile" className="underline">Sign in</Link></p>;
 
   const go = (next: Step) => { setBack(next < step); setStep(next); };
@@ -198,20 +205,23 @@ function Flow({ mode, pack }: { mode: PlayModeId; pack: PackInfo }) {
   const formatButton = (id: string | undefined, label: string) =>
     <button type="button" key={id ?? "open"} className="play-pick play-format" aria-pressed={format === id}
       onClick={() => pickFormat(id)}>
-      <strong>{short(label)}</strong>
-      {id && label.includes(" · ") && <span className="text-muted">{label.split(" · ").slice(1).join(" · ")}</span>}
+      <strong>{label.split(" · ")[0]?.replace(/^Standard Regulation$/, "Standard")}</strong>
+      <span className={label.endsWith(" · Beta") ? "app-tag for-game" : "text-muted"}>{id?.startsWith("extra-") ? "No block rotation: older cards allowed." :
+        label.endsWith(" · Current") ? "Current block rotation and ban list." : label.split(" · ").slice(1).join(" · ")}</span>
     </button>;
 
   return <>
-    {engineMode && <ContinueStrip pack={pack} mode={engineMode} />}
+    {engineMode && (step === 1 || fixed) && <ContinueStrip pack={pack} mode={engineMode} />}
     <nav className="play-trail" aria-label="Steps">
       {!fixed && step > 1 && !(locked?.format && step === 2) && <button type="button" className="play-step-back" onClick={() => go((step - 1) as Step)}>← Back</button>}
-      <ol>
+      <ol aria-live="polite" aria-atomic="true">
         {trail.map(([to, label]) => <li key={to}><button type="button" className="play-trail-pick" onClick={() => go(to)}>{label}</button><span aria-hidden="true"> › </span></li>)}
-        <li aria-current="step">{stepName}{!fixed && ` · ${step} of 3`}</li>
+        <li aria-current="step">{stepName}{!fixed && <span className="gym-sub">{` · ${step} of 3`}</span>}</li>
       </ol>
     </nav>
-    <div className={`play-step ${back ? "play-step-in-back" : "play-step-in"}`} key={step} data-step={step}>
+    <div className={`gym-panel play-step ${back ? "play-step-in-back" : "play-step-in"}`} key={step} data-step={step}>
+      {!(step === 3 && mode === "friend-online") && <h3>{step === 1 ? "What do you want to play?" : step === 2 ? "Which deck?" : "Who are you playing?"}</h3>}
+      {step === 2 && <p className="gym-sub">{`Pick a deck for ${formatName}.`}</p>}
       {step === 1 && <section aria-label="Pick a format" className="play-formats">
         {groups.all.length === 0 ? formatButton(undefined, "Open · every card in this game") : <>
           {groups.main.map((c) => formatButton(c.id, c.label))}
@@ -228,13 +238,14 @@ function Flow({ mode, pack }: { mode: PlayModeId; pack: PackInfo }) {
         {notAllowed && !locked?.format && <p className="play-note" role="note">{deckLabel(rememberedRow!)} isn't allowed in {formatName}. Pick another deck for this game.</p>}
         {!rules?.rules && !rules?.error && <p role="status" className="text-muted">Checking decks…</p>}
         <ErrorNote message={rules?.error ?? null} />
-        <DeckList rows={rows} selected={selectedDeck} formatName={formatName} label="Your deck" onPick={pickDeck} onView={setViewing} />
+        <DeckList pack={pack} rows={rows} selected={selectedDeck} formatName={formatName} label="Your deck" onPick={pickDeck} onView={setViewing} />
         <div className="play-import">
+          <p className="gym-sub">Tip: right-click a deck to see its cards.</p>
           <Button disabled={!rules?.rules} onClick={() => { setImported(null); setImporting(true); }}>Import a deck</Button>
           {imported && <span role="status" className="text-sm text-muted">Saved {imported}. It's in the list above.</span>}
         </div>
       </section>}
-      {step === 3 && <OpponentStep mode={mode} pack={pack} format={format} formatName={formatName} mine={fixed ? undefined : mine}
+      {step === 3 && <OpponentStep mode={mode} app={opponent} pack={pack} format={format} formatName={formatName} mine={fixed ? undefined : mine}
         rows={rows} onView={setViewing} joinCode={locked?.code}
         onDeckNotAllowed={(roomFormat, code) => { setFormat(roomFormat); setLocked({ format: roomFormat, code }); go(2); }} />}
     </div>
@@ -248,8 +259,8 @@ function Flow({ mode, pack }: { mode: PlayModeId; pack: PackInfo }) {
 }
 
 /** Step 3: the mode's own panel, the clock and the main button. */
-function OpponentStep({ mode, pack, format, formatName, mine, rows, onView, joinCode, onDeckNotAllowed }: {
-  mode: PlayModeId; pack: PackInfo; format?: string; formatName: string; mine?: DeckRow; rows: DeckRow[];
+function OpponentStep({ mode, app, pack, format, formatName, mine, rows, onView, joinCode, onDeckNotAllowed }: {
+  mode: PlayModeId; app?: Program; pack: PackInfo; format?: string; formatName: string; mine?: DeckRow; rows: DeckRow[];
   onView: (row: DeckRow) => void;
   joinCode?: string;
   onDeckNotAllowed: (format: string, code: string) => void;
@@ -262,7 +273,9 @@ function OpponentStep({ mode, pack, format, formatName, mine, rows, onView, join
   const error = useGame((s) => s.error);
   const fixed = !!pack.family;
   const engineMode = ENGINE_MODE[mode];
-  const [clock, setClock] = useState<Clock>("off");
+  const signedIn = useAccount(s => !!s.status);
+  const soloClock = useSettings(s => s.soloClock);
+  const [clock, setClock] = useState<Clock>(mode === "solo" && soloClock ? "championship" : "off");
   const [level, setLevel] = useState<ProgramLevel>("regular");
   const [their, setTheir] = useState<"pick" | "leader">("pick");
   const [leader, setLeader] = useState<string | undefined>();
@@ -277,14 +290,15 @@ function OpponentStep({ mode, pack, format, formatName, mine, rows, onView, join
     return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
   }, [legal]);
   const [leaderQuery, setLeaderQuery] = useState("");
+  const filteredLeaders = leaders.filter(l =>
+    [l.name, ...l.colors].join(" ").toLowerCase().includes(leaderQuery.trim().toLowerCase()));
 
+  // Release builds turn online rooms on; developer builds only with Advanced.
+  const rooms = (import.meta.env.VITE_TCGGYM_ONLINE === "1" || (import.meta.env.DEV && advanced)) &&
+    platform.native && client.enterRoom && client.roomPosition && pack.bundled;
   if (mode === "friend-online") {
-    // Release builds turn online rooms on; developer builds only with Advanced.
-    const rooms = (import.meta.env.VITE_TCGGYM_ONLINE === "1" || (import.meta.env.DEV && advanced)) &&
-      platform.native && client.enterRoom && client.roomPosition && pack.bundled;
     if (!rooms) return <ComingSoon label="Online rooms need the desktop app"><p>Create room</p></ComingSoon>;
     return <section aria-label="Pick an opponent" className="play-opponent">
-      <p className="text-sm text-muted">Create a room and share its code, or join a friend's room. Joining uses the room's format and clock.</p>
       <OnlineRoom pack={pack} format={format} initialDeck={mine?.deck.id} initialCode={joinCode} onDeckNotAllowed={onDeckNotAllowed}
         deckAllowed={(id, roomFormat) => {
           const deck = rows.find((row) => row.deck.id === id)?.deck;
@@ -293,9 +307,10 @@ function OpponentStep({ mode, pack, format, formatName, mine, rows, onView, join
     </section>;
   }
   if (mode === "app") return <section aria-label="Pick an opponent" className="play-opponent">
-    <p>No apps are installed yet. <Link to="/apps" className="underline">Get apps</Link></p>
-    <ComingSoon label="Coming soon for apps"><p>Their deck: Choose a leader</p></ComingSoon>
-    {advanced && pack.players === 2 && !fixed && client.connectProgram &&
+    {app && <OnlineRoom pack={pack} format={format} initialDeck={mine?.deck.id} opponent={app} />}
+    {!app && advanced && rooms && !fixed && signedIn &&
+      <OnlineRoom pack={pack} format={format} initialDeck={mine?.deck.id} programCode />}
+    {!app && advanced && pack.players === 2 && !fixed && client.connectProgram &&
       <details className="play-advanced"><summary>Connect a program (Advanced)</summary>
         <OnlineRoom pack={pack} format={format} initialDeck={mine?.deck.id} onDevice />
       </details>}
@@ -326,67 +341,72 @@ function OpponentStep({ mode, pack, format, formatName, mine, rows, onView, join
   };
 
   return <section aria-label="Pick an opponent" className="play-opponent">
-    {(mode === "builtin") && <>
-      <p className="play-builtin"><strong>{BUILTIN_OPPONENT.name}</strong> · {BUILTIN_OPPONENT.tag}. <span className="text-muted">{BUILTIN_OPPONENT.detail}</span></p>
+    {mode === "builtin" && <>
+      <div className="play-builtin" title={BUILTIN_OPPONENT.detail}>
+        <span className="app-logo included" aria-hidden="true">T</span>
+        <div><strong>{BUILTIN_OPPONENT.name}</strong><p className="gym-sub">{BUILTIN_OPPONENT.tag}</p></div>
+      </div>
       {!fixed && <>
         <Chips label="Level" value={level} onChange={setLevel}
-          options={Object.entries(PROGRAM_LEVELS).map(([id, l]) => [id as ProgramLevel, l.label])} />
-        <p className="text-sm text-muted">{PROGRAM_LEVELS[level].detail}</p>
-        <Chips label="Their deck" value={their} onChange={setTheir} options={[["pick", "Let it pick"], ["leader", "Choose a leader"]]} />
+          options={Object.entries(PROGRAM_LEVELS).map(([id, l]) => [id as ProgramLevel, l.label, l.detail])} />
+
+        <Chips label="Their deck" value={their} onChange={setTheir} options={[["pick", "Let the computer pick"], ["leader", "Choose a leader"]]} />
         {their === "leader" && <div className="play-decklist">
-          <input className="hub-field play-search" type="search" aria-label="Search leaders" placeholder="Search leaders"
+          <input className="hub-field play-search" type="search" aria-label="Search leaders" placeholder="Search leaders…"
             value={leaderQuery} onChange={(e) => setLeaderQuery(e.target.value)} />
           <ul role="list" aria-label="Leaders">
-            {leaders.filter((l) => !leaderQuery.trim() || l.name.toLowerCase().includes(leaderQuery.trim().toLowerCase()))
+            {filteredLeaders
               .map((l) => <li key={l.id}><button type="button" className="play-pick" aria-pressed={leader === l.id} onClick={() => setLeader(l.id)}>
-                <strong>{l.name}</strong><span className="text-muted">{l.colors.join(" / ")}</span></button></li>)}
+                <LeaderMark card={l} pack={pack} /><strong>{l.name}</strong><span className="text-muted">{l.colors.join(" / ")}</span></button></li>)}
+            {leaders.length > 0 && !filteredLeaders.length && <li className="gym-sub">No leader matches. <button type="button" className="underline" onClick={() => setLeaderQuery("")}>Clear search</button></li>}
             {!leaders.length && <li className="text-sm text-muted">No leader has a deck allowed in {formatName}.</li>}
           </ul>
         </div>}
-        <p className="text-sm text-muted">Their deck stays hidden until the game starts.</p>
       </>}
     </>}
     {mode === "friend-local" && <>
+      <p className="text-sm text-muted">Pass the computer between turns. Each player's hand stays hidden from the other.</p>
       <label className="play-field">Player 2's name<input className="hub-field" maxLength={24} placeholder="Player 2" value={name} onChange={(e) => setName(e.target.value)} /></label>
       {!fixed && <><h3 className="play-subhead">Player 2's deck</h3>
-        <DeckList rows={rows} selected={otherId} formatName={formatName} label="Player 2's deck" onPick={(row) => setOtherId(row.deck.id)} onView={onView} /></>}
-      <p className="text-sm text-muted">Pass the computer between turns. Each player's hand stays hidden from the other.</p>
+        <DeckList pack={pack} rows={rows} selected={otherId} formatName={formatName} label="Player 2's deck" onPick={(row) => setOtherId(row.deck.id)} onView={onView} /></>}
     </>}
     {mode === "solo" && <>
+      <div className="play-builtin"><span className="app-logo included" aria-hidden="true">☺</span>
+        <div><strong>You</strong><p className="gym-sub">You play both sides. Undo is on. Solo games don't count in your stats.</p></div>
+      </div>
       {!fixed && <><h3 className="play-subhead">Other side's deck</h3>
-        <DeckList rows={rows} selected={otherId} formatName={formatName} label="Other side's deck" onPick={(row) => setOtherId(row.deck.id)} onView={onView} /></>}
-      <p className="text-sm text-muted">You play both sides. Undo is on. Solo games don't count in your stats.</p>
+        <DeckList pack={pack} rows={rows} selected={otherId} formatName={formatName} label="Other side's deck" onPick={(row) => setOtherId(row.deck.id)} onView={onView} /></>}
     </>}
     <div className="play-bottom">
       {advanced && <label className="play-field">Seed<input className="hub-field" inputMode="numeric" placeholder="Random" value={seed} onChange={(e) => setSeed(e.target.value)} />
         <span className="text-xs text-muted">A fixed seed can reveal the deal. Leave it blank for a private random deal.</span></label>}
       {showClock && <Chips label="Clock" value={clock} onChange={setClock} options={[["off", CLOCK_LABEL.off], ["championship", CLOCK_LABEL.championship]]} />}
       <ErrorNote message={error} />
-      <Button kind="primary" className="play-main" disabled={!ready || busy} onClick={() => void start()}>Start</Button>
+      <div className="play-start"><Button kind="primary" className="play-main" disabled={!ready || busy} onClick={() => void start()}>Start</Button></div>
     </div>
   </section>;
 }
 
-/** Bounty: the designed screen, shown disabled until online bounty exists. */
-function BountyPreview() {
-  return <ComingSoon label="Bounty: coming soon" className="play-preview">
-    <div className="play-bounty-strip"><span>Bounty ฿ —</span><span>Leaving a bounty game counts as a loss</span></div>
-    <div className="play-formats">
-      <div className="play-pick play-format"><strong>Standard</strong></div>
-      <div className="play-pick play-format"><strong>Extra</strong><span>Not in bounty yet</span></div>
-    </div>
-    <p>Opponent: someone near your bounty</p>
-    <p>Clock: Official · 30 + 5 min</p>
-    <button type="button">Join the queue</button>
-  </ComingSoon>;
-}
-
-/** Quick match: the designed screen, shown disabled until the live list exists. */
-function QuickPreview() {
-  return <ComingSoon label="Quick match: coming soon" className="play-preview">
-    <p>Players ready to play in this format, with their leader and a Challenge button.</p>
-    <p>0 ready to play</p>
-    <button type="button">Join the challengers list</button>
-    <p>Clock: Official · 30 + 5 min</p>
-  </ComingSoon>;
+/** Keep direct links informative without inventing a queue, results or a live player count. */
+function OnlinePreview({ bounty }: { bounty: boolean }) {
+  const title = bounty ? "Bounty" : "Quick match";
+  return <>
+    {bounty && <div className="play-bounty-strip">
+      <strong>Your bounty · Standard</strong><span>Leaving a bounty game counts as a loss</span>
+    </div>}
+    <ComingSoon label={`${title}: coming soon`} className="play-preview">
+      <h3>Who are you playing?</h3>
+      {bounty ? <>
+        <div className="play-builtin"><span className="app-logo included">★</span>
+          <div><strong>Someone near your bounty</strong><p className="gym-sub">Standard only</p></div>
+        </div>
+        <p className="gym-sub">Recent bounty games will appear here.</p>
+      </> : <>
+        <p className="gym-sub">Challenge a player or get paired at random.</p>
+        <div className="play-pick"><strong>Ready to play</strong><Button disabled>Challenge</Button></div>
+      </>}
+      <p className="gym-sub">Official clock · 30 min + 5 min extra time</p>
+      <div className="play-start"><Button kind="primary" disabled>{bounty ? "Join the queue" : "Join the challengers list"}</Button></div>
+    </ComingSoon>
+  </>;
 }

@@ -66,6 +66,7 @@ export function faceLayout(info: CardInfo | undefined, view: CardView | undefine
   const hints = pack?.card_face ?? null;
   const part = (p: "cost" | "power" | "counter" | "life") => {
     const stats = hints?.stats;
+    if (!stats && pack?.game === "onepiece") return p;
     return p === "life" ? stats?.alternate_badge ?? stats?.life : p === "counter" ? stats?.response_bonus ?? stats?.counter : stats?.[p];
   };
   const stat = (name: string | undefined, attach?: boolean) => (name === undefined ? undefined : effectiveStat(info, view, name, attach ? pack?.attach : undefined, pack));

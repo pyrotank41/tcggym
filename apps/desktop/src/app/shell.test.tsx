@@ -55,16 +55,35 @@ describe("routing", () => {
   it("opens a game page tab from the URL and moves between tabs", async () => {
     const ui = app("/hub?tab=stats", { pack: ONE_PIECE });
     const tabs = await screen.findByRole("navigation", { name: "Game" });
-    expect(screen.getByRole("heading", { level: 1, name: "One Piece" })).toBeInTheDocument();
+    expect(mainNav()).toContainElement(tabs);
+    expect(within(mainNav()).getByRole("link", { name: /home/i })).toHaveAccessibleName("TCGgym home");
+    expect(within(mainNav()).getByRole("heading", { level: 1, name: "One Piece" })).toBeInTheDocument();
     expect(within(tabs).getAllByRole("link").map((a) => a.textContent)).toEqual(["Play", "Decks", "Stats", "Replays", "Cards", "Game settings"]);
     expect(within(tabs).getByRole("link", { name: "Stats" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("main", { name: "Stats" })).toBeInTheDocument();
-    await userEvent.click(within(tabs).getByRole("link", { name: "Replays" }));
+    within(tabs).getByRole("link", { name: "Stats" }).focus();
+    await userEvent.tab();
+    expect(within(tabs).getByRole("link", { name: "Replays" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(where(ui).search).toEqual({ tab: "replays" }));
     expect(within(tabs).getByRole("link", { name: "Replays" })).toHaveAttribute("aria-current", "page");
     await userEvent.click(within(tabs).getByRole("link", { name: "Play" }));
     await waitFor(() => expect(where(ui).search).toEqual({}));
     expect(screen.getByRole("main", { name: "Play" })).toBeInTheDocument();
+  });
+
+  it("remembers the Solo clock without changing other modes", async () => {
+    const ui = app("/hub?tab=settings", { pack: ONE_PIECE });
+    const toggle = await screen.findByRole("switch", { name: /official clock in Solo practice/ });
+    expect(toggle).not.toBeChecked();
+    await userEvent.click(toggle);
+    expect(JSON.parse(localStorage.getItem("tcggym.settings")!).soloClock).toBe(true);
+    for (const mode of ["solo", "builtin"]) {
+      await act(() => ui.router.navigate({ to: "/play/$mode", params: { mode } }));
+      await userEvent.click(await screen.findByRole("button", { name: /^Open/ }));
+      await userEvent.click(await screen.findByRole("button", { name: /^Ash/ }));
+      expect(await screen.findByRole("radio", { name: /^Official/ })).toHaveAttribute("aria-checked", String(mode === "solo"));
+    }
   });
 
   it("sends an unknown tab to Play", async () => {
@@ -73,7 +92,7 @@ describe("routing", () => {
     expect(await screen.findByRole("main", { name: "Play" })).toBeInTheDocument();
   });
 
-  it.each([["/decks", "decks"], ["/pack", "cards"], ["/game-replays", "replays"]])("keeps the old address %s as the %s tab", async (path, tab) => {
+  it.each([["/decks", "decks"], ["/pack", "cards"], ["/game-replays", "replays"], ["/replays", "replays"]])("keeps the old address %s as the %s tab", async (path, tab) => {
     const ui = app(path, { pack: ONE_PIECE });
     await waitFor(() => expect(where(ui).pathname).toBe("/hub"));
     expect(where(ui).search).toEqual({ tab });
@@ -99,7 +118,7 @@ describe("routing", () => {
     }
   });
 
-  it("keeps Settings, Apps and replays reachable from Home", async () => {
+  it("keeps Settings and Apps reachable from Home", async () => {
     const ui = app("/");
     await userEvent.click(await screen.findByRole("button", { name: "Settings" }));
     await waitFor(() => expect(where(ui).pathname).toBe("/settings"));
@@ -114,6 +133,7 @@ describe("the top bar", () => {
     const ui = app("/settings");
     const bar = await screen.findByRole("navigation", { name: "Main" });
     expect(within(bar).getByText("Beta")).toBeInTheDocument();
+    expect(within(bar).queryByRole("navigation", { name: "Game" })).toBeNull();
     await userEvent.click(within(bar).getByRole("link", { name: "TCGgym home" }));
     await waitFor(() => expect(where(ui).pathname).toBe("/"));
   });
@@ -263,7 +283,9 @@ describe("Home", () => {
     expect(screen.getByRole("heading", { name: "Your games" })).toBeInTheDocument();
     expect(screen.getByText("Add a game").closest("[aria-disabled]")).toHaveAttribute("aria-disabled", "true");
     const dock = screen.getByRole("navigation", { name: "More" });
-    expect(within(dock).getAllByRole("button").map((b) => b.textContent)).toEqual(["▦Apps", "▶All replays", "⚙Settings"]);
+    const buttons = within(dock).getAllByRole("button");
+    expect(buttons).toHaveLength(3);
+    ["Apps", "Saved games", "Settings"].forEach((label, i) => expect(buttons[i]).toHaveAccessibleName(label));
     expect(screen.queryByTestId("private-pack-hint")).toBeNull();
     expect(screen.queryByRole("button", { name: "Load a game folder" })).toBeNull();
   });
@@ -285,13 +307,13 @@ describe("Apps", () => {
       appsDirectory: async () => [listing, { ...listing, id: "g", name: "Gin helper", games: ["gin-rummy"] }] } });
     act(() => ui.services.library.getState().select(ONE_PIECE));
     expect(await screen.findByRole("heading", { name: /Example/ })).toBeInTheDocument();
-    expect(screen.getByLabelText("Show apps for")).toHaveValue("onepiece");
+    expect(within(screen.getByRole("group", { name: "Show apps for" })).getByRole("button", { name: "One Piece", pressed: true })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /Built-in opponent/ })).toBeInTheDocument();
     expect(screen.getByText("Included")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /Gin helper/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Join the waitlist" }));
     expect(openLink).toHaveBeenCalledWith("https://example.invalid/wait");
-    await userEvent.selectOptions(screen.getByLabelText("Show apps for"), "all");
+    await userEvent.click(screen.getByRole("button", { name: "All games" }));
     expect(screen.getByRole("heading", { name: /Gin helper/ })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Back to the game" }));
     await waitFor(() => expect(where(ui).pathname).toBe("/hub"));
@@ -299,7 +321,7 @@ describe("Apps", () => {
 
   it("goes back Home when opened from Home, showing all games", async () => {
     const ui = renderApp({ path: "/apps" });
-    expect(await screen.findByLabelText("Show apps for")).toHaveValue("all");
+    expect(await screen.findByRole("button", { name: "All games", pressed: true })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Back to Home" }));
     await waitFor(() => expect(where(ui).pathname).toBe("/"));
   });

@@ -75,6 +75,8 @@ struct Checkpoint {
     revision: u64,
     clock: Value,
     programs: Value,
+    chat_enabled: bool,
+    messages: Vec<tcggym_server::Annotation>,
 }
 
 #[derive(Deserialize)]
@@ -242,7 +244,10 @@ impl Registry {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Programs,
+    Programs {
+        #[serde(default)]
+        beta: bool,
+    },
     Connect {
         format: Option<String>,
         pack: String,
@@ -266,6 +271,12 @@ pub enum Action {
     },
     Rematch {
         id: u64,
+    },
+    Message {
+        id: u64,
+        message_id: u32,
+        text: String,
+        name: Option<String>,
     },
     Status {
         id: u64,
@@ -348,7 +359,8 @@ pub async fn online_room(
     // desktop listener, even in a signed-in development build.
     let local = match &action {
         Action::Connect { .. } => true,
-        Action::Programs
+        Action::Message { .. }
+        | Action::Programs { .. }
         | Action::Enter { .. }
         | Action::History { .. }
         | Action::Download { .. } => false,
@@ -374,7 +386,8 @@ pub async fn online_room(
         access
     } else if matches!(
         action,
-        Action::Programs
+        Action::Message { .. }
+            | Action::Programs { .. }
             | Action::History { .. }
             | Action::Download { .. }
             | Action::Rematch { .. }
@@ -392,9 +405,10 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
     use Action::*;
     const SIGN_IN: &str = "Sign in to view your online match history.";
     match action {
-        Programs => {
+        Programs { beta } => {
+            let address = if beta { beta_server(endpoint()).unwrap_or(endpoint()) } else { endpoint() };
             return Ok(json!(
-                Seat::programs(endpoint(), access.ok_or("Sign in to choose a program.")?).await?
+                Seat::programs(address, access.ok_or("Sign in to choose a program.")?).await?
             ));
         }
         History { before } => {
@@ -475,7 +489,7 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             registry.local.insert(id, listener);
             return Ok(reply);
         }
-        Programs | Enter { .. } | History { .. } | Download { .. } => {
+        Programs { .. } | Enter { .. } | History { .. } | Download { .. } => {
             return Err("This room request was already handled.".into())
         }
         Rematch { id } => {
@@ -483,6 +497,17 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             let catalog = catalog.clone();
             let seat = seat.rematch(access).await?;
             return registry.register(seat, catalog);
+        }
+        Message { id, message_id, text, name } => {
+            if registry.local.contains_key(&id) {
+                return Err("Chat is only available in online games.".into());
+            }
+            let message = tcggym_server::RoomMessage { id: message_id, text, name, action: None };
+            lookup(id)?.show_message(access.ok_or("Sign in to send a message.")?, message).await?;
+            if let Some(last) = registry.clocks.get_mut(&id) {
+                last.at -= CLOCK_REFRESH;
+            }
+            return Ok(Value::Null);
         }
         ChooseProgram {
             id,
@@ -515,9 +540,8 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             }
             let replay = registry.records.get(&id).ok_or("No post-game record.")?;
             let (observation, log) = replay.frame(step, seat)?;
-            return Ok(
-                json!({"replay_id":id,"step":step,"observation":observation,"log":reveals(&log)}),
-            );
+            return Ok(json!({"replay_id":id,"step":step,"observation":observation,"log":reveals(&log),
+                "messages":messages_at(&replay.messages, step as u64)}));
         }
         Status { id } => return Ok(json!(lookup(id)?.status().await?)),
         Ready { id, generation } => return Ok(json!(lookup(id)?.ready(generation).await?)),
@@ -555,9 +579,10 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
         Concede { id, revision } => (id, lookup(id)?.concede(revision).await?),
         Frame { id, step } => {
             let pos = lookup(id)?.frame(step).await?;
+            let messages = registry.clocks.get(&id).map(|c| messages_at(&c.messages, step)).unwrap_or_default();
             return Ok(with_reveal(
                 &pos,
-                json!({"replay_id":id,"step":step,"log":reveals(&pos.reveals),"observation":pos.observation}),
+                json!({"replay_id":id,"step":step,"log":reveals(&pos.reveals),"observation":pos.observation,"messages":messages}),
             ));
         }
     };
@@ -582,10 +607,20 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             revision,
             clock: json!(status.clock),
             programs: json!(status.programs),
+            chat_enabled: status.chat_enabled,
+            messages: status.messages,
         };
         result["online"]["clock"] = checkpoint.clock.clone();
         result["online"]["programs"] = checkpoint.programs.clone();
         registry.clocks.insert(id, checkpoint);
+    }
+    // Keep the last successful poll across a missed checkpoint. The status
+    // request may also have raced ahead of the position we just received.
+    if let Some(c) = registry.clocks.get(&id) {
+        result["online"]["chat_enabled"] = json!(c.chat_enabled);
+        if !c.messages.is_empty() {
+            result["online"]["messages"] = json!(messages_at(&c.messages, revision));
+        }
     }
     Ok(result)
 }
@@ -639,6 +674,10 @@ async fn enter(
             e => missing_cards(e, creating, &game.manifest.pack_version),
         })?;
     rooms.0.lock().await.register(seat, catalog)
+}
+
+pub(crate) fn messages_at(messages: &[tcggym_server::Annotation], step: u64) -> &[tcggym_server::Annotation] {
+    &messages[..messages.partition_point(|m| m.revision <= step)]
 }
 
 pub(crate) fn reveals(events: &[(usize, String)]) -> Vec<Value> {

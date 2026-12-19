@@ -1,5 +1,5 @@
 import type { BoardLayout } from "@tcggym/engine-client";
-import { COL_GAP, RATIO, computeHalf, naturalHalfSize, type ZoneGeom, type PageGeom } from "./board.ts";
+import { COL_GAP, RATIO, computeHalf, naturalHalfSize, type ZoneGeom, type PageGeom, type Slot } from "./board.ts";
 
 export const SHARED_PLAYMAT: BoardLayout = {
   layout_version: 1,
@@ -49,9 +49,10 @@ export function widenDonRow(zones: Map<string, ZoneGeom>) {
 export const SHARED_MAT_GAP = 2;
 export const SHARED_HALF_PAD = 1;
 export const SHARED_HAND_LIFT = 6;
-export const SHARED_HAND_GAP = 2;
+// Space between the mat and each full-size hand also holds the DON!! count.
+export const SHARED_HAND_GAP = 22;
 
-export function sharedPlaymatGeometry(width: number, height: number, revealHand = false): PageGeom {
+export function sharedPlaymatGeometry(width: number, height: number): PageGeom {
   // Equal rails keep the mat centered before, during and after inspection.
   // The large reader opens separately and never resizes the play area.
   const desktop = width >= 1000;
@@ -67,8 +68,29 @@ export function sharedPlaymatGeometry(width: number, height: number, revealHand 
   const innerW = Math.max(40, halfW - halfPadding);
   const handsGap = 2 * SHARED_HAND_GAP + SHARED_HAND_LIFT;
   const innerH = Math.floor((height - 2 * inset - SHARED_MAT_GAP - handsGap) / 2) - halfPadding;
-  const { h } = naturalHalfSize(SHARED_PLAYMAT, innerW, innerH, {}, revealHand ? 1 : 0.75);
+  const { h } = naturalHalfSize(SHARED_PLAYMAT, innerW, innerH, {}, 1);
   const ch = computeHalf(SHARED_PLAYMAT, innerW, h, false).ch;
   const halfH = h + halfPadding;
   return { ch, cw: ch / RATIO, halfW, halfH, matW, matH: 2 * (halfH + inset) + SHARED_MAT_GAP, strip: 0, left: side, right: side, gap: COL_GAP, hang: 0 };
+}
+
+/** Each DON!! uses the board print size, even when rested. Fan a crowded row
+ * by its exposed edges, reserving space for a sideways card at the far end. */
+export function sharedDonSlots(zone: ZoneGeom, cards: readonly { rested: boolean }[]): Slot[] {
+  const { w, h } = zone.card;
+  const pad = 6;
+  const room = zone.rect.w - 2 * pad;
+  const gap = Math.min(9, Math.max(3, zone.rect.w * .016));
+  const spans = cards.map(c => c.rested ? h : w);
+  const width = spans.reduce((sum, span) => sum + span, 0);
+  const joins = spans.length - 1;
+  const pitch = width > room && joins > 0 ? (room - Math.max(...spans)) / joins : null;
+  const space = joins > 0 ? Math.min(gap, (room - width) / joins) : 0;
+  const cy = zone.rect.h / 2;
+  let edge = pad;
+  return spans.map((span, index) => {
+    const cx = zone.flip ? zone.rect.w - edge - span / 2 : edge + span / 2;
+    edge += pitch ?? (span + space);
+    return { index, width: span, box: { x: cx - w / 2, y: cy - h / 2, w, h }, restCenter: { x: cx, y: cy } };
+  });
 }

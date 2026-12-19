@@ -31,6 +31,8 @@ use tokio::{
 };
 
 type Result<T> = std::result::Result<T, Status>;
+const LOBBY_IDLE_MS: u64 = 600_000;
+const QUEUE_LIFETIME_MS: u64 = 3_600_000;
 const SEAT_LIFETIME_MS: u64 = 3_600_000;
 const INVALID: Status = Status::UNPROCESSABLE_ENTITY;
 const FULL: Status = Status::SERVICE_UNAVAILABLE;
@@ -173,10 +175,28 @@ struct Target {
     person: String,
     created: u64,
     pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply: Option<(u64, InviteStatus)>,
+}
+
+impl Target {
+    fn queued(&self) -> bool {
+        self.pending && matches!(self.reply, Some((_, InviteStatus::Queued { .. })))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct SavedMessage {
+    annotation: Annotation,
+    revisions: [u64; 2],
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Meta {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    messages: Vec<SavedMessage>,
+    #[serde(default)]
+    message_refill: [u64; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<Target>,
     // A vacant program seat stays reserved across ready expiry and rematch.
@@ -232,6 +252,8 @@ impl Room {
         now: u64,
     ) -> Result<Self> {
         let meta = Meta {
+            messages: Vec::new(),
+            message_refill: [0; 2],
             target: None,
             program_seat,
             post_game_reveal: program_seat.is_none() && post_game_reveal,
@@ -302,7 +324,13 @@ impl Room {
     fn expired(&self, now: u64) -> bool {
         // Keep active matches, including ones waiting on a private prompt.
         let age = now.saturating_sub(self.meta.changed);
-        (self.state.is_none() && age >= 600_000) || (self.ended() && age >= SEAT_LIFETIME_MS)
+        if self.state.is_none() {
+            return age >= LOBBY_IDLE_MS
+                || self.meta.target.as_ref().is_some_and(|t| {
+                    t.queued() && now.saturating_sub(t.created) >= QUEUE_LIFETIME_MS
+                });
+        }
+        self.ended() && age >= SEAT_LIFETIME_MS
     }
     fn seat(&self, key: &Key) -> Result<usize> {
         let hash = digest(&key.token);
@@ -332,6 +360,9 @@ impl Room {
             return Err(Status::FORBIDDEN);
         }
         if let Some(t) = &mut m.target {
+            if matches!(t.reply, Some((_, InviteStatus::Declined { .. }))) {
+                return Err(Status::CONFLICT);
+            }
             if seat != 1
                 || member.owner.as_ref() != Some(&t.account)
                 || member.program_id.as_ref() != Some(&t.id)
@@ -340,6 +371,7 @@ impl Room {
                 return Err(Status::FORBIDDEN);
             }
             t.pending = false;
+            t.reply = None;
         }
         m.members[seat] = Some(member);
         m.match_game(&self.game, &self.files)?;
@@ -367,6 +399,13 @@ impl Room {
             None
         };
         RoomStatus {
+            chat_enabled: me.owner.is_some() && (me.program.is_none() || me.program_id.is_some()),
+            messages: self.messages(Some(viewer)),
+            invite_status: m
+                .target
+                .as_ref()
+                .filter(|_| viewer == 0)
+                .and_then(|t| t.reply.as_ref().map(|(_, status)| status.clone())),
             chosen_by,
             post_game_reveal: m.post_game_reveal,
             program_id: m.members[1 - viewer]
@@ -574,6 +613,11 @@ impl Room {
                 .map(|&i| game.cards[i].id.clone())
                 .collect()
         });
+        let mut result = self.result().ok_or(FULL)?;
+        // v1 readers accept extensions inside result, but reject new record fields.
+        if !meta.messages.is_empty() {
+            result["messages"] = serde_json::json!(self.messages(None));
+        }
         let body = json(&PostGameRecord {
             version: 1,
             manifest: meta.manifest.clone(),
@@ -583,13 +627,96 @@ impl Room {
             card_ids,
             commands,
             revision: meta.private_revision,
-            result: self.result().ok_or(FULL)?,
+            result,
             final_hash: state.state_hash(),
         })?;
         if body.len() > RESPONSE_LIMIT {
             return Err(FULL);
         }
         Ok(body)
+    }
+
+    fn messages(&self, viewer: Option<usize>) -> Vec<Annotation> {
+        self.meta
+            .messages
+            .iter()
+            .map(|saved| {
+                let mut entry = saved.annotation.clone();
+                if let Some(seat) = viewer {
+                    entry.revision = saved.revisions[seat];
+                }
+                entry
+            })
+            .collect()
+    }
+
+    // Called under the room turn. Never contact the game clock or consume a decision.
+    fn show_message(
+        &mut self,
+        seat: usize,
+        owner: Option<&str>,
+        message: RoomMessage,
+        now: u64,
+    ) -> Result<bool> {
+        let meta = &self.meta;
+        let member = meta.members[seat].as_ref().ok_or(Status::FORBIDDEN)?;
+        if owner.is_none()
+            || member.owner.as_deref() != owner
+            || (meta.program_seat == Some(seat) && member.program_id.is_none())
+            || (message.action.is_some() && meta.program_seat != Some(seat))
+            || (message.name.is_some() && meta.program_seat == Some(seat))
+        {
+            return Err(Status::FORBIDDEN);
+        }
+        if message.name.as_ref().is_some_and(|name| {
+            !(1..=24).contains(&name.len())
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        }) {
+            return Err(Status::BAD_REQUEST);
+        }
+        let sent = meta
+            .messages
+            .iter()
+            .map(|m| &m.annotation)
+            .filter(|m| m.seat == seat);
+        if let Some(previous) = sent.clone().find(|m| m.message.id == message.id) {
+            return if previous.message == message {
+                Ok(false)
+            } else {
+                Err(Status::CONFLICT)
+            };
+        }
+        let state = self.state.as_ref().ok_or(Status::CONFLICT)?;
+        if self.ended() {
+            return Err(Status::CONFLICT);
+        }
+        // Two credits per sender, refilling one every five seconds. Even two
+        // seats' maximum of 256 requests each leaves room for the record.
+        const INTERVAL: u64 = 5_000;
+        if sent.count() >= 256 || meta.message_refill[seat].saturating_sub(now) > INTERVAL {
+            return Err(Status::TOO_MANY_REQUESTS);
+        }
+        let frame = |i: usize| self.streams[i].frames.last().ok_or(FULL);
+        let saved = SavedMessage {
+            revisions: [frame(0)?.revision, frame(1)?.revision],
+            annotation: Annotation {
+                seat,
+                program_id: member.program_id.clone(),
+                turn: state.turn(),
+                timestamp_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| FULL)?
+                    .as_millis() as u64,
+                revision: meta.private_revision,
+                after: frame(seat)?.reveals.len(),
+                message,
+            },
+        };
+        self.meta.message_refill[seat] = meta.message_refill[seat].max(now) + INTERVAL;
+        self.meta.messages.push(saved);
+        Ok(true)
     }
 
     fn request(&mut self, viewer: usize, req: Request, now: u64) -> Result<Vec<u8>> {
@@ -622,7 +749,14 @@ impl Room {
                 self.meta.members[viewer].as_mut().unwrap().digest = digest(&key.token);
                 json(&key)
             }
-            Request::Status { .. } => json(&self.status(viewer)),
+            Request::Status { .. } => {
+                // Only the creator can keep a queue place. Persist their last
+                // poll on the regular checkpoint, never on each read.
+                if viewer == 0 && self.meta.target.as_ref().is_some_and(Target::queued) {
+                    self.meta.changed = now;
+                }
+                json(&self.status(viewer))
+            }
             Request::Ready {
                 chosen_program,
                 manifest,
@@ -663,8 +797,10 @@ impl Room {
                 self.reset(now);
                 json(&self.status(viewer))
             }
-            Request::Programs
+            Request::ShowMessage { .. }
+            | Request::Programs
             | Request::ProgramInvites
+            | Request::SetInviteStatus { .. }
             | Request::CancelInvite { .. }
             | Request::RoomManifest { .. }
             | Request::Enter { .. }
@@ -750,7 +886,8 @@ impl Gate {
 impl Request {
     fn key(&self) -> Option<&Key> {
         match self {
-            Self::CancelInvite { key }
+            Self::ShowMessage { key, .. }
+            | Self::CancelInvite { key }
             | Self::Status { key }
             | Self::Configure { key, .. }
             | Self::Ready { key, .. }
@@ -762,6 +899,7 @@ impl Request {
             | Self::Rematch { key } => Some(key),
             Self::Programs
             | Self::ProgramInvites
+            | Self::SetInviteStatus { .. }
             | Self::RoomManifest { .. }
             | Self::Enter { .. }
             | Self::Download { .. }
@@ -1161,7 +1299,11 @@ impl Server {
                 if room.state.is_none() {
                     abandoned.push(id.as_str());
                 }
-            } else if !room.ended() && (room.state.is_some() || room.meta.ready_until.is_some()) {
+            } else if !room.ended()
+                && (room.state.is_some()
+                    || room.meta.ready_until.is_some()
+                    || room.meta.target.as_ref().is_some_and(Target::queued))
+            {
                 let mut next = room.clone();
                 next.advance(now)?;
                 if next.ended() || next.meta.generation != room.meta.generation {
@@ -1218,7 +1360,8 @@ impl Server {
         }
         if let Request::Enter {
             code: Some(invite), ..
-        } = request
+        }
+        | Request::SetInviteStatus { code: invite, .. } = request
             && let Some((id, _)) = rooms
                 .iter()
                 .find(|(_, r)| r.meta.invite.as_ref() == Some(invite) && !r.expired(now))
@@ -1240,7 +1383,25 @@ impl Server {
         Ok(held)
     }
 
+    async fn registered_program(&self, owner: Option<&str>) -> Result<Option<String>> {
+        match (&self.store, owner) {
+            (Some(store), Some(id)) => store.program(id).await,
+            _ => Ok(None),
+        }
+    }
+
+    #[cfg(test)]
     async fn handle(&self, request: Request, owner: Option<String>) -> Result<Vec<u8>> {
+        let program = self.registered_program(owner.as_deref()).await?;
+        self.handle_as(request, owner, program).await
+    }
+
+    async fn handle_as(
+        &self,
+        request: Request,
+        owner: Option<String>,
+        program_id: Option<String>,
+    ) -> Result<Vec<u8>> {
         if let Gate::Local { invite } = &self.gate {
             match &request {
                 Request::Enter {
@@ -1265,7 +1426,7 @@ impl Server {
             if matches!(request, Request::Programs) {
                 return json(&store.programs().await?);
             }
-            let program = store.program(account).await?.ok_or(Status::FORBIDDEN)?;
+            let program = program_id.ok_or(Status::FORBIDDEN)?;
             let rooms = self.rooms.lock().await;
             let now = self.now();
             let mut list = rooms
@@ -1275,12 +1436,13 @@ impl Server {
                     let code = r.meta.invite.as_ref()?;
                     let person = r.meta.members[0].as_ref()?.owner.as_ref()?;
                     (t.pending
+                        && !matches!(t.reply, Some((_, InviteStatus::Declined { .. })))
                         && t.account == *account
                         && t.id == program
                         && t.person == *person
                         && r.meta.members[1].is_none()
                         && !r.expired(now))
-                    .then_some((t.created, code, person, &r.meta.manifest))
+                    .then_some((t.created, code, person, &r.meta.manifest, &t.reply))
                 })
                 .collect::<Vec<_>>();
             list.sort_unstable_by_key(|&(created, code, ..)| (created, code));
@@ -1288,7 +1450,8 @@ impl Server {
                 &list
                     .into_iter()
                     .take(25)
-                    .map(|(_, code, person, m)| ProgramInvite {
+                    .map(|(_, code, person, m, reply)| ProgramInvite {
+                        invite_status: reply.as_ref().map(|(_, status)| status.clone()),
                         code: code.clone(),
                         public_id: person.clone(),
                         manifest: m.clone(),
@@ -1337,6 +1500,42 @@ impl Server {
         }
         let mut target = None;
         let (id, mut room, seat, mut member) = match request {
+            Request::SetInviteStatus { code, status } => {
+                let account = owner.as_deref().ok_or(Status::UNAUTHORIZED)?;
+                let (id, room) = rooms
+                    .iter()
+                    .find(|(_, r)| r.meta.invite.as_ref() == Some(&code) && !r.expired(now))
+                    .ok_or(Status::NOT_FOUND)?;
+                let mut next = room.clone();
+                let t = next.meta.target.as_mut().ok_or(Status::FORBIDDEN)?;
+                if !t.pending
+                    || t.account != account
+                    || next.meta.members[1].is_some()
+                    || next.meta.members[0].as_ref().and_then(|m| m.owner.as_ref())
+                        != Some(&t.person)
+                    || program_id.as_ref() != Some(&t.id)
+                {
+                    return Err(Status::FORBIDDEN);
+                }
+                if let Some((at, previous)) = &t.reply {
+                    if previous == &status {
+                        return json(&());
+                    }
+                    if matches!(previous, InviteStatus::Declined { .. }) {
+                        return Err(Status::CONFLICT);
+                    }
+                    if now.saturating_sub(*at) < 1_000 {
+                        return Err(Status::TOO_MANY_REQUESTS);
+                    }
+                }
+                // The creator can still read a final decline. Program replies
+                // never refresh the creator's idle timer.
+                t.reply = Some((now, status));
+                let id = id.clone();
+                self.persist(&id, Some(room), &next, now).await?;
+                rooms.insert(id, next);
+                return json(&());
+            }
             Request::CancelInvite { key } => {
                 let room = rooms.get(&key.code).ok_or(Status::NOT_FOUND)?;
                 if room.seat(&key)? != 0 || room.meta.target.is_none() || room.state.is_some() {
@@ -1380,10 +1579,6 @@ impl Server {
                         }
                     }
                 }
-                let program_id = match (&self.store, &owner) {
-                    (Some(store), Some(id)) => store.program(id).await?,
-                    _ => None,
-                };
                 if program_id.is_some() && program.is_none() {
                     return Err(Status::FORBIDDEN);
                 }
@@ -1408,6 +1603,7 @@ impl Server {
                         person,
                         created: now,
                         pending: true,
+                        reply: None,
                     });
                 }
                 let mut member = Member {
@@ -1558,7 +1754,14 @@ impl Server {
                         | Request::Frame { .. }
                         | Request::Receipt { .. }
                 );
-                let body = next.request(viewer, other, now)?;
+                let body = if let Request::ShowMessage { message, .. } = other {
+                    if !next.show_message(viewer, owner.as_deref(), message, now)? {
+                        return json(&());
+                    }
+                    json(&())?
+                } else {
+                    next.request(viewer, other, now)?
+                };
                 if body.len() > RESPONSE_LIMIT {
                     return Err(FULL);
                 }
@@ -1659,9 +1862,11 @@ impl Server {
         {
             return Err(alerts::busy(alerts::Kind::Connections));
         }
-        let owner = if matches!(
+        let (owner, program) = if matches!(
             request,
             Request::ProgramInvites
+                | Request::SetInviteStatus { .. }
+                | Request::ShowMessage { .. }
                 | Request::Programs
                 | Request::RoomManifest { .. }
                 | Request::Enter { .. }
@@ -1686,7 +1891,6 @@ impl Server {
                 })
                 .transpose()?;
             let _permit = if self.hosted {
-                limits::per_ip(&head.headers, self.now())?;
                 Some(
                     self.auth_slots
                         .try_acquire()
@@ -1695,14 +1899,23 @@ impl Server {
             } else {
                 None
             };
-            tokio::time::timeout(ACCOUNT_TIME, self.gate.admit(bearer))
+            let attempt = self
+                .hosted
+                .then(|| limits::Attempt::start(&head.headers, self.now()))
+                .transpose()?;
+            let owner = tokio::time::timeout(ACCOUNT_TIME, self.gate.admit(bearer))
                 .await
                 .map_err(|_| {
                     alerts::note(alerts::Kind::Accounts);
                     Status::BAD_GATEWAY
-                })??
+                })??;
+            let program = self.registered_program(owner.as_deref()).await?;
+            if let Some(attempt) = attempt {
+                attempt.verified(owner.as_deref().filter(|_| program.is_some()))?;
+            }
+            (owner, program)
         } else {
-            None
+            (None, None)
         };
         // A timed-out socket must not cancel an in-flight commit between
         // the database acknowledgement and publishing its in-memory state.
@@ -1714,7 +1927,7 @@ impl Server {
             .map_err(|_| alerts::busy(alerts::Kind::Connections))?;
         let body = tokio::spawn(async move {
             let _permit = permit;
-            server.handle(request, owner).await
+            server.handle_as(request, owner, program).await
         })
         .await
         .map_err(|_| FULL)??;

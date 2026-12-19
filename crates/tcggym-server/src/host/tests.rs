@@ -2,6 +2,56 @@ use super::*;
 use crate::record::CUSTOM_IDS;
 use tokio::task::JoinHandle;
 
+#[test]
+fn invite_status_only_accepts_known_states_and_positive_positions() {
+    let parse = |status| {
+        serde_json::from_value::<Request>(serde_json::json!({
+            "action": "set_invite_status", "code": "ABCDEFGHJKLM", "status": status
+        }))
+    };
+    use serde_json::json;
+    let clean = parse(json!({"state":"queued","message":"Hello\nworld","action":{"label":"Go\tthere","url":"https://example.com/"}})).unwrap();
+    let clean = serde_json::to_value(clean).unwrap();
+    assert_eq!(clean["status"]["message"], "Helloworld");
+    assert_eq!(clean["status"]["action"]["label"], "Gothere");
+    for value in [
+        json!({"state":"queued","message":"Waiting for a seat."}),
+        json!({"state":"queued","position":1,"message":"Waiting for a seat."}),
+        json!({"state":"declined","reason":"not_invited","message":"Invitation needed."}),
+        json!({"state":"declined","reason":"daily_limit","message":"Daily limit reached."}),
+        json!({"state":"declined","reason":"at_capacity","message":"No tables free."}),
+        json!({"state":"declined","reason":"unavailable"}),
+        json!({"state":"declined","reason":"unsupported","message":"This format is not supported."}),
+        json!({"state":"declined","reason":"update_required","message":"Update your game."}),
+        json!({"state":"declined","reason":"update_required","message":"Update your cards.","component":"card_list"}),
+    ] {
+        assert!(parse(value).is_ok());
+    }
+    for value in [
+        json!({"state":"queued"}),
+        json!({"state":"queued","message":"  "}),
+        json!({"state":"declined","reason":"not_invited"}),
+        json!({"state":"declined","reason":"daily_limit"}),
+        json!({"state":"declined","reason":"at_capacity"}),
+        json!({"state":"declined","reason":"update_required"}),
+        json!({"state":"declined","reason":"unsupported"}),
+        json!({"state":"declined","reason":"daily_limit","component":"app","message":"Limit."}),
+        json!({"state":"queued","message":"Wait","position":0}),
+        json!({"state":"queued","message":"Wait","position":-1}),
+        json!({"state":"queued","message":"Wait","position":1.5}),
+        json!({"state":"queued","message":"x".repeat(201)}),
+        json!({"state":"queued","message":"Wait","action":{"label":"x".repeat(31),"url":"https://example.com/"}}),
+        json!({"state":"declined","message":"Closed","reason":"daily_limit","action":{"label":"Open","url":"http://example.com/"}}),
+        json!({"state":"declined","message":"Closed","reason":"other"}),
+        json!({"state":"declined","message":"Closed","reason":"update_required","component":"https://example.com/"}),
+        json!({"state":"declined"}),
+        json!({"state":"declined","message":"Closed","reason":"not_invited","url":"https://example.com/"}),
+        json!({"state":"declined","message":"Closed","reason":"at_capacity","position":2}),
+    ] {
+        assert!(parse(value).is_err());
+    }
+}
+
 async fn listen(server: &Server, port: u16) -> (String, JoinHandle<std::io::Result<()>>) {
     *server.budget.lock().unwrap() = Budget {
         start: Instant::now(),
@@ -1075,18 +1125,53 @@ async fn racing_last_choice_timeout_and_concession_have_one_durable_result() {
     }
 }
 
-#[test]
-fn published_worker_examples_match_v2_wire_types_and_catalog() {
-    let mut examples = include_str!("../../../../docs/SEAT_API.md")
+fn seat_examples(heading: &str) -> impl Iterator<Item = &'static str> {
+    include_str!("../../../../docs/SEAT_API.md")
+        .split_once(heading)
+        .unwrap()
+        .1
+        .split("\n#")
+        .next()
+        .unwrap()
         .split("```json\n")
         .skip(1)
-        .map(|s| serde_json::from_str::<Request>(s.lines().next().unwrap()).unwrap());
+        .map(|block| block.split_once("\n```").unwrap().0)
+}
+
+#[test]
+fn published_worker_examples_match_v2_wire_types_and_catalog() {
+    let example =
+        |heading| serde_json::from_str::<Request>(seat_examples(heading).next().unwrap()).unwrap();
+    let chat = seat_examples("## Chat during a game").collect::<Vec<_>>();
+    assert_eq!(chat.len(), 2);
+    for message in chat {
+        assert!(matches!(
+            serde_json::from_str::<Request>(message).unwrap(),
+            Request::ShowMessage { .. }
+        ));
+    }
+    let replies = seat_examples("#### Answer an invitation").collect::<Vec<_>>();
+    assert_eq!(replies.len(), 3);
+    for reply in replies {
+        assert!(matches!(
+            serde_json::from_str::<Request>(reply).unwrap(),
+            Request::SetInviteStatus { .. }
+        ));
+    }
+    let manifests = seat_examples("#### Room manifests").collect::<Vec<_>>();
+    assert_eq!(manifests.len(), 4);
+    for manifest in manifests {
+        assert_eq!(
+            serde_json::from_str::<Manifest>(manifest).unwrap().protocol,
+            2
+        );
+    }
     let Request::Enter {
         manifest,
         program,
         deck,
         ..
-    } = examples.next().unwrap()
+    } = example("## Join and confirm")
     else {
         panic!()
     };
@@ -1097,14 +1182,14 @@ fn published_worker_examples_match_v2_wire_types_and_catalog() {
     let Deck::Registered(id) = deck else { panic!() };
     assert!(game.deck_index(&id).is_some());
     assert!(matches!(
-        examples.next(),
-        Some(Request::Play {
+        example("## Position and decisions"),
+        Request::Play {
             command: Command {
                 decision: Decision::Choose(Choice::Pass),
                 ..
             },
             ..
-        })
+        }
     ));
     assert_eq!(tcggym_engine::OBSERVATION_FORMAT, 4);
 }
@@ -1143,13 +1228,7 @@ fn rooms_without_resource_variants_keep_the_engine_identity_the_hosted_referee_a
 }
 
 fn example_list() -> Deck {
-    let text = include_str!("../../../../docs/SEAT_API.md")
-        .split("```json\n")
-        .nth(3)
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap();
+    let text = seat_examples("## Submit a full list").next().unwrap();
     serde_json::from_str(text).unwrap()
 }
 
@@ -1658,6 +1737,65 @@ async fn beta_records_stay_apart_from_the_main_records() {
     );
     let (address, task) = listen(&server, 0).await;
     let game = server.game("onepiece-ruleset").unwrap();
+    // The same account signs in to each referee. Only its beta registration is visible here.
+    let program = "program-9";
+    assert_eq!(
+        Seat::programs(&address, "fixture-0").await.unwrap(),
+        [program]
+    );
+    let creator = Seat::enter_room(
+        &address,
+        game,
+        Deck::Registered("test-red".into()),
+        None,
+        None,
+        Some("fixture-0"),
+        RoomOptions {
+            has_program_seat: true,
+            requested_program: Some(program.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let account = "fixture-3";
+    let inbox = Seat::program_invites(&address, account).await.unwrap();
+    assert_eq!(inbox[0].code, creator.code());
+    let status = InviteStatus::Queued {
+        position: None,
+        message: Some("In line.".into()),
+        action: None,
+    };
+    Seat::set_invite_status(&address, account, creator.code().into(), status.clone())
+        .await
+        .unwrap();
+    assert_eq!(creator.status().await.unwrap().invite_status, Some(status));
+    let guest = Seat::enter_as(
+        &address,
+        game,
+        "test-green".into(),
+        Some(creator.code().into()),
+        Some(Program {
+            program_name: "Sparring Partner".into(),
+            level: "regular".into(),
+        }),
+        Some(account),
+    )
+    .await
+    .unwrap();
+    assert!(
+        Seat::program_invites(&address, account)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let generation = creator.status().await.unwrap().generation;
+    creator
+        .ready_with_program(generation, program.into(), Some("fixture-0"))
+        .await
+        .unwrap();
+    assert!(guest.status().await.unwrap().chosen_by.is_some());
+    creator.cancel_invite().await.unwrap();
     let a = Seat::enter_room(
         &address,
         game,
@@ -2327,6 +2465,11 @@ async fn only_the_selected_program_can_pull_the_finished_record() {
                 .is_err()
         );
         program.ready(gen1).await.unwrap();
+        person.show_message(human, chat(11)).await.unwrap();
+        assert_eq!(
+            program.status().await.unwrap().messages[0].message,
+            chat(11)
+        );
         let mut rng = Rng::new(42);
         for step in 0..5000 {
             let p = person.read().await.unwrap().unwrap();
@@ -2334,6 +2477,10 @@ async fn only_the_selected_program_can_pull_the_finished_record() {
                 break;
             }
             if step == 4 {
+                program
+                    .show_message(program_access, chat(12))
+                    .await
+                    .unwrap();
                 assert!(person.post_game_record(Some(human)).await.is_err());
                 assert!(
                     program
@@ -2485,6 +2632,16 @@ async fn only_the_selected_program_can_pull_the_finished_record() {
         }
         let file = download::Replay::open(&downloaded).unwrap();
         assert!(file.both_sides());
+        assert_eq!(file.messages().unwrap(), replay.messages);
+        assert_eq!(
+            replay
+                .messages
+                .iter()
+                .map(|m| m.revision)
+                .collect::<Vec<_>>(),
+            [0, 4]
+        );
+        assert_eq!(replay.messages[1].program_id.as_deref(), Some("sample-4"));
         assert_eq!(file.steps(), replay.steps());
         for seat in 0..2 {
             for step in 0..=file.steps() {
@@ -2857,6 +3014,7 @@ async fn targeted_program_invites_bind_the_vacancy_and_signed_choice() {
     assert_eq!(
         invites,
         vec![ProgramInvite {
+            invite_status: None,
             code: code.clone(),
             public_id: players()[0].clone(),
             manifest: Manifest::new(game)
@@ -2869,7 +3027,92 @@ async fn targeted_program_invites_bind_the_vacancy_and_signed_choice() {
     assert_eq!(raw, json(&invites).unwrap());
     assert!(join(code.clone(), other).await.is_err());
     assert!(join(code.clone(), person).await.is_err());
+    let queued = InviteStatus::Queued {
+        position: std::num::NonZeroU32::new(2),
+        message: Some("In line".to_owned()),
+        action: None,
+    };
+    let update = |token, code: String, status| Seat::set_invite_status(&addr, token, code, status);
+    assert!(update("", code.clone(), queued.clone()).await.is_err());
+    assert!(update(person, code.clone(), queued.clone()).await.is_err());
+    assert!(update(other, code.clone(), queued.clone()).await.is_err());
+    let before = a.status().await.unwrap();
+    assert!(before.invite_status.is_none());
+    assert!(
+        serde_json::to_value(&before)
+            .unwrap()
+            .get("invite_status")
+            .is_none()
+    );
+    update(account, code.clone(), queued.clone()).await.unwrap();
+    let waiting = a.status().await.unwrap();
+    assert_eq!(waiting.invite_status, Some(queued.clone()));
+    assert_eq!(waiting.generation, before.generation);
+    update(account, code.clone(), queued.clone()).await.unwrap();
+    assert_eq!(
+        Seat::program_invites(&addr, account).await.unwrap()[0].invite_status,
+        Some(queued.clone())
+    );
+    // Fix the update time so this test is independent of machine speed.
+    server
+        .rooms
+        .lock()
+        .await
+        .get_mut(&code)
+        .unwrap()
+        .meta
+        .target
+        .as_mut()
+        .unwrap()
+        .reply
+        .as_mut()
+        .unwrap()
+        .0 = u64::MAX;
+    assert_eq!(
+        server
+            .handle(
+                Request::SetInviteStatus {
+                    code: code.clone(),
+                    status: InviteStatus::Queued {
+                        position: None,
+                        message: Some("Waiting.".into()),
+                        action: None
+                    }
+                },
+                Some(players()[3].clone())
+            )
+            .await,
+        Err(Status::TOO_MANY_REQUESTS)
+    );
+    server
+        .rooms
+        .lock()
+        .await
+        .get_mut(&code)
+        .unwrap()
+        .meta
+        .target
+        .as_mut()
+        .unwrap()
+        .reply
+        .as_mut()
+        .unwrap()
+        .0 = 0;
+    update(
+        account,
+        code.clone(),
+        InviteStatus::Queued {
+            position: None,
+            message: Some("Waiting.".into()),
+            action: None,
+        },
+    )
+    .await
+    .unwrap();
     let mut b = join(code.clone(), account).await.unwrap();
+    assert!(update(account, code.clone(), queued.clone()).await.is_err());
+    assert!(a.status().await.unwrap().invite_status.is_none());
+    assert!(b.status().await.unwrap().invite_status.is_none());
     assert!(
         Seat::program_invites(&addr, account)
             .await
@@ -2956,10 +3199,63 @@ async fn targeted_program_invites_bind_the_vacancy_and_signed_choice() {
     assert!(b.post_game_record(Some(other)).await.is_err());
     b.post_game_record(Some(account)).await.unwrap();
 
+    let declined = create(person, target, true).await.unwrap();
+    let refusal = InviteStatus::Declined {
+        reason: DeclineReason::NotInvited,
+        component: None,
+        message: Some("Invitation needed.".into()),
+        action: None,
+    };
+    update(account, declined.code().into(), refusal.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        declined.status().await.unwrap().invite_status,
+        Some(refusal.clone())
+    );
+    update(account, declined.code().into(), refusal.clone())
+        .await
+        .unwrap();
+    assert!(
+        Seat::program_invites(&addr, account)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        declined.status().await.unwrap().invite_status,
+        Some(refusal.clone())
+    );
+    assert!(join(declined.code().into(), account).await.is_err());
+    assert!(
+        update(account, declined.code().into(), queued.clone())
+            .await
+            .is_err()
+    );
+    declined.cancel_invite().await.unwrap();
+    assert!(
+        Seat::program_invites(&addr, account)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(declined.status().await.is_err());
+
     let a = create(person, target, true).await.unwrap();
+    update(account, a.code().into(), queued.clone())
+        .await
+        .unwrap();
     a.cancel_invite().await.unwrap();
     assert!(join(a.code().into(), account).await.is_err());
+    assert!(
+        update(account, a.code().into(), queued.clone())
+            .await
+            .is_err()
+    );
     let a = create(person, target, true).await.unwrap();
+    update(account, a.code().into(), queued.clone())
+        .await
+        .unwrap();
     server
         .rooms
         .lock()
@@ -2975,6 +3271,12 @@ async fn targeted_program_invites_bind_the_vacancy_and_signed_choice() {
             .is_empty()
     );
     assert!(join(a.code().into(), account).await.is_err());
+    assert!(
+        update(account, a.code().into(), queued.clone())
+            .await
+            .is_err()
+    );
+    assert!(a.status().await.is_err());
     server.tick().await.unwrap();
 
     // Exercise the inbox bound without consuming 26 durable room slots.
@@ -2982,6 +3284,15 @@ async fn targeted_program_invites_bind_the_vacancy_and_signed_choice() {
     {
         let mut rooms = server.rooms.lock().await;
         let room = rooms.remove(pending.code()).unwrap();
+        // Final declines must be removed before sorting and taking 25.
+        for n in 0..30 {
+            let mut copy = room.clone();
+            let t = copy.meta.target.as_mut().unwrap();
+            t.created = 0;
+            t.reply = Some((0, refusal.clone()));
+            copy.meta.invite = Some(format!("decline-{n}"));
+            rooms.insert(format!("slot-decline-{n}"), copy);
+        }
         for n in (0..26).rev() {
             let mut copy = room.clone();
             copy.meta.target.as_mut().unwrap().created = n;
@@ -3066,6 +3377,131 @@ async fn open_play_limits_rooms_per_account_and_queues_with_a_clear_message() {
         enter(None).await.err().unwrap(),
         "Online play isn't available for this account. Check your account in Settings."
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn only_creator_status_keeps_a_queued_invite_until_one_hour() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, task) = listen(&server, 0).await;
+    let a = Seat::enter_room(
+        &addr,
+        server.game("onepiece-ruleset").unwrap(),
+        Deck::Registered("test-red".into()),
+        None,
+        None,
+        None,
+        RoomOptions {
+            has_program_seat: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut room = server.rooms.lock().await[a.code()].clone();
+    task.abort();
+    let created = room.meta.changed;
+    let key = a.admission.key.clone();
+    let status = || Request::Status { key: key.clone() };
+    room.meta.target = Some(Target {
+        id: "sample".into(),
+        account: "registered".into(),
+        person: "creator".into(),
+        created,
+        pending: true,
+        reply: None,
+    });
+    room.request(0, status(), created + 400_000).unwrap();
+    assert!(room.expired(created + 600_000));
+    room.meta.target.as_mut().unwrap().reply = Some((
+        created + 450_000,
+        InviteStatus::Queued {
+            position: None,
+            message: Some("Waiting.".into()),
+            action: None,
+        },
+    ));
+    room.request(0, Request::Read { key: key.clone() }, created + 490_000)
+        .unwrap();
+    assert!(room.expired(created + 600_000));
+    for i in 1..=7 {
+        let now = created + 500_000 * i;
+        assert!(!room.expired(now));
+        room.request(0, status(), now).unwrap();
+        if i == 1 {
+            assert!(!room.expired(now + 599_999));
+            assert!(room.expired(now + 600_000));
+        }
+    }
+    assert!(!room.expired(created + 3_599_999));
+    assert!(room.expired(created + 3_600_000));
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn hosted_program_quota_follows_registration_across_addresses_and_leaves_status_free() {
+    let mut server = account_server().await;
+    server.hosted = true;
+    let (addr, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let a = Seat::enter_room(
+        &addr,
+        game,
+        Deck::Registered("test-red".into()),
+        None,
+        None,
+        Some("fixture-0"),
+        RoomOptions {
+            has_program_seat: true,
+            requested_program: Some("sample-4".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let b = Seat::enter_as(
+        &addr,
+        game,
+        "test-green".into(),
+        Some(a.code().into()),
+        Some(Program {
+            program_name: "Sample".into(),
+            level: "one".into(),
+        }),
+        Some("fixture-3"),
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask = |ip: &'static str, who: &'static str| {
+        client
+            .post(format!("http://{addr}{PATH}"))
+            .header("Content-Type", "application/json")
+            .header("Fly-Client-IP", ip)
+            .bearer_auth(who)
+            .body(serde_json::to_vec(&Request::ProgramInvites).unwrap())
+            .send()
+    };
+    // Entry spent the first request. Changing address cannot reset the quota.
+    for _ in 1..limits::PER_PROGRAM_PER_MINUTE {
+        let reply = ask("192.0.2.30", "fixture-3").await.unwrap();
+        assert_eq!(reply.status(), Status::OK);
+        assert_eq!(reply.bytes().await.unwrap().as_ref(), b"[]");
+    }
+    assert_eq!(
+        ask("192.0.2.31", "fixture-3").await.unwrap().status(),
+        Status::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        ask("192.0.2.30", "fixture-4").await.unwrap().status(),
+        Status::OK
+    );
+    assert_eq!(
+        ask("192.0.2.30", "fixture-0").await.unwrap().status(),
+        Status::FORBIDDEN
+    );
+    assert_eq!(b.status().await.unwrap().joined, [true; 2]);
+    a.cancel_invite().await.unwrap();
     task.abort();
 }
 
@@ -3839,4 +4275,295 @@ fn a_beta_only_referee_keeps_just_the_beta_formats() {
     assert_eq!(formats, [Some("double-test-2026-11-27".to_owned())]);
     // Nothing in a beta format: nothing to host.
     assert!(Server::from_catalogs_where([one_piece_test_files().unwrap()], true).is_err());
+}
+
+fn chat(id: u32) -> RoomMessage {
+    RoomMessage {
+        id,
+        name: None,
+        text: format!("Hello {id}"),
+        action: None,
+    }
+}
+
+#[test]
+fn chat_validates_the_text_and_optional_action() {
+    use serde_json::json;
+    let parse = |message| {
+        serde_json::from_value::<Request>(json!({
+            "action":"show_message","key":{"code":"room","token":"example"},"message":message
+        }))
+    };
+    let clean = parse(
+        json!({"id":7,"text":"Hello\n\u{200f}\u{061c}\u{2067}\u{202e}there",
+        "action":{"label":"See\tmore","url":"https://example.org/"}}),
+    )
+    .unwrap();
+    assert_eq!(json!(&clean)["message"]["text"], "Hellothere");
+    assert_eq!(json!(&clean)["message"]["action"]["label"], "Seemore");
+    assert!(parse(json!({"id":0,"text":"🎴".repeat(200)})).is_ok());
+    for m in [
+        json!({"id":1,"text":"🎴".repeat(201)}),
+        json!({"id":1,"text":" \t\u{2069}"}),
+        json!({"id":1,"text":"Hello","seat":0}),
+        json!({"id":1,"text":"Hello","program_id":"sample"}),
+        json!({"text":"Hello"}),
+        json!({"id":1,"text":"Hello","action":{"label":"x".repeat(31),"url":"https://example.org"}}),
+        json!({"id":1,"text":"Hello","action":{"label":" ","url":"https://example.org"}}),
+    ] {
+        assert!(parse(m).is_err());
+    }
+    for url in [
+        "/example",
+        "http://example.org",
+        "https://user@example.org",
+        "https://example.org:1234",
+    ] {
+        assert!(parse(json!({"id":1,"text":"Hello","action":{"label":"Open","url":url}})).is_err());
+    }
+}
+
+#[tokio::test]
+async fn chat_binds_seats_and_accounts_without_advancing_play() {
+    let mut server = Server::public_packs().unwrap();
+    server.gate = Gate::Fixture(vec!["person".into(), "guest".into(), "third".into()]);
+    let (addr, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    for program in [false, true] {
+        let a = Seat::enter_room(
+            &addr,
+            game,
+            Deck::Registered("test-red".into()),
+            None,
+            None,
+            Some("fixture-0"),
+            RoomOptions {
+                has_program_seat: program,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let mut b = Seat::enter_as(
+            &addr,
+            game,
+            "test-green".into(),
+            Some(a.code().into()),
+            program.then(|| Program {
+                program_name: "Example".into(),
+                level: "one".into(),
+            }),
+            Some("fixture-1"),
+        )
+        .await
+        .unwrap();
+        let send = |key, message| Request::ShowMessage { key, message };
+        let request = |seat: &Seat, message| send(seat.admission.key.clone(), message);
+        let raw = json(&request(&a, chat(1))).unwrap();
+        assert_eq!(post(&a, raw).await.status(), Status::UNAUTHORIZED);
+        assert_eq!(
+            server
+                .handle(request(&a, chat(1)), Some("person".into()))
+                .await,
+            Err(Status::CONFLICT)
+        );
+        let generation = a.status().await.unwrap().generation;
+        a.ready(generation).await.unwrap();
+        b.ready(generation).await.unwrap();
+        assert!(a.show_message("fixture-2", chat(1)).await.is_err());
+        let old = b.admission.key.clone();
+        b.replace_session().await.unwrap();
+        assert_eq!(
+            server
+                .handle(send(old, chat(1)), Some("guest".into()))
+                .await,
+            Err(Status::FORBIDDEN)
+        );
+        let mut missing = a.admission.key.clone();
+        missing.code = "missing".into();
+        assert_eq!(
+            server
+                .handle(send(missing, chat(1)), Some("person".into()))
+                .await,
+            Err(Status::NOT_FOUND)
+        );
+        let mut link = chat(1);
+        link.action = Some(InviteAction {
+            label: "Summary".into(),
+            url: "https://example.org/".into(),
+        });
+        assert_eq!(
+            server
+                .handle(request(&a, link.clone()), Some("person".into()))
+                .await,
+            Err(Status::FORBIDDEN)
+        );
+        if program {
+            assert!(b.show_message("fixture-1", chat(1)).await.is_err());
+            // Simulate the registry lookup at admission in this in-memory test.
+            server
+                .rooms
+                .lock()
+                .await
+                .get_mut(a.code())
+                .unwrap()
+                .meta
+                .members[1]
+                .as_mut()
+                .unwrap()
+                .program_id = Some("sample-4".into());
+        } else {
+            link.action = None;
+        }
+        let before = [wire(&a).await, wire(&b).await];
+        let hash = server.rooms.lock().await[a.code()]
+            .state
+            .as_ref()
+            .unwrap()
+            .state_hash();
+        a.show_message("fixture-0", chat(1)).await.unwrap();
+        a.show_message("fixture-0", chat(1)).await.unwrap();
+        b.show_message("fixture-1", link.clone()).await.unwrap();
+        let named = RoomMessage {
+            name: Some("River".into()),
+            ..chat(2)
+        };
+        assert!(
+            a.show_message(
+                "fixture-0",
+                RoomMessage {
+                    name: Some("from example".into()),
+                    ..chat(2)
+                }
+            )
+            .await
+            .is_err()
+        );
+        if program {
+            assert!(b.show_message("fixture-1", named.clone()).await.is_err());
+        }
+        a.show_message("fixture-0", named).await.unwrap();
+        assert_eq!(
+            server
+                .handle(request(&a, chat(3)), Some("person".into()))
+                .await,
+            Err(Status::TOO_MANY_REQUESTS)
+        );
+        assert_eq!(
+            server
+                .handle(
+                    request(
+                        &a,
+                        RoomMessage {
+                            text: "Changed".into(),
+                            ..chat(1)
+                        }
+                    ),
+                    Some("person".into())
+                )
+                .await,
+            Err(Status::CONFLICT)
+        );
+        let status = b.status().await.unwrap();
+        assert!(status.chat_enabled);
+        assert_eq!(status.messages.len(), 3);
+        assert_eq!(status.messages[0].message, chat(1));
+        assert_eq!(status.messages[0].seat, 0);
+        assert_eq!(status.messages[2].message.name.as_deref(), Some("River"));
+        assert_eq!(
+            status.messages[1].program_id.as_deref(),
+            program.then_some("sample-4")
+        );
+        assert_eq!(status.messages[1].message, link);
+        assert!(
+            status
+                .messages
+                .iter()
+                .all(|m| m.timestamp_ms > 0 && m.revision == 0)
+        );
+        assert_eq!(a.status().await.unwrap().messages, status.messages);
+        assert_eq!([wire(&a).await, wire(&b).await], before);
+        {
+            let mut room = server.rooms.lock().await[a.code()].clone();
+            assert_eq!(room.meta.private_revision, 0);
+            assert_eq!(room.state.as_ref().unwrap().state_hash(), hash);
+            assert!(room.streams.iter().all(|s| s.receipts.is_empty()));
+            let at = room.meta.message_refill[0] - 5_000;
+            assert_eq!(
+                room.show_message(0, Some("person"), chat(3), at - 1),
+                Err(Status::TOO_MANY_REQUESTS)
+            );
+            assert_eq!(room.show_message(0, Some("person"), chat(3), at), Ok(true));
+        }
+        let actor = [&a, &b][a
+            .read()
+            .await
+            .unwrap()
+            .unwrap()
+            .observation
+            .view
+            .decision_maker
+            .unwrap()];
+        let choice = actor
+            .read()
+            .await
+            .unwrap()
+            .unwrap()
+            .observation
+            .view
+            .legal_choices[0];
+        actor.choose(0, choice).await.unwrap();
+        b.show_message("fixture-1", chat(2)).await.unwrap();
+        let live = b.status().await.unwrap().messages;
+        assert_eq!(
+            live.last().unwrap().revision,
+            b.read().await.unwrap().unwrap().revision
+        );
+        a.concede(a.read().await.unwrap().unwrap().revision)
+            .await
+            .unwrap();
+        assert_eq!(
+            server
+                .handle(request(&b, chat(3)), Some("guest".into()))
+                .await,
+            Err(Status::CONFLICT)
+        );
+        assert!(
+            a.rematch(Some("fixture-0"))
+                .await
+                .unwrap()
+                .status()
+                .await
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+        let room = server.rooms.lock().await[a.code()].clone();
+        let meta: Meta = serde_json::from_slice(&json(&room.meta).unwrap()).unwrap();
+        assert_eq!(meta.messages.len(), 4);
+        let bytes = room.download(1, "2026-12-19".into(), false).unwrap();
+        let file = download::Replay::open(bytes.as_bytes()).unwrap();
+        assert_eq!(file.messages().unwrap(), live);
+        assert_eq!(file.steps(), room.streams[1].frames.len() - 1);
+        if program {
+            save_download_fixture("chat-seat", bytes.as_bytes());
+            save_download_fixture("chat-status", &json(&status).unwrap());
+            let body = room.record_bytes().unwrap();
+            save_download_fixture("chat-record", &body);
+            let record: PostGameRecord = serde_json::from_slice(&body).unwrap();
+            assert_eq!(record.commands.len(), 2);
+            let replay = record.rebuild(&room.files).unwrap();
+            assert_eq!(replay.steps(), 1);
+            assert_eq!(replay.messages.len(), 4);
+            assert_eq!(replay.messages[3].revision, 1);
+            assert_eq!(replay.state(1).unwrap().state_hash(), record.final_hash);
+            assert_eq!(record.final_hash, room.state.as_ref().unwrap().state_hash());
+            let bytes = room.download(0, "2026-12-19".into(), true).unwrap();
+            save_download_fixture("chat-full", bytes.as_bytes());
+            let file = download::Replay::open(bytes.as_bytes()).unwrap();
+            assert_eq!(file.messages().unwrap(), replay.messages);
+            assert_eq!(file.steps(), 1);
+        }
+    }
+    task.abort();
 }

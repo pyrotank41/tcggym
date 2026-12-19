@@ -48,6 +48,15 @@ pub enum Deck {
 enum Request {
     Programs,
     ProgramInvites,
+    SetInviteStatus {
+        code: String,
+        #[serde(deserialize_with = "read_invite_status")]
+        status: InviteStatus,
+    },
+    ShowMessage {
+        key: Key,
+        message: RoomMessage,
+    },
     CancelInvite {
         key: Key,
     },
@@ -176,13 +185,175 @@ pub struct ClockView {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProgramInvite {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_status: Option<InviteStatus>,
     pub code: String,
     pub public_id: String,
     pub manifest: Manifest,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InviteAction {
+    #[serde(deserialize_with = "invite_label")]
+    pub label: String,
+    #[serde(deserialize_with = "invite_url")]
+    pub url: String,
+}
+
+fn plain_text<E: serde::de::Error>(mut value: String, limit: usize) -> Result<String, E> {
+    if value.chars().count() > limit {
+        return Err(E::custom("text too long"));
+    }
+    value.retain(|c| {
+        !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    });
+    if value.trim().is_empty() {
+        return Err(E::custom("empty text"));
+    }
+    Ok(value)
+}
+
+fn invite_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    plain_text(String::deserialize(d)?, 30)
+}
+
+fn message_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    plain_text(String::deserialize(d)?, 200)
+}
+
+/// Plain text for the current table. IDs are per seat and independent of plays.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RoomMessage {
+    pub id: u32,
+    /// Optional public chat name, independent of the private sign-in profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(deserialize_with = "message_text")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<InviteAction>,
+}
+
+/// A message anchored to the recipient's timeline and public log. Only full
+/// records use engine steps. A personal view never exposes the other cursor.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Annotation {
+    pub seat: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_id: Option<String>,
+    pub revision: u64,
+    pub turn: u32,
+    pub timestamp_ms: u64,
+    pub after: usize,
+    pub message: RoomMessage,
+}
+
+fn invite_message<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)?
+        .map(|text| plain_text(text, 200))
+        .transpose()
+}
+
+fn invite_url<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if !value.chars().any(char::is_control)
+        && reqwest::Url::parse(&value).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+                && value.starts_with("https://")
+        })
+    {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("invalid HTTPS link"))
+    }
+}
+
+fn read_invite_status<'de, D: serde::Deserializer<'de>>(d: D) -> Result<InviteStatus, D::Error> {
+    let value = InviteStatus::deserialize(d)?;
+    match &value {
+        InviteStatus::Declined {
+            reason,
+            component: Some(_),
+            ..
+        } if *reason != DeclineReason::UpdateRequired => {
+            Err(serde::de::Error::custom("unexpected update component"))
+        }
+        InviteStatus::Declined {
+            reason: DeclineReason::Unavailable,
+            ..
+        } => Ok(value),
+        InviteStatus::Queued { message: None, .. }
+        | InviteStatus::Declined { message: None, .. } => {
+            Err(serde::de::Error::custom("missing program message"))
+        }
+        _ => Ok(value),
+    }
+}
+
+/// Only the registered recipient can answer a pending program invitation.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InviteStatus {
+    Queued {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<std::num::NonZeroU32>,
+        #[serde(
+            default,
+            deserialize_with = "invite_message",
+            skip_serializing_if = "Option::is_none"
+        )]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<InviteAction>,
+    },
+    Declined {
+        reason: DeclineReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component: Option<UpdateComponent>,
+        #[serde(
+            default,
+            deserialize_with = "invite_message",
+            skip_serializing_if = "Option::is_none"
+        )]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<InviteAction>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclineReason {
+    NotInvited,
+    AtCapacity,
+    DailyLimit,
+    Unavailable,
+    UpdateRequired,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateComponent {
+    App,
+    CardList,
+    Rules,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoomStatus {
+    #[serde(default)]
+    pub chat_enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<Annotation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_status: Option<InviteStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen_by: Option<String>,
     #[serde(default)]
@@ -210,7 +381,7 @@ pub struct Timeout {
 }
 
 /// The engine identity each app version sends to online rooms: (app, without resource variants,
-/// with resource variants). 0.2.0 to 0.3.2 play games without resource variants exactly like the
+/// with resource variants). 0.2.0 to 0.3.3 play games without resource variants exactly like the
 /// 0.1.40 referee (same moves, views and record hashes), so they keep its identity, including
 /// recovery. Games with resource variants (beta formats such as Double DON!!) play the same from
 /// 0.2.3 on, so later versions keep the 0.2.3 identity and meet 0.2.3 players and the beta referee.
@@ -226,8 +397,9 @@ const WIRE_ENGINES: &[(&str, &str, &str)] = &[
     ("0.3.0", "0.1.40", "0.2.3"),
     ("0.3.1", "0.1.40", "0.2.3"),
     // 0.3.2 adds a cost that turns the top or the bottom Life card; only cards of card list 1.1.0 use it,
-    // and apps before 0.3.2 refuse that card list, so every game they can play still plays the same.
+    // and apps before 0.3.3 refuse that card list, so every game they can play still plays the same.
     ("0.3.2", "0.1.40", "0.2.3"),
+    ("0.3.3", "0.1.40", "0.2.3"),
 ];
 
 fn wire_engine(version: &str, resource_variants: bool) -> &str {
@@ -401,6 +573,22 @@ impl Seat {
         with_access(&client, &endpoint, Request::ProgramInvites, Some(access)).await
     }
 
+    pub async fn set_invite_status(
+        address: &str,
+        access: &str,
+        code: String,
+        status: InviteStatus,
+    ) -> Result<(), String> {
+        let (client, endpoint) = connection(address)?;
+        with_access(
+            &client,
+            &endpoint,
+            Request::SetInviteStatus { code, status },
+            Some(access),
+        )
+        .await
+    }
+
     /// Leaving a targeted lobby withdraws its invitation. A dealt match is immutable.
     pub async fn cancel_invite(&self) -> Result<(), String> {
         if !self.targeted {
@@ -548,6 +736,20 @@ impl Seat {
             return Err(BAD.into());
         }
         Ok(status)
+    }
+
+    /// Send a table message using this seat and its account's current access token.
+    pub async fn show_message(&self, access: &str, message: RoomMessage) -> Result<(), String> {
+        with_access(
+            &self.client,
+            &self.endpoint,
+            Request::ShowMessage {
+                key: self.admission.key.clone(),
+                message,
+            },
+            Some(access),
+        )
+        .await
     }
 
     pub async fn ready(&self, generation: u64) -> Result<RoomStatus, String> {
@@ -876,7 +1078,9 @@ mod endpoint_tests {
             WIRE_ENGINES.iter().any(|(app, ..)| *app == version),
             "Add {version} to WIRE_ENGINES with the engine identities the hosted referees accept"
         );
-        for app in ["0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.3.0", "0.3.1", "0.3.2"] {
+        for app in [
+            "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.3.0", "0.3.1", "0.3.2", "0.3.3",
+        ] {
             assert_eq!(wire_engine(app, false), "0.1.40");
         }
         for app in ["0.2.0", "0.2.1", "0.2.2"] {
@@ -888,6 +1092,7 @@ mod endpoint_tests {
         assert_eq!(wire_engine("0.3.0", true), "0.2.3");
         assert_eq!(wire_engine("0.3.1", true), "0.2.3");
         assert_eq!(wire_engine("0.3.2", true), "0.2.3");
+        assert_eq!(wire_engine("0.3.3", true), "0.2.3");
         assert_eq!(wire_engine("9.9.9", false), "9.9.9");
         assert_eq!(wire_engine("9.9.9", true), "9.9.9");
     }

@@ -42,6 +42,7 @@ export interface GameState {
   snapshot: GameSnapshot | null;
   handover: HandOver | null;
   log: MatchEntry[];
+  mutedRoom?: number;
   busy: boolean;
   error: string | null;
   replayFile: string | null;
@@ -432,7 +433,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
           if (run !== token || get().busy || get().snapshot !== s || !latest.online ||
               latest.online.revision < s.online.revision) return;
           if (latest.online.revision === s.online.revision) {
-            // Keep the current view object so a clock poll cannot clear a
+            // Keep the current view object so a clock or chat poll cannot clear a
             // confirmation or change the target of an in-progress gesture.
             // An unchanged checkpoint keeps its arrival time for the timer.
             if (latest.online.clock && JSON.stringify(latest.online) !== JSON.stringify(s.online))

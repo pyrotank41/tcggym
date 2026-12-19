@@ -1,18 +1,15 @@
-# TCGgym 0.3.2
+# TCGgym 0.3.3
 
-- A new look. Home is now a shelf for your games, each game has its own page with tabs, and a top bar takes you home from anywhere.
-- Every way to play works the same way, in three simple steps: pick a format, pick a deck, pick your opponent. Search your decks by name or Leader. TCGgym remembers your last format and deck.
-- See a whole deck at a glance with the new deck viewer.
-- Import a deck list from OPTCG Sim or a deck site: paste it, see what was read and where the deck is allowed, then save it. **Copy deck** puts any deck back on the clipboard in the same format.
-- The 64 new cards of the ST-31 to ST-38 starter decks, including costs that turn the top or the bottom Life card. They come with the next card list update, which installs by itself.
-- A Stats tab for each game: games played, win rate, going first or second, your Leaders and your toughest matchups.
-- An Apps page lists the apps you can play against in TCGgym.
-- Solo practice: play both sides yourself to test lines and learn how your deck draws.
-- On Mac, install by dragging TCGgym into Applications from the new disk image.
-- Beta formats such as Red Bull Double DON!! now work in online rooms. Both players need Beta rules turned on in Settings. These games appear in your online history, with replays to download.
-- In Red Bull Double DON!! (beta), the Double DON!! now shows your chosen DON!! design with a red frame and +2000.
-- Fixes, including a reset for update addresses saved by old test builds, which could stop update checks.
-- Coming soon: Bounty online and Quick match.
+- One header takes you back to Home from anywhere. Open a game to find its decks, saved games, replays and stats together.
+- Set up a match in three steps. Choose **Format → Deck → Opponent**. TCGgym remembers your last format and deck.
+- New built-in card faces make the numbers easier to read, even without pictures. In the Double DON!! beta format, look for the red frame and **+2000**.
+- Import a deck by pasting a list from OPTCG Sim or a deck site. Check where you can play it, see the whole deck at once and use **Copy deck** to export it.
+- Card list 1.1.0 adds 64 cards from starter decks ST-31 to ST-38. The list updates automatically.
+- Play both sides in Solo practice, or find opponents under **Your apps**. Check Stats to see how you do going first or second.
+- Play beta formats online with Beta rules on for both players. You can download replays from online history.
+- Turn on **Advanced** in Settings to see games from your own files and their saved games and replays. Turning it off keeps the files on your computer.
+- On Mac, drag TCGgym into Applications from the new disk image.
+- Fixed an issue where an old update address could stop the app from checking for updates.
 
 ## TCGgym 0.2.3
 

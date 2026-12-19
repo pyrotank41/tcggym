@@ -126,7 +126,7 @@ function VisibleGame() {
   const view = snapshot?.observation.view;
   const status = snapshot?.status;
   const room = snapshot?.online && status !== "over" ? snapshot.game_id : null;
-  // While this player decides, only the clock changes on the referee, and the
+  // While this player decides, the referee updates chat and the clock. The
   // timer counts locally between checks. Check less often, well inside the
   // referee's 5-second contact window. Waiting for the opponent, including
   // right after this player's move, keeps fast updates.
@@ -215,6 +215,8 @@ function VisibleGame() {
     finally { setJoining(false); }
   }}>Rematch</Button>;
   const over = snapshot.status === "over";
+  const chat = { messages: snapshot.online?.messages, chatSeat: snapshot.human_seat,
+    roomId: snapshot.online?.chat_enabled ? snapshot.game_id : undefined, over };
   const outcome = snapshot.outcome;
   const friend = snapshot.hub?.mode === "friend";
   const back = snapshot.hub || snapshot.online ? "/hub" : "/";
@@ -412,7 +414,7 @@ function VisibleGame() {
           side={<>
             <ErrorNote message={error} onClose={() => game.getState().clearError()} />
             {error && snapshot.online && !over && <Button disabled={busy} onClick={() => void game.getState().reconnect()}>Reconnect to match</Button>}
-            <LogPanel log={log} viewer={view.viewer} pack={pack} collapsible />
+            <LogPanel log={log} {...chat} viewer={view.viewer} pack={pack} collapsible />
             {over ? <section aria-label="Game" className="flex shrink-0 flex-col gap-1.5">
               {onlineRematch}
               {!snapshot.online && <Button kind="primary" disabled={busy} onClick={rematch}>Rematch</Button>}
@@ -460,7 +462,7 @@ function VisibleGame() {
                 format={playedFormat(snapshot)}
                 turn={turn}
                 slots={{
-                  log: <LogPanel key="log" log={log} viewer={view.viewer} pack={pack} collapsible={!shared} />,
+                  log: <LogPanel key="log" log={log} {...chat} viewer={view.viewer} pack={pack} collapsible={!shared} />,
                   preview: <PreviewPanel key="preview" card={shared && previewed ? { info: previewed.info, id: previewed.id } : previewed} pack={pack} stacked emptyHint={touch ? "Hold a card to read it." : ""} enlargeHint={!touch} />,
                   prompt,
                   controls,
@@ -493,7 +495,7 @@ function VisibleGame() {
           <PreviewPanel card={previewed} pack={pack} />
           {!over && <MovesList view={view} pack={pack} onChoose={choose} disabled={!live} />}
           <div className="flex min-h-[7rem] flex-1 flex-col overflow-hidden">
-            <LogPanel log={log} viewer={view.viewer} pack={pack} />
+            <LogPanel log={log} {...chat} viewer={view.viewer} pack={pack} />
           </div>
           {sessionButtons}
         </aside>

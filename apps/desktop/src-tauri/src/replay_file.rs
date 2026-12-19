@@ -76,7 +76,8 @@ impl DesktopApp {
             pos,
             json!({
                 "replay_id":FILE_ID,"step":step,"total_steps":replay.steps(),
-                "observation":pos.observation,"log":online::reveals(&pos.reveals)
+                "observation":pos.observation,"log":online::reveals(&pos.reveals),
+                "messages":online::messages_at(&replay.messages()?, step as u64)
             }),
         ))
     }
@@ -175,6 +176,11 @@ mod tests {
                     assert_eq!(frame["observation"], json!(original.observation));
                     assert_eq!(frame["post_game_reveal"], json!(original.post_game_reveal));
                     assert_eq!(frame["log"], json!(online::reveals(&original.reveals)));
+                    if kind == "both" {
+                        let messages = frame["messages"].as_array().unwrap();
+                        assert_eq!(messages.len(), if step < 4 { 1 } else { 2 });
+                        assert_eq!(messages[0]["message"]["id"], 11);
+                    }
                 }
             }
             let mut damaged = bytes;

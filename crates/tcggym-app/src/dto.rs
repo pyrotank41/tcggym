@@ -24,6 +24,9 @@ pub enum PackSource {
 /// A private pack folder the app found: shown in the interface only when it exists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PrivatePackListing {
+    /// Saves and replays use the manifest ID, which can differ from the folder name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
     /// The folder's name inside the private pack folder.
     pub name: String,
     /// The game id from the pack's manifest (for example `onepiece`).
@@ -207,6 +210,8 @@ pub struct CardInfo {
     pub colors: Vec<String>,
     pub traits: Vec<String>,
     pub rarity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
     /// The card's free-form attribute word, if any.
     pub attribute: Option<String>,
     /// Only playable inside a response window.

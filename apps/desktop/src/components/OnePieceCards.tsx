@@ -114,7 +114,7 @@ export function OnePieceCards({ access, noticed }: { access?: CardAccess; notice
       art.setState({ kind: "idle", pictureProgress: null });
     }
   }
-  return <div className="my-3 flex flex-col gap-2 rounded-lg border border-line bg-surface p-3 text-sm">
+  return <div className="picture-settings my-3 flex flex-col gap-2 rounded-lg border border-line bg-surface p-3 text-sm">
     <strong>One Piece cards</strong>
     {data && (!inHub || listNeedsNote) && <CardListLine data={data} />}
     {showPictures && <>

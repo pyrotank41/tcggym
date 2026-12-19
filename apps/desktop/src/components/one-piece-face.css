@@ -1,0 +1,79 @@
+/* One unit on the 300 × 419 print. The containing .cf supplies the card width. */
+.cf.op-print { padding: 0; border-radius: 4% / 2.86%; }
+.op-face {
+  --u: calc(100cqw / 300);
+  position: absolute; inset: 0; overflow: hidden;
+  background: linear-gradient(to right, var(--left) 50%, var(--right) 50%);
+  color: white; font: 700 4cqw/1 Arial, sans-serif; letter-spacing: normal;
+  text-align: center; white-space: normal; text-transform: none;
+}
+.op-face > * { position: absolute; }
+.op-paper {
+  inset: 3cqw 3cqw calc(74 * var(--u)); border-radius: 2cqw 2cqw 0 0;
+  background: color-mix(in srgb, var(--left) 10%, #f4f1ec);
+}
+.op-cost, .op-attr, .op-life {
+  display: grid; place-items: center; background: var(--deep); border-radius: 50%;
+}
+.op-cost {
+  top: 1.333cqw; left: 1.333cqw; width: 16.667cqw; aspect-ratio: 1;
+  border: 1cqw solid white; font-size: 10.667cqw; font-weight: 900;
+}
+.op-power {
+  right: calc(44 * var(--u)); top: 2cqw; background: white; color: #111;
+  border-bottom-left-radius: 2.667cqw; padding: 0 2.667cqw;
+  font: 900 10cqw/1.133 "Arial Narrow", Arial, sans-serif; letter-spacing: -.167cqw;
+}
+.op-power[data-modified="true"], .op-cost[data-modified="true"] { background: #562194; color: white; }
+.op-attr {
+  right: 2cqw; top: 1.333cqw; width: 11.333cqw; aspect-ratio: 1; border: .667cqw solid white;
+  text-transform: capitalize; font-size: 2.5cqw;
+}
+.op-counter {
+  left: 2.667cqw; top: 40cqw; width: 8.667cqw; height: 41.333cqw;
+  background: var(--deep); border-radius: 2cqw 0 0 2cqw; white-space: nowrap;
+  writing-mode: vertical-rl; transform: rotate(180deg); font-size: 3.333cqw; line-height: 8.667cqw;
+}
+.op-counter b { font-size: 5cqw; }
+.op-rules {
+  left: 5.333cqw; right: 5.333cqw; bottom: 26.667cqw; display: grid; gap: .667cqw;
+  font-size: calc(var(--print-size) * var(--u)); text-align: left; white-space: pre-line; overflow-wrap: anywhere;
+}
+[data-kind="character"] > .op-face .op-rules { left: 13.333cqw; }
+.op-rules:not(:has(.op-trigger)) { bottom: 34.667cqw; }
+.op-effect {
+  min-height: 35cqw; padding: 2.667cqw 3.333cqw; border-radius: 2cqw;
+  color: #111; background: white; font-weight: 500; line-height: 1.45;
+  box-shadow: 0 0 0 .333cqw rgb(0 0 0 / 8%);
+}
+.op-tag { background: #1f6fb5; color: white; border-radius: 1cqw; padding: 0 1.667cqw; font-size: .92em; font-weight: 700; white-space: nowrap; }
+.op-keyword { background: #c05f04; text-transform: capitalize; }
+.op-don { background: #111; }
+.op-trigger {
+  display: flex; align-items: center; gap: 2cqw; padding-right: 2cqw;
+  border-radius: 1cqw; overflow: hidden; background: #111; font-size: .96em; line-height: 1.25;
+}
+.op-trigger strong {
+  flex: none; white-space: nowrap; align-self: stretch; display: grid; place-items: center; min-height: 7.333cqw;
+  padding: 0 4cqw 0 2cqw; color: #111; background: #f2d61d; clip-path: polygon(0 0,100% 0,88% 100%,0 100%);
+}
+.op-trigger > span { padding-block: 1cqw; }
+.op-type, .op-traits { left: 50%; transform: translateX(-50%); background: var(--deep); white-space: nowrap; }
+.op-type {
+  bottom: 18.667cqw; padding: 1cqw 6.667cqw; letter-spacing: 1cqw; text-transform: uppercase;
+  font-size: 3cqw; clip-path: polygon(8% 0,92% 0,100% 100%,0 100%);
+}
+.op-name {
+  inset: auto 14cqw 8.333cqw; font-size: calc(var(--name-size) * var(--u)); line-height: 9.333cqw; white-space: nowrap;
+  color: var(--ink);
+}
+.op-name[data-outline="true"] { -webkit-text-stroke: .8cqw #42320a; paint-order: stroke fill; }
+.op-traits { bottom: 2cqw; padding: 0 3cqw; line-height: 4.667cqw; border-radius: 3cqw; font-size: calc(var(--traits-size) * var(--u)); }
+.op-life { bottom: 8.667cqw; right: 9.333cqw; width: 9.333cqw; aspect-ratio: 1; background: white; color: var(--deep); font-size: 5.667cqw; }
+.op-life small { position: absolute; top: 9.667cqw; color: var(--right-ink); font-size: 2.167cqw; }
+.op-hex { left: .667cqw; bottom: .667cqw; width: 12.667cqw; }
+.op-number { bottom: 2cqw; right: 2cqw; display: flex; align-items: center; gap: 1cqw; color: var(--right-ink); font-size: 2.833cqw; }
+.op-number span { background: white; color: var(--deep); padding: 0 .667cqw; border-radius: .667cqw; }
+.op-number b { display: grid; place-items: center; width: 3.667cqw; aspect-ratio: 1; border-radius: 50%; background: white; color: #222; }
+.op-print .cf-marks { left: 14cqw; bottom: auto; top: 22%; }
+.op-print .cf-attached { bottom: auto; top: 22%; }

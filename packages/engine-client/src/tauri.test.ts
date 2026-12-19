@@ -78,6 +78,14 @@ describe("TauriClient", () => {
     ].map(action => ["online_room", { action }]));
   });
 
+  it("sends chat without passing a seat, account details or move revision", async () => {
+    const id = 0x100000000;
+    await new TauriClient().sendRoomMessage(id, 41, "Hello", "River");
+    expect(invoke.lastCall()).toEqual(["online_room", {
+      action: { type: "message", id, message_id: 41, text: "Hello", name: "River" },
+    }]);
+  });
+
   it("turns a text rejection into an Error", async () => {
     invoke.mockRejectedText("it is not your move");
     const err = await new TauriClient().programMove(1).then(() => null, (e: unknown) => e);

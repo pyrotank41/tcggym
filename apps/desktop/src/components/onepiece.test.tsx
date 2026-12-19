@@ -1,6 +1,6 @@
 import testDon from "../../../../tests/fixtures/onepiece/test-cards/cards/test/TC-DON.json";
 import { tide } from "../prints/tide.ts";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FAKE_PACK, FakeClient, type Choice, type PackInfo, type PackSource, type PrivatePackListing, type View } from "@tcggym/engine-client";
 import { describe, expect, it, vi } from "vitest";
@@ -121,9 +121,14 @@ describe("the private pack entry on the home screen", () => {
       return [{ name: "example-pack", game: "onepiece", title: "One Piece (private pack)" }];
     }
   }
-  it("is shown only when the app found a private pack", async () => {
-    renderApp({ client: new WithPrivate() });
+  it("is hidden until Advanced is on and hides again when switched off", async () => {
+    const app = renderApp({ client: new WithPrivate() });
+    await screen.findByRole("button", { name: "Test game" });
+    expect(screen.queryByRole("button", { name: "One Piece (private pack)" })).toBeNull();
+    act(() => app.services.settings.getState().set({ advanced: true }));
     expect(await screen.findByRole("button", { name: "One Piece (private pack)" })).toBeInTheDocument();
+    act(() => app.services.settings.getState().set({ advanced: false }));
+    expect(screen.queryByRole("button", { name: "One Piece (private pack)" })).toBeNull();
   });
   it("is not shown otherwise", async () => {
     renderApp();
@@ -137,7 +142,10 @@ describe("the private pack entry on the home screen", () => {
     expect(document.body.textContent).not.toMatch(/private-packs/);
   });
   it("hides the hint once a private pack is found", async () => {
-    renderApp({ client: new WithPrivate() });
+    const app = renderApp({ client: new WithPrivate() });
+    await screen.findByRole("button", { name: "Test game" });
+    expect(screen.queryByRole("button", { name: "One Piece (private pack)" })).toBeNull();
+    act(() => app.services.settings.getState().set({ advanced: true }));
     await screen.findByRole("button", { name: "One Piece (private pack)" });
     expect(screen.queryByTestId("private-pack-hint")).toBeNull();
   });
@@ -180,8 +188,13 @@ describe("giving a ready DON to the Leader on a later turn", () => {
     expect(container.querySelector('.z-badge[aria-label="1 attached"]')).toHaveTextContent("1");
     const fan = container.querySelector(".shared-opp-hand")!;
     expect(fan.querySelectorAll(".hand-slot .cb")).toHaveLength(4);
-    expect(Number(fan.getAttribute("data-card-h"))).toBeLessThanOrEqual(
-      Number(container.querySelector(".shared-own-hand")!.getAttribute("data-card-h")) / 2);
+    const own = container.querySelector(".shared-own-hand")!;
+    expect(fan.getAttribute("data-card-h")).toBe(own.getAttribute("data-card-h"));
+    expect(fan.getAttribute("data-card-w")).toBe(own.getAttribute("data-card-w"));
+    for (const print of container.querySelectorAll<HTMLElement>(".z-card, .z-behind, .hand-slot")) {
+      expect(parseFloat(print.style.height)).toBeCloseTo(Number(own.getAttribute("data-card-h")));
+      expect(parseFloat(print.style.width)).toBeCloseTo(Number(own.getAttribute("data-card-w")));
+    }
   });
 
   it("selects a DON!! in place without sending it to the preview or reader", async () => {

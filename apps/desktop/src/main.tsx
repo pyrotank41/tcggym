@@ -8,6 +8,7 @@ import { isTauri, nativePlatform } from "./platform.ts";
 import "@fontsource/barlow-condensed/latin-700.css";
 import "./styles.css";
 import "./table-room.css";
+import "./gym.css";
 
 async function boot() {
   if (!isTauri()) {
@@ -16,6 +17,8 @@ async function boot() {
   }
   const services = createServices(new TauriClient(), await nativePlatform());
   const router = makeRouter();
+  // Load the bundled wordmark face before the first screen is painted.
+  await document.fonts.load('700 26px "Barlow Condensed"', "TCGgym").catch(() => {});
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <ServicesProvider services={services}>

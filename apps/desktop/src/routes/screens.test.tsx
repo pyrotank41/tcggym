@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FakeClient } from "@tcggym/engine-client";
+import { FAKE_PACK, FakeClient } from "@tcggym/engine-client";
 import { describe, expect, it } from "vitest";
 import { enterTestGame, openPlayMode, pickFormatAndDeck, renderApp, startTestMatch } from "../test/helpers.tsx";
 
@@ -10,6 +10,39 @@ async function startFromHub(opts: Parameters<typeof startTestMatch>[0] = {}) {
 }
 
 describe("Home", () => {
+  it("hides a private game's saves and replays by manifest ID without removing them", async () => {
+    const client = new FakeClient();
+    client.listPrivatePacks = async () => [{ name: "folder", pack_id: "custom-id", game: "onepiece" }];
+    client.loadPack = async source => source.kind === "private"
+      ? { ...FAKE_PACK, title: "Private game", pack_id: "custom-id", bundled: false, game: "onepiece" }
+      : { ...FAKE_PACK, pack_id: "onepiece-ruleset", game: "onepiece" };
+    const rows = ["onepiece-ruleset", "custom-id"].map((pack_id, i) => ({
+      id: pack_id, pack_id, decks: [], steps: 10, human_seat: 0, turn: 1, modified: null,
+      label: { game: "Test game", players: ["You", i ? "Private player" : "Public player"] },
+    }));
+    client.listSaves = async () => rows;
+    client.listReplays = async () => rows;
+    const { services, router } = renderApp({ client });
+    const toggle = (advanced: boolean) => act(() => services.settings.getState().set({ advanced }));
+    await userEvent.click(await screen.findByRole("button", { name: "Saved games · 1" }));
+    await screen.findByText(/Public player/);
+    expect(screen.queryByText(/Private player/)).toBeNull();
+    toggle(true);
+    expect(await screen.findByText(/Private player/)).toBeVisible();
+    await act(() => router.navigate({ to: "/" }));
+    await screen.findByRole("button", { name: "Saved games · 2" });
+    await enterTestGame();
+    await userEvent.click(screen.getByRole("link", { name: "Replays" }));
+    await screen.findByText("Private player");
+    toggle(false);
+    expect(screen.getByText("Public player")).toBeVisible();
+    expect(screen.queryByText("Private player")).toBeNull();
+    toggle(true);
+    expect(screen.getByText("Private player")).toBeVisible();
+    expect(services.library.getState().saves).toHaveLength(2);
+    expect(services.library.getState().replays).toHaveLength(2);
+  });
+
   it("loads the pack and offers the ways to play, with the advanced seed field hidden by default", async () => {
     renderApp();
     await enterTestGame();
@@ -18,6 +51,47 @@ describe("Home", () => {
     const start = screen.getByRole("button", { name: "Start" });
     await waitFor(() => expect(start).toBeEnabled());
     expect(screen.queryByLabelText(/Seed/)).toBeNull();
+  });
+
+  it("shows only this game's replays and filters the visible records", async () => {
+    const client = new FakeClient();
+    client.listReplays = async () => ["Ari", "Lee", "Other"].map((name, i) => ({
+      id: name, pack_id: i === 2 ? "other" : FAKE_PACK.pack_id, decks: [], steps: 42 + i, modified: 1734613200,
+      label: { game: "Test game", players: ["You", name], detail: i ? "Draw" : "You won" },
+    }));
+    renderApp({ client });
+    await enterTestGame();
+    await userEvent.click(screen.getByRole("link", { name: "Replays" }));
+    const table = within(await screen.findByRole("table", { name: "Saved replays" }));
+    expect(table.getAllByRole("button", { name: "Watch" })).toHaveLength(2);
+    expect(table.queryByText("Other")).toBeNull();
+    expect(table.getByText("42 steps")).toBeVisible();
+    await userEvent.type(screen.getByRole("searchbox", { name: "Filter replays" }), "draw");
+    expect(table.getByText("Lee")).toBeVisible();
+    expect(table.queryByText("Ari")).toBeNull();
+  });
+
+  it("counts all saved games on Home and only offers matching games inside each mode", async () => {
+    const client = new FakeClient();
+    client.listSaves = async () => (["solo", "friend", "solo", "solo", "solo", "solo"] as const).map((mode, i) => ({
+      mode, id: `test-${i}`, pack_id: i === 5 ? "other" : FAKE_PACK.pack_id, decks: [], human_seat: 0, turn: 1, modified: null,
+      label: { game: "Test game", players: ["You", `Player ${i}`] },
+    }));
+    renderApp({ client });
+    expect(await screen.findByRole("button", { name: "Saved games · 6" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    await enterTestGame();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.queryByText(/Unfinished games show/)).toBeNull();
+    await openPlayMode("solo");
+    const strip = await screen.findByRole("region", { name: "Continue" });
+    expect(within(strip).getAllByRole("button", { name: "Continue" })).toHaveLength(4);
+    expect(strip).not.toHaveTextContent(/Player [15]/);
+    await userEvent.click(screen.getByRole("link", { name: "← Play" }));
+    await openPlayMode("friend-local");
+    const local = await screen.findByRole("region", { name: "Continue" });
+    expect(within(local).getAllByRole("button", { name: "Continue" })).toHaveLength(1);
+    expect(local).toHaveTextContent("Player 1");
   });
 
   it("needs the desktop app for folder and file dialogs", async () => {
@@ -101,10 +175,33 @@ describe("a whole game in the window", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save game" }));
     expect(await screen.findByText(/Saved as save-1/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Leave game" }));
-    expect(await screen.findByRole("button", { name: "Resume" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("link", { name: "TCGgym home" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Saved games · 1" }));
+    expect(await screen.findByRole("heading", { name: "Saved games" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: /^Delete / }));
+    expect(screen.getByRole("dialog", { name: "Delete saved game?" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Resume" }));
     await screen.findByRole("region", { name: "Your hand" });
     expect(screen.getByRole("banner")).toHaveTextContent("Turn 2");
+  });
+
+  it("deletes only after confirmation and removes the count for an empty library", async () => {
+    const ui = renderApp();
+    await enterTestGame();
+    await startFromHub();
+    await userEvent.click(screen.getByRole("button", { name: "Save game" }));
+    await screen.findByText(/Saved as save-1/);
+    await userEvent.click(screen.getByRole("button", { name: "Leave game" }));
+    await screen.findByRole("region", { name: "Ways to play" });
+    await act(() => ui.router.navigate({ to: "/saved-games" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Delete / }));
+    expect(await ui.client.listSaves()).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Delete saved game" }));
+    expect(await screen.findByText("No saved games yet.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Home" }));
+    expect(await screen.findByRole("button", { name: "Saved games" })).toBeInTheDocument();
   });
 
   it("asks before leaving a game that cannot be stored, and not once it is saved", async () => {
@@ -121,8 +218,11 @@ describe("a whole game in the window", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save game" }));
     await screen.findByText(/Saved as save-1/);
     await userEvent.click(screen.getByRole("button", { name: "Leave game" }));
-    expect(await screen.findByRole("button", { name: "Resume" })).toBeInTheDocument();
+    await openPlayMode("builtin");
     expect(ui.services.game.getState().snapshot).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    await screen.findByRole("region", { name: "Your hand" });
+    expect(screen.getByRole("banner")).toHaveTextContent("Turn 2");
   });
 
   it("exports a replay of a finished game and the viewer steps through it", async () => {
@@ -187,13 +287,28 @@ describe("Game info and Settings", () => {
     const ui = renderApp();
     await enterTestGame();
     await act(async () => { await ui.router.navigate({ to: "/pack" }); });
+    const gameTabs = await screen.findByRole("navigation", { name: "Game" });
+    expect(within(gameTabs).getAllByRole("link", { current: "page" })).toHaveLength(1);
+    expect(within(gameTabs).getByRole("link", { current: "page" })).toHaveTextContent("Cards");
+    await userEvent.click(screen.getByText("Card support"));
     const needs = await screen.findByLabelText("Cards that need a building block");
     expect(needs).toHaveTextContent("Far Seer (F-006): missing search");
-    expect(screen.getByText(/Rules source/)).toBeInTheDocument();
+    await userEvent.click(screen.getByText("Game and rules"));
+    expect(screen.getByText(/Rules source/)).toBeVisible();
     expect(ui.services.library.getState().pack!.pack_id).toBe("fake-pack");
     await userEvent.selectOptions(screen.getByLabelText("Show"), "needs-block");
     expect(screen.getAllByRole("button", { name: /Far Seer/ })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /Ember Pup/ })).toBeNull();
+    const search = screen.getByRole("searchbox", { name: "Search cards" });
+    await userEvent.type(search, "no matches");
+    await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await userEvent.type(search, "ember");
+    const preview = screen.getByRole("button", { name: /Ember Pup/ });
+    await userEvent.click(preview);
+    expect(screen.getByRole("dialog", { name: "Ember Pup" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(preview).toHaveFocus();
+    expect(search).toHaveValue("ember");
   });
 
   it("changes and remembers the theme; works when storage is blocked", async () => {

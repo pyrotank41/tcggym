@@ -55,9 +55,12 @@ export class TauriClient implements EngineClient {
   connectProgram(pack: string, deck: RoomDeck, format?: string) {
     return room<RoomAdmission>("connect", { pack, deck, format });
   }
-  registeredPrograms() { return room<string[]>("programs", {}); }
+  registeredPrograms(beta = false) { return room<string[]>("programs", { beta }); }
   enterRoom(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat = false, selection?: RoomGame) {
     return room<RoomAdmission>("enter", { address, pack, deck, code: code ?? null, has_program_seat: hasProgramSeat, ...(selection && { selection }) });
+  }
+  sendRoomMessage(id: number, messageId: number, text: string, name?: string) {
+    return room<void>("message", { id, message_id: messageId, text, name });
   }
   roomStatus(id: number) { return room<RoomStatus>("status", { id }); }
   readyRoom(id: number, generation: number, program?: string) {

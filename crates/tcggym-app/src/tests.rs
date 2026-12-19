@@ -392,6 +392,7 @@ fn a_finished_game_exports_a_replay_the_viewer_can_step_through() {
     let path = a.export_replay(id, None).unwrap();
     let listing = a.list_replays().unwrap();
     assert_eq!(listing.len(), 1);
+    assert!(listing[0].label.as_ref().and_then(|label| label.detail.as_ref()).is_some());
     // Open it in a fresh app (a different run), by file path.
     let mut b = app("replay-viewer");
     b.grant_replay_file(Path::new(&path)).unwrap();
@@ -832,7 +833,7 @@ fn private_packs_are_listed_only_when_their_folder_exists_and_are_loaded_by_name
     std::fs::create_dir_all(root.join("not-a-pack")).unwrap();
     let mut a = App::new(scratch("private-app2")).with_private_root(&root);
     let listed = a.list_private_packs();
-    assert_eq!(listed, vec![PrivatePackListing { name: "op-test".into(), game: "onepiece".into(), title: Some("One Piece".into()) }]);
+    assert_eq!(listed, vec![PrivatePackListing { name: "op-test".into(), pack_id: Some("onepiece-ruleset".into()), game: "onepiece".into(), title: Some("One Piece".into()) }]);
     let info = a.load_pack(&PackSource::Private { name: "op-test".into() }).unwrap();
     assert_eq!(info.pack_id, "onepiece-ruleset");
     assert!(!info.bundled);

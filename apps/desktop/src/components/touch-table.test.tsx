@@ -9,7 +9,7 @@ import { Table } from "./Table.tsx";
 import { renderWith } from "../test/helpers.tsx";
 import { COARSE_QUERY } from "../lib/viewport.ts";
 import { computeHalf, donSlots, pageGeometry, visualRect } from "../lib/board.ts";
-import { SHARED_HALF_PAD, SHARED_HAND_GAP, SHARED_HAND_LIFT, SHARED_PLAYMAT, sharedPlaymatGeometry, widenDonRow } from "../lib/shared-playmat.ts";
+import { SHARED_HALF_PAD, SHARED_HAND_GAP, SHARED_HAND_LIFT, SHARED_PLAYMAT, sharedDonSlots, sharedPlaymatGeometry, widenDonRow } from "../lib/shared-playmat.ts";
 import { counterBonuses, counterOutcome, handResponses } from "../lib/counters.ts";
 
 const real = JSON.parse(readFileSync(resolve(__dirname, "../../../../tests/fixtures/onepiece/ruleset/layout.json"), "utf8")) as BoardLayout;
@@ -61,7 +61,7 @@ it("balances the preview and action rails without stretching the mat across an u
     expect(g.left).toBe(g.right);
     expect(g.left).toBeLessThanOrEqual(Math.min(300, width * 0.16));
   }
-  expect(laptop.ch).toBeGreaterThanOrEqual(120);
+  expect(laptop.ch).toBeGreaterThanOrEqual(116);
   expect(laptop.matW + laptop.left + laptop.right + 2 * laptop.gap).toBe(1420);
   for (const height of [480, 1008, 1368]) {
     const wide = sharedPlaymatGeometry(3420, height);
@@ -70,17 +70,15 @@ it("balances the preview and action rails without stretching the mat across an u
     expect(wide.matW).toBe(wider.matW);
     expect(wide.left).toBe(wide.right);
     expect(wide.matW + wide.left + wide.right + 2 * wide.gap).toBeLessThan(3420);
-    expect(wide.matH + 1.5 * wide.ch + SHARED_HAND_LIFT + 2 * SHARED_HAND_GAP).toBeLessThanOrEqual(height);
+    expect(wide.matH + 2 * wide.ch + SHARED_HAND_LIFT + 2 * SHARED_HAND_GAP).toBeLessThanOrEqual(height);
   }
 });
 
-it.each([[628, 348, 51], [708, 393, 60], [832, 378, 57], [1268, 745, 120]])("fits Shared Playmat with full zones in %ix%i", (w, h, minCardHeight) => {
-  const review = sharedPlaymatGeometry(w, h, true);
-  expect(review.matH + 2 * review.ch + SHARED_HAND_LIFT + 2 * SHARED_HAND_GAP).toBeLessThanOrEqual(h);
+it.each([[628, 348, 40], [708, 393, 48], [832, 378, 45], [1268, 745, 104], [1420, 823, 116], [1260, 723, 100]])("fits Shared Playmat with full zones in %ix%i", (w, h, minCardHeight) => {
   const page = sharedPlaymatGeometry(w, h);
   expect(page.ch).toBeGreaterThanOrEqual(minCardHeight);
   expect(page.matW + page.left + page.right + 2 * page.gap).toBe(w);
-  expect(page.matH + 1.5 * page.ch + SHARED_HAND_LIFT + 2 * SHARED_HAND_GAP).toBeLessThanOrEqual(h);
+  expect(page.matH + 2 * page.ch + SHARED_HAND_LIFT + 2 * SHARED_HAND_GAP).toBeLessThanOrEqual(h);
   for (const flip of [false, true]) {
     const { zones } = computeHalf(SHARED_PLAYMAT, page.halfW - 2 * SHARED_HALF_PAD - 2, page.halfH - 2 * SHARED_HALF_PAD - 2, flip, { life: 5, "cost-area": 10, character: 5 });
     const life = zones.get("life")!;
@@ -92,6 +90,27 @@ it.each([[628, 348, 51], [708, 393, 60], [832, 378, 57], [1268, 745, 120]])("fit
     expect(don.slots).toHaveLength(10);
     expect(don.card.h).toBeCloseTo(page.ch);
     expect(don.card.w).toBeCloseTo(page.cw);
+    widenDonRow(zones);
+    for (const zone of zones.values()) {
+      for (const { box } of zone.slots) {
+        expect(box.w).toBeCloseTo(zone.spec.sideways ? page.ch : page.cw);
+        expect(box.h).toBeCloseTo(zone.spec.sideways ? page.cw : page.ch);
+      }
+    }
+    for (let n = 1; n <= 10; n++) {
+      const cards = Array.from({ length: n }, (_, i) => ({ rested: i % 2 === 0 }));
+      const slots = sharedDonSlots(don, cards);
+      expect(slots).toHaveLength(n);
+      slots.forEach((slot, i) => {
+        expect(slot.box.w).toBeCloseTo(page.cw);
+        expect(slot.box.h).toBeCloseTo(page.ch);
+        const r = visualRect(slot, cards[i]!.rested, true);
+        expect(r.x).toBeGreaterThanOrEqual(0);
+        expect(r.x + r.w).toBeLessThanOrEqual(don.rect.w);
+        expect(r.y).toBeGreaterThanOrEqual(0);
+        expect(r.y + r.h).toBeLessThanOrEqual(don.rect.h);
+      });
+    }
     const sideways = characters.slots.map((slot) => visualRect(slot, true, true)).sort((a, b) => a.x - b.x);
     for (let i = 1; i < sideways.length; i++) {
       expect(sideways[i]!.x - sideways[i - 1]!.x - sideways[i - 1]!.w).toBeGreaterThanOrEqual(2.99);
@@ -582,7 +601,10 @@ it.each([false, true])("keeps all four outer piles flush with the same inset (fl
         const edge = ({ x, w: span }: { x: number; w: number }) =>
           left ? zone.rect.x + x : w - zone.rect.x - x - span;
         expect(edge(zone.frame)).toBeCloseTo(0);
-        for (const slot of zone.slots) expect(edge(slot.box)).toBeCloseTo(2);
+        for (const slot of zone.slots) {
+          expect(edge(slot.box)).toBeCloseTo(2);
+          expect(slot.box.h).toBeCloseTo(name === "life" ? page.cw : page.ch);
+        }
       }
     }
   }

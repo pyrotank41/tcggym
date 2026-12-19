@@ -64,6 +64,7 @@ pub(crate) fn append_reveals(
 pub struct RecordReplay {
     initial: State,
     choices: Vec<Choice>,
+    pub messages: Vec<Annotation>,
 }
 
 impl RecordReplay {
@@ -197,6 +198,14 @@ pub(crate) fn deck_ids(decks: [&Deck; 2]) -> [&str; 2] {
 }
 
 impl PostGameRecord {
+    /// Ordered annotations on the engine-choice timeline, separate from commands.
+    pub fn messages(&self) -> Result<Vec<Annotation>, String> {
+        self.result
+            .get("messages")
+            .map(|v| serde_json::from_value(v.clone()).map_err(|_| BAD.to_string()))
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
+
     pub fn pack_id(&self) -> &str {
         &self.manifest.pack
     }
@@ -250,6 +259,10 @@ impl PostGameRecord {
         {
             return Err(BAD.into());
         }
-        Ok(RecordReplay { initial, choices })
+        Ok(RecordReplay {
+            initial,
+            choices,
+            messages: self.messages()?,
+        })
     }
 }

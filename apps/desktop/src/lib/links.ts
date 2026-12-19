@@ -21,8 +21,20 @@ export interface AppListing {
   id: string;
   name: string;
   maker: string;
+  /** Optional ID from the room registry. */
+  program?: string;
+  min_app_version?: string;
+  link_domains?: string[];
   games: string[];
   description: string;
   /** e.g. "Join the waitlist"; `link` opens with `openLink`. */
   action?: { label: string; link: string };
+}
+
+export function listedProgramPage(link: string, domains: string[] = []) {
+  try {
+    const url = new URL(link);
+    return url.protocol === "https:" && !url.username && !url.password && !url.port &&
+      domains.some(domain => url.hostname === domain.toLowerCase() || url.hostname.endsWith("." + domain.toLowerCase()));
+  } catch { return false; }
 }

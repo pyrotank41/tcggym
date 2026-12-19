@@ -13,7 +13,7 @@ Rooms in a beta format of the beta rules (for example Red Bull Double DON!!) run
 
 ## How the app finds it
 
-A new room in a beta format goes to the beta referee. A join code is looked up on the main referee first, then on the beta referee. Online history lists the games from both referees, newest first, and a replay download that the main referee doesn't have is fetched from the beta referee. A player without Beta rules who enters the code of a beta room reads "This room uses a beta format. Turn on Beta rules in Settings to join." Rooms in a format with resource variants name the variant engine identity from `WIRE_ENGINES` (0.2.3 for 0.2.3 and later), so players on any of those versions meet each other and the beta referee. Each new app version adds its row there (0.3.2: `("0.3.2", "0.1.40", "0.2.3")`). If a version plays those games differently, give it a new identity and redeploy the beta referee with it.
+A new room in a beta format goes to the beta referee. A join code is looked up on the main referee first, then on the beta referee. Online history lists the games from both referees, newest first, and a replay download that the main referee doesn't have is fetched from the beta referee. A player without Beta rules who enters the code of a beta room reads "This room uses a beta format. Turn on Beta rules in Settings to join." Rooms in a format with resource variants name the variant engine identity from `WIRE_ENGINES` (0.2.3 for 0.2.3 and later), so players on any of those versions meet each other and the beta referee. Each new app version adds its row there (0.3.3: `("0.3.3", "0.1.40", "0.2.3")`). If a version plays those games differently, give it a new identity and redeploy the beta referee with it.
 
 ## Build and deploy
 
@@ -27,3 +27,19 @@ curl -fsS https://tcggym-rooms-beta.fly.dev/healthz
 ```
 
 Deploy again whenever a new beta rules release is published, before players update to it: a room names its exact rules version.
+
+## Registered programs
+
+The beta build uses the same seat API as the main referee. Use `TCGGYM_ROOM_FORMATS=beta` and `TCGGYM_ROOM_RECORDS=beta`. The fallback without records has no registry. Apply the beta records migration first. The tables start empty. Each program needs a separate registration in each schema, using the same dedicated account and ID.
+
+The owner can copy an existing registration using the database administrator's SQL console. Replace the sample ID. Check the returned row. A conflicting registration fails instead of replacing an account.
+
+```sql
+insert into game_beta.programs (id, account_id)
+select id, account_id from game.programs where id = 'sample-4'
+returning id;
+```
+
+For a new program, sign in with a dedicated [account](../../docs/ACCOUNTS.md), accept the current agreement, verify the public ID, then register that ID in `game.programs(id, account_id)` first. The referee roles have read-only access to these registries. The program signs in to the same account project for both referees. It keeps its refresh token private, rotates it on refresh and uses its current short-lived access token as the bearer. The example CLI reads `TCGGYM_PROGRAM_ACCESS`. No new program secret belongs on Fly. Do not give the program the referee login or administrator credentials.
+
+Roll out both referees with the matching rules and card lists, check the registry separately on each, then enable program replies and polling on both endpoints. Publish the reviewed Apps entry before distributing the desktop update. Keep the old card list available. The program chooses which invitations to accept. See [answer an invitation](../../docs/SEAT_API.md#answer-an-invitation).

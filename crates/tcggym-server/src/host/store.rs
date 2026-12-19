@@ -205,7 +205,7 @@ impl Server {
 }
 
 impl Room {
-    fn download(&self, viewer: usize, finished_at: String, both: bool) -> Result<String> {
+    pub(super) fn download(&self, viewer: usize, finished_at: String, both: bool) -> Result<String> {
         if !self.ended() {
             return Err(Status::NOT_FOUND);
         }
@@ -219,13 +219,19 @@ impl Room {
         board.card_face = None;
         board.art_source = None;
         board.art = "own-faces".into();
+        // Board metadata is extensible in v1. The envelope, details, result
+        // and each Position must retain the exact shape older readers require.
+        let mut board = value!(board);
+        if !self.meta.messages.is_empty() {
+            board["messages"] = value!(self.messages((!both).then_some(viewer)));
+        }
         let details = download::Details {
             manifest: self.meta.manifest.clone(),
             timer: self.meta.clock.view.timer,
             seat: viewer,
             finished_at,
             result: self.result().ok_or(FULL)?,
-            board: value!(board),
+            board,
         };
         if !both {
             let views = [self.streams[viewer]
@@ -790,12 +796,24 @@ impl Store {
                 let Request::Replay { revision, .. } = request else {
                     unreachable!()
                 };
-                let stream = &entry.room.streams[viewer];
+                let room = &entry.room;
+                let stream = &room.streams[viewer];
                 let position = stream
                     .frames
                     .get(usize::try_from(revision).map_err(|_| INVALID)?)
                     .ok_or(INVALID)?;
-                json(&value!({"last_revision":stream.frames.len()-1,"position":position.as_ref()}))
+                let mut reply =
+                    value!({"last_revision":stream.frames.len()-1,"position":position.as_ref()});
+                if !room.meta.messages.is_empty() {
+                    let messages = room.messages(Some(viewer));
+                    reply["messages"] = value!(
+                        messages
+                            .iter()
+                            .take_while(|m| m.revision <= revision)
+                            .collect::<Vec<_>>()
+                    );
+                }
+                json(&reply)
             }
             _ => Err(INVALID),
         }

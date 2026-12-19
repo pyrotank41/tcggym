@@ -119,6 +119,15 @@ impl Replay {
         Ok(replay)
     }
 
+    /// The same anchors as the views in this file, including for a personal download.
+    pub fn messages(&self) -> Result<Vec<Annotation>, String> {
+        self.details
+            .board
+            .get("messages")
+            .map(|v| serde_json::from_value(v.clone()).map_err(|_| INVALID_FILE.to_string()))
+            .unwrap_or_else(|| Ok(Vec::new()))
+    }
+
     pub fn pack_id(&self) -> &str {
         &self.details.manifest.pack
     }

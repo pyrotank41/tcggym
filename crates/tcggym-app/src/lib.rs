@@ -199,7 +199,8 @@ impl App {
                 let Ok(text) = std::fs::read_to_string(dir.join("manifest.json")) else { continue };
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
                 let title = v.get("title").and_then(|t| t.as_str()).filter(|t| !t.trim().is_empty() && t.chars().count() <= 80 && !t.chars().any(|c| c.is_control())).map(str::to_string);
-                out.push(PrivatePackListing { name, game: v.get("game").and_then(|g| g.as_str()).unwrap_or("").to_string(), title });
+                let pack_id = v.get("pack_id").and_then(|id| id.as_str()).map(str::to_owned);
+                out.push(PrivatePackListing { name, pack_id, game: v.get("game").and_then(|g| g.as_str()).unwrap_or("").to_string(), title });
             }
         }
         out
@@ -699,7 +700,13 @@ impl App {
                 let p = e.path();
                 if let Ok(text) = files::read_capped_text(&p, files::MAX_FILE_BYTES) {
                     if let Ok(r) = serde_json::from_str::<Replay>(&text) {
-                        let label = self.label_of(&r.pack_id, None);
+                        let mut label = self.label_of(&r.pack_id, None);
+                        if let (Some(label), Some(result)) = (&mut label, &r.final_result) {
+                            label.detail = match result.winner {
+                                Some(seat) => label.players.get(seat).map(|name| format!("{name} won")),
+                                None => Some("Draw".to_string()),
+                            };
+                        }
                         out.push(ReplayListing { id: stem.to_string(), pack_id: r.pack_id, decks: r.decks, steps: r.choices.len(), modified: mtime(&p), label });
                     }
                 }
@@ -1220,6 +1227,7 @@ pub fn pack_info(g: &Game, bundled: bool) -> PackInfo {
                 colors: c.colors.clone(),
                 traits: c.traits.clone(),
                 rarity: c.rarity.clone(),
+                block: c.block.clone(),
                 attribute: c.attribute.clone(),
                 response_only: c.is_response_only(),
                 support: SupportInfo { status: support_name(s.status).into(), missing: s.missing.clone(), reopened: s.reopened },

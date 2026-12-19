@@ -47,7 +47,7 @@ export function ReplayViewer() {
       <main className="mx-auto max-w-xl p-6">
         <ErrorNote message={error} />
         <p className="my-3">No replay is open.</p>
-        <Button kind="primary" onClick={() => nav({ to: "/replays" })}>
+        <Button kind="primary" onClick={() => nav({ to: "/hub", search: { tab: "replays" } })}>
           Replays
         </Button>
       </main>
@@ -104,7 +104,8 @@ export function ReplayViewer() {
         <Button
           onClick={async () => {
             await replay.getState().close();
-            void nav({ to: info.onlineSeat === undefined || info.downloaded ? "/replays" : "/game" });
+            if (info.onlineSeat !== undefined && !info.downloaded) void nav({ to: "/game" });
+            else void nav({ to: "/hub", search: { tab: "replays" } });
           }}
         >
           Close
@@ -135,6 +136,8 @@ function ReplayBoard() {
   const [heldPreview, setPreviewed] = usePreviewState();
   const previewed = currentPreview(heldPreview, frame?.observation.view);
   if (!info || !frame || !pack) return null;
+  const chat = { messages: frame.messages, chatSeat: info.onlineSeat,
+    roomId: info.onlineSeat !== undefined && !info.downloaded ? info.replay_id : undefined, over: true };
   const finalZones = info.outcome && frame.step === info.total_steps ? frame.final_zones : undefined;
   const shared = pack.game === "onepiece" && info.players === 2;
   const status = `Replay: move ${frame.step} of ${info.total_steps}`;
@@ -143,7 +146,7 @@ function ReplayBoard() {
       <div className="min-h-0 flex-1">
         <GinTable view={frame.observation.view} mode="replay" scope={`replay-${info.replay_id}`} status={status}
           outcome={frame.step === info.total_steps ? info.outcome : null} rulesMarkdown={pack.rules_markdown ?? ""}
-          side={<LogPanel log={frame.log} viewer={seat} pack={pack} collapsible />} />
+          side={<LogPanel log={frame.log} {...chat} viewer={seat} pack={pack} collapsible />} />
       </div>
     );
   }
@@ -159,14 +162,14 @@ function ReplayBoard() {
             pending={frame.observation.pending}
             format={info.downloaded?.manifest.format ?? undefined}
             turn={<TurnLine replay over={!!info.outcome && frame.step === info.total_steps} view={frame.observation.view} pack={pack} status={status} pending={frame.observation.pending} />}
-            slots={{ log: <LogPanel key="log" log={frame.log} viewer={seat} pack={pack} collapsible={!shared} />, preview: <PreviewPanel key="preview" card={shared && previewed ? { info: previewed.info, id: previewed.id } : previewed} pack={pack} stacked emptyHint={shared ? "" : undefined} enlargeHint={shared} /> }}
+            slots={{ log: <LogPanel key="log" log={frame.log} {...chat} viewer={seat} pack={pack} collapsible={!shared} />, preview: <PreviewPanel key="preview" card={shared && previewed ? { info: previewed.info, id: previewed.id } : previewed} pack={pack} stacked emptyHint={shared ? "" : undefined} enlargeHint={shared} /> }}
           />
         </div>
       ) : (
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
           <Table view={frame.observation.view} pack={pack} mode="replay" finalZones={finalZones} pending={frame.observation.pending} format={info.downloaded?.manifest.format ?? undefined} />
           <div className="flex h-96 flex-col">
-            <LogPanel log={frame.log} viewer={seat} />
+            <LogPanel log={frame.log} {...chat} viewer={seat} />
           </div>
         </div>
       )}

@@ -14,6 +14,8 @@ export function SettingsScreen() {
   const developerAccounts = useSettings(s => s.developerAccounts);
   const theme = useSettings((s) => s.theme);
   const delay = useSettings((s) => s.programDelayMs);
+  const chatName = useSettings(s => s.chatName);
+  const chat = useSettings(s => s.chat);
   const advanced = useSettings((s) => s.advanced);
   const pack = useSelectedPack();
   const formats = useSettings((s) => s.casualFormats);
@@ -28,8 +30,6 @@ export function SettingsScreen() {
     <Page title="Settings" actions={<Button onClick={() => nav({ to: "/" })}>Home</Button>}>
       <div className="settings-grid">
       <div>
-      {platform.art?.pictures && platform.account && <AccountCard account={platform.account} methods={platform.accountMethods} />}
-      <UpdatesCard />
       <Card title="Appearance">
         <label className="flex items-center gap-3 text-sm">
           Theme
@@ -41,7 +41,7 @@ export function SettingsScreen() {
         </label>
       </Card>
       <Card title="Play">
-        <label className="flex flex-wrap items-center gap-3 text-sm">
+        <label className="delay-setting">
           Pause between program moves
           <input type="range" min={0} max={1500} step={50} value={delay} onChange={(e) => set({ programDelayMs: Number(e.target.value) })} aria-label="Pause between program moves" />
           <span>{delay} ms</span>
@@ -51,10 +51,23 @@ export function SettingsScreen() {
           Confirm before skipping an effect
         </label>
         <label className="mt-3 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={chat} onChange={e => set({ chat: e.target.checked })} />
+          Chat
+        </label>
+        <p className="mt-1 text-xs text-muted">Online messages and your chat name are saved with the game.</p>
+        {chat && <label className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+          Chat name
+          <input className="min-w-0 rounded-md border border-line bg-surface px-2 py-1" autoComplete="off"
+            placeholder="Use my seat number" value={chatName} maxLength={24}
+            onChange={e => set({ chatName: e.target.value.replace(/[^a-zA-Z0-9_-]/g, "") })} />
+        </label>}
+        <label className="mt-3 flex items-center gap-2 text-sm">
           <input type="checkbox" checked={advanced} onChange={(e) => set({ advanced: e.target.checked })} />
-          Show the advanced panel (fixed seed) when starting a game
+          Show the advanced panel, private games and fixed seed options
         </label>
       </Card>
+      {platform.art?.pictures && platform.account && <AccountCard account={platform.account} methods={platform.accountMethods} />}
+      <UpdatesCard />
       {advanced && <Card title="Advanced">
         {pack && pack.game !== "onepiece" && (pack.formats?.some((f) => f.id !== pack.official_format) ?? false) ?
           <label className="block max-w-sm text-sm">Casual deck format
@@ -73,8 +86,8 @@ export function SettingsScreen() {
       {!platform.art?.pictures && advanced && developerAccounts && platform.account && <AccountCard account={platform.account} methods={platform.accountMethods} email />}
       </div>
       <div>
-      <ArtCard />
       <Card title="Card appearance"><CardPrintSettings /></Card>
+      <ArtCard />
       <Card title="Board">
         {[
           ["Show all legal moves list", showAllMoves, "showAllMoves"],

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import type { OnlineHistoryEntry, PackInfo } from "@tcggym/engine-client";
-import { useAccount, useProfile, useServices } from "../../app/context.tsx";
+import { useAccount, usePackVisible, useProfile, useServices } from "../../app/context.tsx";
+import { LeaderMark } from "../../components/LeaderMark.tsx";
 import { ComingSoon } from "../../components/ComingSoon.tsx";
 import { formatChoices } from "../../lib/formats.ts";
 import {
@@ -80,20 +81,20 @@ function BountyPanel() {
     <p className="stats-sub">Online only · not affected by the filters</p>
     <ComingSoon className="stats-bounty-soon">
       <div className="stats-bounty-big">–</div>
-      <div className="stats-bars">{[30, 38, 34, 46, 52, 49, 60, 58, 66, 72, 70, 80].map((h, i) => <i key={i} style={{ height: `${h}%` }} />)}</div>
-      <div className="stats-seasons">{["Season 1", "Season 2", "Season 3"].map(s => <div key={s} className="stats-tile"><dd>–</dd><dt>{s}</dt></div>)}</div>
+      <div className="stats-chart-empty" aria-hidden="true" />
+      <div className="stats-seasons">{["Current", "Peak", "Floor"].map(s => <div key={s} className="stats-tile"><dd>–</dd><dt>{s}</dt></div>)}</div>
     </ComingSoon>
   </section>;
 }
 
-function LeadersTable({ summary }: { summary: StatsSummary }) {
+function LeadersTable({ summary, pack }: { summary: StatsSummary; pack: PackInfo }) {
   return <section className="stats-panel" aria-labelledby="stats-leaders">
     <h3 id="stats-leaders" className="stats-panel-title">Leaders you've played</h3>
     {!summary.leaders.length ? <p className="stats-sub">Leaders show here after your next game.</p> :
       <table className="stats-table">
         <thead><tr><th scope="col">Leader</th><th scope="col">Games</th><th scope="col">Win rate</th><th scope="col">Going first</th><th scope="col">Going second</th><th scope="col">Last played</th></tr></thead>
         <tbody>{summary.leaders.map(row => <tr key={row.leader}>
-          <th scope="row">{row.leader}</th>
+          <th scope="row"><LeaderMark pack={pack} card={pack.cards.find(card => card.name === row.leader && card.kind.toLowerCase() === "leader")} />{row.leader}</th>
           <td>{row.games}</td>
           <td><span className="stats-rate"><span className="stats-meter" aria-hidden="true"><i style={{ width: `${row.winRate}%` }} /></span>{row.winRate}%</span></td>
           <td>{pct(row.first)}</td>
@@ -109,6 +110,7 @@ function LeadersTable({ summary }: { summary: StatsSummary }) {
  * table. Worked out from the games saved on this computer; only games against a person or an app count.
  */
 export function StatsTab({ pack }: { pack: PackInfo | null }) {
+  const visible = usePackVisible();
   const matches = useProfile(s => s.matches);
   const { client } = useServices();
   const online = useAccount(s => s.status?.online === true);
@@ -123,9 +125,9 @@ export function StatsTab({ pack }: { pack: PackInfo | null }) {
     return () => { live = false; };
   }, [client, online]);
   const games = useMemo(() => pack ? [
-    ...countedGames(matches, pack.game),
+    ...countedGames(matches.filter(m => visible(m.packId)), pack.game),
     ...history.map(row => onlineGame(row, pack.pack_id)).filter(g => g !== null),
-  ] : [], [matches, history, pack]);
+  ] : [], [matches, history, pack, visible]);
   const shown = useMemo(() => applyFilter(games, filter), [games, filter]);
   const summary = useMemo(() => summarize(shown), [shown]);
   if (!pack) return <section className="stats-tab" aria-label="Stats"><p className="text-muted">Choose a game to see its stats.</p></section>;
@@ -153,7 +155,7 @@ export function StatsTab({ pack }: { pack: PackInfo | null }) {
       <YourStats summary={summary} line={filterLine(filter, formatName)} leaders={leaders} anyGames={games.length > 0} />
       <BountyPanel />
     </div>
-    {leaders && games.length > 0 && <LeadersTable summary={summary} />}
+    {leaders && games.length > 0 && <LeadersTable summary={summary} pack={pack} />}
     {historyError && <p className="stats-note">Online games couldn't be loaded right now, so only games on this computer are counted.</p>}
     {!pack.family && <p className="stats-note"><Link to="/bounty" className="stats-link">Full match log</Link>, including older Ranked vs computer games.</p>}
   </section>;

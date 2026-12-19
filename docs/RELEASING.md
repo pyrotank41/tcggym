@@ -22,9 +22,9 @@ On both installed builds, verify a new account without an invitation can accept 
 
 The desktop tag publishes neither the card list nor the pictures. Follow [One Piece cards](CARD_DOWNLOAD.md). Keep picture inputs, packages, receipts and settings files outside Git, CI, the site and public release assets.
 
-- [ ] Before tagging, publish the card list release in [tcggym-onepiece-cards](https://github.com/pyrotank41/tcggym-onepiece-cards) (1.0.0 for this release) and check that its stable feed at `releases/latest/download/onepiece-cards.json` matches the app pin in `crates/tcggym-app/onepiece-cards.json`. A fresh install must find it on first launch online and show the practice-deck message when offline.
+- [ ] Before tagging, check that card list 1.1.0 in [tcggym-onepiece-cards](https://github.com/pyrotank41/tcggym-onepiece-cards) requires app 0.3.3. Keep 1.0.0 available for older clients and saved rooms. Check that the stable feed at `releases/latest/download/onepiece-cards.json` matches the app pin in `crates/tcggym-app/onepiece-cards.json`. A fresh install must find it on first launch online and show the practice-deck message when offline.
 - [ ] Run `TCGGYM_CARD_REPO=/path/to/tcggym-onepiece-cards npm run check:public`, and pass the same variable to `scripts/publish-public.sh`. Without the variable, the check covers only card objects, card packages and picture files. There is no allow-list: tests and comments use invented wording, so any real card text line fails the check.
-- [ ] Rebuild the hosted room server image with the card list releases (`TCGGYM_CARD_RELEASES`) and compare its game hashes with the desktop. Keep earlier card list versions for saved rooms.
+- [ ] Before publishing the new card feed, rebuild both referees with card lists 1.0.0 and 1.1.0 (`TCGGYM_CARD_RELEASES`). Compare each Standard room manifest with the desktop and check that registered programs accept the new version. See [program invitations](SEAT_API.md#invite-a-registered-program).
 - [ ] Apply the account migrations through `20261218020000_card_notice.sql`. This change leaves the Supabase function and migrations unchanged. Pictures need no invitation or `one_piece_access` grant: a signed-in account that accepted the current agreement and isn't blocked or banned can download them. Confirm the desktop and referee use the same account project.
 - [ ] On the signing machine, build and sign the pictures package with `build_card_release.py pictures` (1.0.0 reuses the verified pictures of the private 1.0.0 package), then run `pictures_candidate` with the production public key. Run `public_card_candidate` against the signed card list release first.
 - [ ] Confirm R2 is private and has no public routes. Separate the issuer's read-only token from the operator's write token. Deploy `onepiece-cards` with issuance disabled and check that it refuses requests.
@@ -64,9 +64,9 @@ Update the workspace, app and package versions, lockfiles, seat example and [rel
 ```sh
 git switch main
 git pull --ff-only
-node scripts/release.mjs check . v0.3.2
-git tag -a v0.3.2 -m "TCGgym 0.3.2"
-git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.3.2
+node scripts/release.mjs check . v0.3.3
+git tag -a v0.3.3 -m "TCGgym 0.3.3"
+git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.3.3
 ```
 
 Never move a release tag. Check the Actions run and the draft on [Releases](https://github.com/pyrotank41/tcggym/releases). The Mac disk image (`TCGgym-mac-universal.dmg`) and the Mac ZIP contain the same signed, notarized universal app; the disk image is itself signed, notarized and stapled. Windows ships an x64 NSIS installer without Authenticode. Both updater payloads carry version-bound signatures. Tauri verifies the payload signatures in `latest.json`. The release also includes a detached signature for the manifest.

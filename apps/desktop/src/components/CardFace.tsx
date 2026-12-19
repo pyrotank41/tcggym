@@ -1,3 +1,4 @@
+import { OnePieceFace } from "./OnePieceFace.tsx";
 import { DonFront } from "./DonFront.tsx";
 import { tide } from "../prints/tide.ts";
 import { useEffect, useState } from "react";
@@ -100,7 +101,7 @@ export function CardFace(props: FaceProps) {
     const kind = props.info?.kind ?? (props.id ? infoOf(props.pack, props.id)?.kind : undefined);
     if (kind === "don" || (kind && props.pack.card_face?.resource_kinds?.includes(kind))) return <DonFace {...props} />;
   }
-  return props.pack?.card_face ? <HintedFace {...props} /> : <GenericFace {...props} />;
+  return props.pack?.game === "onepiece" || props.pack?.card_face ? <HintedFace {...props} /> : <GenericFace {...props} />;
 }
 
 function DonFace(props: FaceProps) {
@@ -185,6 +186,15 @@ function HintedFace({ info, id, view, pack = null, size = "md", className = "", 
         )}
       </div>
     );
+  }
+  if (!art && pack?.game === "onepiece" && info) {
+    return <div className={["cf card-face op-print", view?.rested && "cf-rested", className].filter(Boolean).join(" ")}
+      data-face={m.variant} data-kind={info.kind} data-frame={info.colors.length}
+      style={fill ? { width: "100%", height: "100%" } : { width: w, height: h }}>
+      <OnePieceFace info={info} layout={m} />
+      <Marks info={info} view={view} size={size} onlyStatuses />
+      {attached > 0 && <span className="cf-attached" aria-label={`${attached} attached`}>+{attached}</span>}
+    </div>;
   }
   return (
     <div
@@ -346,7 +356,7 @@ function GenericFace({ info, id, view, pack = null, size = "md", className = "",
         {power !== undefined && (
           <span
             style={q(12)}
-            className={`absolute bottom-0.5 right-0.5 flex min-w-6 items-center justify-center rounded-md px-1 text-xs font-bold ${modded ? "bg-[#2d6a4a] text-white" : "bg-[#20232a] text-white"}`}
+            className={`absolute bottom-0.5 right-0.5 flex min-w-6 items-center justify-center rounded-md px-1 text-xs font-bold ${modded ? "bg-(--modified-stat) text-white" : "bg-[#20232a] text-white"}`}
             title={modded ? `Power ${power} (base ${basePower})` : "Power"}
           >
             {power}

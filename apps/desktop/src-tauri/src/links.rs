@@ -17,7 +17,7 @@
 //! `games` holds game IDs (`onepiece`, `gin-rummy`) or `any`. An entry that breaks a rule is left out.
 use crate::Res;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Mutex};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Mutex};
 use url::Url;
 
 pub const ALLOWED: &[&str] = &[
@@ -36,6 +36,39 @@ const UNAVAILABLE: &str = "Couldn't load the apps list. Check your connection an
 
 /// Links in the Apps list last loaded. Only the native side fills it.
 static LISTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+// A program cannot add a domain or widen another program's scope.
+static PROGRAM_DOMAINS: Mutex<BTreeMap<String, Vec<String>>> = Mutex::new(BTreeMap::new());
+
+fn valid_domain(domain: &str) -> bool {
+    domain.len() <= 253 && domain.contains('.') && domain.split('.').all(|part| {
+        !part.is_empty() && part.len() <= 63 && !part.starts_with('-') && !part.ends_with('-')
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) && matches!(url::Host::parse(domain), Ok(url::Host::Domain(_)))
+}
+
+fn program_page(link: &str, domains: &[String]) -> Res<Url> {
+    let url = Url::parse(link).map_err(|_| REFUSED)?;
+    let host = url.domain().ok_or(REFUSED)?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+        || url.port().is_some() || link.chars().any(char::is_control)
+        || !domains.iter().any(|d| host == d || host.ends_with(&format!(".{d}")))
+    {
+        return Err(REFUSED.into());
+    }
+    Ok(url)
+}
+
+#[tauri::command]
+pub async fn open_program_link(program: String, url: String) -> Res<()> {
+    let url = {
+        let entries = PROGRAM_DOMAINS.lock().map_err(|_| REFUSED)?;
+        program_page(&url, entries.get(&program).ok_or(REFUSED)?)?
+    };
+    tokio::task::spawn_blocking(move || open::that(url.as_str()))
+        .await.map_err(|_| "Could not open the link.")?
+        .map_err(|_| "Could not open the link.".into())
+}
 
 /// A plain https address in normal form, with a dotted host and no user, password or port.
 fn https(link: &str) -> Option<Url> {
@@ -80,6 +113,12 @@ pub struct AppListing {
     pub id: String,
     pub name: String,
     pub maker: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_domains: Vec<String>,
     pub games: Vec<String>,
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +136,12 @@ fn tag_ok(tag: &str) -> bool {
 impl AppListing {
     fn valid(&self) -> bool {
         tag_ok(&self.id)
+            && self.link_domains.iter().all(|d| valid_domain(d))
+            && self.min_app_version.as_deref().is_none_or(|v| v.len() <= 64 && semver::Version::parse(v).is_ok())
+            && self.program.as_deref().is_none_or(|id| {
+                id.len() <= 48 && id.starts_with(|c: char| c.is_ascii_lowercase())
+                    && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+            })
             && text_ok(&self.name, 60)
             && text_ok(&self.maker, 60)
             && text_ok(&self.description, 400)
@@ -133,6 +178,14 @@ pub fn parse_directory(body: &[u8]) -> Res<Vec<AppListing>> {
 
 /// Remembers the list's links, so `open_link` opens them.
 fn remember(apps: &[AppListing]) {
+    if let Ok(mut entries) = PROGRAM_DOMAINS.lock() {
+        entries.clear();
+        for app in apps {
+            if let Some(id) = &app.program {
+                entries.entry(id.clone()).or_default().extend(app.link_domains.iter().map(|d| d.to_ascii_lowercase()));
+            }
+        }
+    }
     if let Ok(mut set) = LISTED.lock() {
         set.clear();
         set.extend(apps.iter().filter_map(|a| a.action.as_ref()).map(|a| a.link.clone()));
@@ -226,6 +279,43 @@ mod tests {
         // A newer list replaces the old links.
         remember(&[]);
         assert!(allowed("https://example.com/waitlist/").is_err());
+    }
+
+    #[test]
+    fn program_links_require_a_listed_host_or_its_subdomain() {
+        let domains = ["example.com".to_string()];
+        assert!(valid_domain("example.com"));
+        for invalid in ["*", "*.example.com", "example.com/else", "127.0.0.1", "example..com"] {
+            assert!(!valid_domain(invalid));
+        }
+        assert!(program_page("https://example.com/", &domains).is_ok());
+        assert!(program_page("https://join.example.com/plans", &domains).is_ok());
+        for link in ["http://example.com/", "https://example.com.evil.org/", "https://otherexample.com/",
+            "https://evil.org@example.com/", "https://example.com:444/", "file:///tmp/page"] {
+            assert!(program_page(link, &domains).is_err());
+        }
+    }
+
+    #[test]
+    fn optional_program_ids_follow_the_room_registry() {
+        let mut entry = app("partner", "https://example.com/");
+        let parse = |entry: &serde_json::Value| {
+            parse_directory(json!({"version": 1, "apps": [entry]}).to_string().as_bytes()).unwrap()
+        };
+        assert_eq!(parse(&entry)[0].program, None);
+        assert_eq!(parse(&entry)[0].min_app_version, None);
+        entry["min_app_version"] = json!("next");
+        assert!(parse(&entry).is_empty());
+        entry["min_app_version"] = json!("0.4.0-beta.2");
+        assert_eq!(parse(&entry)[0].min_app_version.as_deref(), Some("0.4.0-beta.2"));
+        entry["program"] = json!("program-9");
+        entry["link_domains"] = json!(["example.com"]);
+        assert_eq!(parse(&entry)[0].link_domains, ["example.com"]);
+        assert_eq!(parse(&entry)[0].program.as_deref(), Some("program-9"));
+        for bad in [json!(""), json!("9-test"), json!("bad id"), json!("a".repeat(49)), json!(42)] {
+            entry["program"] = bad;
+            assert!(parse(&entry).is_empty());
+        }
     }
 
     #[test]

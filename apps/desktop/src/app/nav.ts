@@ -1,6 +1,6 @@
 /**
  * Shared names for the 0.3 screens: the game page's tabs and every way to play. The router,
- * the top bar, the game bar and the play and stats screens all read these, so a tab or mode
+ * the top bar and the play and stats screens all read these, so a tab or mode
  * is added in one place.
  */
 
@@ -15,6 +15,11 @@ export const DEFAULT_HUB_TAB: HubTab = "play";
 /** A tab from the URL; anything unknown opens Play. */
 export function parseHubTab(value: unknown): HubTab {
   return HUB_TABS.includes(value as HubTab) ? value as HubTab : DEFAULT_HUB_TAB;
+}
+
+/** A fixed-deck game has no Decks tab, even when opened from an old link. */
+export function availableTab(tab: HubTab, fixedDeck: boolean): HubTab {
+  return fixedDeck && tab === "decks" ? "play" : tab;
 }
 
 /** Search params of `/hub`. The Play tab leaves `tab` out, so plain `/hub` links keep working. */
@@ -36,12 +41,12 @@ export interface PlayModeInfo {
   online: boolean;
 }
 export const PLAY_MODE_INFO: Record<PlayModeId, PlayModeInfo> = {
-  bounty: { title: "Bounty", subtitle: "Online games against players near your bounty", online: true },
-  quick: { title: "Quick match", subtitle: "Challenge someone who is ready to play now", online: true },
-  "friend-online": { title: "Play a friend · Online room", subtitle: "Make a room and share its code", online: true },
-  "friend-local": { title: "Play a friend · On this computer", subtitle: "Take turns on this computer", online: false },
+  bounty: { title: "Bounty", subtitle: "Online · ranked", online: true },
+  quick: { title: "Quick match", subtitle: "Online · no bounty", online: true },
+  "friend-online": { title: "Play a friend", subtitle: "Online room", online: true },
+  "friend-local": { title: "Play a friend", subtitle: "On this computer", online: false },
   solo: { title: "Solo practice", subtitle: "You play both sides", online: false },
-  builtin: { title: "Built-in opponent", subtitle: "Basic · comes with TCGgym", online: false },
+  builtin: { title: "Built-in opponent", subtitle: "Comes with TCGgym", online: false },
   app: { title: "App opponent", subtitle: "Play against an app you connect", online: false },
 };
 

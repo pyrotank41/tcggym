@@ -30,3 +30,7 @@ insert into auth.users(id) values ('00000000-0000-4000-8000-000000000004'),
 insert into game.programs(id, account_id)
   select 'sample-' || right(user_id::text,1),public_id from public.accounts
   where right(user_id::text,1) in ('4','5');
+
+-- Independent registry on the beta referee, using the same sign-in.
+insert into game_beta.programs(id, account_id)
+  select 'program-9',account_id from game.programs where id='sample-4';

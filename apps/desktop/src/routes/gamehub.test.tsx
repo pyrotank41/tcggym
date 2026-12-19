@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FAKE_PACK, FakeClient, type PackSource } from "@tcggym/engine-client";
 import { describe, expect, it } from "vitest";
@@ -98,6 +98,7 @@ describe("game picker and hub", () => {
       }
     }
     const app = renderApp({ client: new WithPrivate() });
+    act(() => app.services.settings.getState().set({ advanced: true }));
     const tile = await screen.findByRole("button", { name: "Lunar Paths" });
     expect(tile).toHaveTextContent("Rules 1.2");
     expect(tile).not.toHaveTextContent("Verified by TCGgym");
@@ -220,7 +221,8 @@ it("features the larger installed card pool and keeps the other edition accessib
     }
   }
 
-  renderApp({ client: new TwoEditions() });
+  const app = renderApp({ client: new TwoEditions() });
+  act(() => app.services.settings.getState().set({ advanced: true }));
   expect(await screen.findByRole("button", { name: "Lunar Paths" })).toBeVisible();
   expect(screen.getByText("Other installed games").closest("details")).not.toHaveAttribute("open");
   await userEvent.click(screen.getByText("Other installed games"));

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { useLibrary, useProfile, useReplay, useServices } from "../app/context.tsx";
+import { useLibrary, usePackVisible, useProfile, useReplay, useServices } from "../app/context.tsx";
 import { Button, Card, ErrorNote, Page } from "../components/Ui.tsx";
 import { PROGRAM_LEVELS, currentBounty } from "../stores/profile.ts";
 import { gameName } from "./Home.tsx";
@@ -10,7 +10,8 @@ export function BountyScreen() {
   const pack = useSelectedPack();
   const { library, replay } = useServices();
   const nav = useNavigate();
-  const matches = useProfile((s) => s.matches);
+  const visible = usePackVisible();
+  const matches = useProfile((s) => s.matches).filter(m => visible(m.packId));
   const replays = useLibrary((s) => s.replays);
   const error = useReplay((s) => s.error);
   useEffect(() => { void library.getState().refresh(); }, [library]);
@@ -22,7 +23,7 @@ export function BountyScreen() {
         <ErrorNote message={error} />
         {!entries.length && <Card><p className="text-muted">Finished matches will show up here.</p></Card>}
         {entries.map((entry) => {
-          const available = entry.replayId && replays.some((item) => item.id === entry.replayId);
+          const available = entry.replayId && replays.some((item) => item.id === entry.replayId && visible(item.pack_id));
           return <Card key={entry.id}>
             <div className="flex flex-wrap items-start gap-3">
               <div className="min-w-0 flex-1">

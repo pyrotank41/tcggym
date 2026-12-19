@@ -438,6 +438,7 @@ pub fn run() {
             accounts::account,
             accounts::account_methods,
             links::open_link,
+            links::open_program_link,
             links::apps_directory,
             card_pictures::onepiece_pictures,
             card_data::card_data,

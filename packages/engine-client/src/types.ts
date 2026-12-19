@@ -293,6 +293,8 @@ export type PackSource = { kind: "onepiece" } | { kind: "gin-rummy" } | { kind: 
 
 /** A private pack folder the app found (shown only when it exists). */
 export interface PrivatePackListing {
+  /** Saves and replays use this manifest ID, not the folder name. */
+  pack_id?: string;
   name: string;
   /** The game id of its manifest, for example `onepiece`. */
   game: string;
@@ -407,6 +409,7 @@ export interface CardInfo {
   /** A free-form attribute word (for example a damage type). */
   attribute?: string | null;
   rarity: string | null;
+  block?: string | null;
   response_only: boolean;
   support: SupportInfo;
   /** The card's effects, in file order (missing in older or fake packs). */
@@ -620,7 +623,25 @@ export interface RoomClock {
   overtime_turn: number | null;
 }
 export type RoomDeck = string | Pick<LocalDeck, "cards">;
-export interface RoomStatus {
+export interface RoomAnnotation {
+  seat: number;
+  program_id?: string;
+  timestamp_ms: number;
+  turn: number;
+  revision: number;
+  /** Number of public log entries before this message. */
+  after: number;
+  message: { id: number; text: string; name?: string; action?: { label: string; url: string } };
+}
+export interface RoomChat {
+  chat_enabled?: boolean;
+  messages?: RoomAnnotation[];
+}
+export interface RoomStatus extends RoomChat {
+  invite_status?: { message?: string; action?: { label: string; url: string } } & (
+    | { state: "queued"; position?: number }
+    | { state: "declined"; reason: "not_invited" | "at_capacity" | "daily_limit" | "unavailable" | "unsupported" }
+    | { state: "declined"; reason: "update_required"; component?: "app" | "card_list" | "rules" });
   chosen_by?: string;
   post_game_reveal?: boolean;
   program_id?: string;
@@ -637,7 +658,7 @@ export interface RoomStatus {
 }
 export interface GameSnapshot {
   /** `format`: the room's format, so the board shows the format's own spots from the start. */
-  online?: { revision: number; clock?: RoomClock; programs?: RoomStatus["programs"]; format?: string | null };
+  online?: RoomChat & { revision: number; clock?: RoomClock; programs?: RoomStatus["programs"]; format?: string | null };
   final_zones?: FinalZones[];
   /** Opponent's sorted final hand, life and full original deck list in a finished room. */
   post_game_reveal?: FinalZones;
@@ -712,6 +733,7 @@ export interface ReplayInfo {
   outcome: Outcome | null;
 }
 export interface ReplayFrame {
+  messages?: RoomAnnotation[];
   final_zones?: FinalZones[];
   /** Opponent's sorted final hand, life and full original deck list in a finished room. */
   post_game_reveal?: FinalZones;

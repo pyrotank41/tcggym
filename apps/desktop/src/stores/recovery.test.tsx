@@ -222,3 +222,17 @@ describe("leaving a table", () => {
     expect(interrupted()).toBeNull();
   });
 });
+
+it("leaves a hidden private autosave on disk instead of opening it at launch", async () => {
+  const { client, info } = await table();
+  info.pack_id = "my-private-game";
+  client.listPrivatePacks = async () => [{ name: "folder", game: "custom", pack_id: info.pack_id }];
+  localStorage.setItem(key, info.id);
+  const { services } = renderApp({ client });
+  await screen.findByRole("button", { name: "Saved games" });
+  expect(client.loadHub).not.toHaveBeenCalled();
+  expect(client.deleteSave).not.toHaveBeenCalled();
+  expect(interrupted()).toBe(info.id);
+  act(() => services.settings.getState().set({ advanced: true }));
+  await screen.findByRole("button", { name: "Saved games · 1" });
+});

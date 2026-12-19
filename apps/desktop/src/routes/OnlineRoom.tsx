@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { isBetaFormat } from "../lib/formats.ts";
+import { ProgramWait } from "./play/ProgramWait.tsx";
+import { useProgramUpdate } from "./play/ProgramUpdate.tsx";
+import { ProgramLabel } from "./play/ProgramLabel.tsx";
+import { usePrograms, type Program } from "./play/usePrograms.ts";
 import { COMMUNITY, isCommunity } from "../components/OnePieceCards.tsx";
 import { useNavigate } from "@tanstack/react-router";
 import type { PackInfo, RoomAdmission, RoomDeck, RoomStatus, RoomTimer } from "@tcggym/engine-client";
@@ -6,15 +11,15 @@ import { useProfile, useServices } from "../app/context.tsx";
 import { Button, Card, ErrorNote } from "../components/Ui.tsx";
 
 type Rematch = { room: RoomAdmission; deck: string; back(): void };
-type Queued = { invite?: string; hasProgramSeat: boolean; attempts: number };
+type Queued = { invite?: string; attempts: number };
 
 /** The referee keeps a queued place for 90 seconds; retrying sooner keeps it. */
 export const QUEUE_RETRY_MS = 20_000;
 const QUEUE_ATTEMPTS = 15;
 const queuedReply = (message: string) => message.includes("in the queue");
 
-export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = false, initialDeck, deckAllowed, onDeckNotAllowed, initialCode }: {
-  pack: PackInfo; format?: string; rematch?: Rematch; onDevice?: boolean;
+export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = false, programCode = false, opponent, initialDeck, deckAllowed, onDeckNotAllowed, initialCode }: {
+  pack: PackInfo; format?: string; rematch?: Rematch; onDevice?: boolean; programCode?: boolean; opponent?: Program;
   /** The deck picked on the play flow's deck step. */
   initialDeck?: string;
   /** Whether a deck may be played in a format (the play flow's legality check). */
@@ -38,17 +43,10 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   const hosted = import.meta.env.VITE_TCGGYM_ONLINE === "1";
   const [address, setAddress] = useState(hosted ? "https://tcggym-rooms.fly.dev" : "127.0.0.1:8787");
   const [deck, setDeck] = useState(rematch?.deck ?? (options.some(d => d.id === initialDeck) ? initialDeck! : options[0]?.id ?? ""));
-  const [programs, setPrograms] = useState<string[]>([]);
-  const [requested, setRequested] = useState("");
-  const [directoryError, setDirectoryError] = useState(false);
-  useEffect(() => {
-    if (onDevice || rematch || !client.registeredPrograms) return;
-    let active = true;
-    void client.registeredPrograms().then(ids => {
-      if (active) setPrograms(ids);
-    }).catch(() => { if (active && hosted) setDirectoryError(true); });
-    return () => { active = false; };
-  }, [client, hosted, onDevice, rematch]);
+  // The admitted board is a room snapshot, not the installed game used to select a referee.
+  const programs = usePrograms(opponent || rematch || programCode ? selectedGame : undefined, isBetaFormat(selectedGame, format) ? "beta" : "main");
+  const selectedProgram = programs?.find(p => p.id === opponent?.id);
+  const update = useProgramUpdate();
   const [code, setCode] = useState(initialCode ?? "");
   const [status, setStatus] = useState<RoomStatus | null>(null);
   const [editing, setEditing] = useState(false);
@@ -75,17 +73,17 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
     };
   }, [client]);
 
-  async function enter(invite?: string, hasProgramSeat = false, attempts = 0) {
-    if (busy) return;
+  async function enter(invite?: string, attempts = 0) {
+    if (busy || (opponent && (!selectedProgram || update.check(selectedProgram)))) return;
+    const hasProgramSeat = programCode || !!selectedProgram;
     setBusy(true);
     setError(null);
     setQueued(null);
     try {
       const admission = onDevice
         ? await client.connectProgram!(pack.pack_id, submission(deck), format)
-        : await client.enterRoom!(address.trim(), pack.pack_id, submission(deck), invite, hasProgramSeat, invite ? undefined : { version: pack.pack_version, format, ...(hasProgramSeat && requested && { requested_program: requested }) });
+        : await client.enterRoom!(address.trim(), pack.pack_id, submission(deck), invite, hasProgramSeat, invite ? undefined : { version: pack.pack_version, format, ...(selectedProgram && { requested_program: selectedProgram.id }) });
       if (!mounted.current) return await client.closeGame(admission.game_id);
-      if (!hasProgramSeat) setRequested("");
       pending.current = admission;
       setStatus(null);
       setRoom(admission);
@@ -95,7 +93,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
         setError("Online play is still busy. Try again in a few minutes. Offline play still works.");
       } else {
         setError(message);
-        if (queuedReply(message)) setQueued({ invite, hasProgramSeat, attempts: attempts + 1 });
+        if (queuedReply(message)) setQueued({ invite, attempts: attempts + 1 });
       }
     } finally {
       setBusy(false);
@@ -105,7 +103,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   // Keep the queued place by asking again before the referee forgets it.
   useEffect(() => {
     if (!queued || busy || room) return;
-    const timer = setTimeout(() => void enter(queued.invite, queued.hasProgramSeat, queued.attempts), QUEUE_RETRY_MS);
+    const timer = setTimeout(() => void enter(queued.invite, queued.attempts), QUEUE_RETRY_MS);
     return () => clearTimeout(timer);
     // enter is recreated each render; the timer fires with the current one.
   }, [queued, busy, room]);
@@ -137,6 +135,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
         const setup = await client.roomStatus!(id);
         if (stopped) return;
         setStatus(setup);
+        if (setup.invite_status?.state === "declined") return;
         const position = setup.started ? await client.roomPosition!(id) : null;
         if (stopped) return;
         if (!position) {
@@ -165,6 +164,19 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   const program = room && status?.programs[1 - room.seat];
   const current = status?.clock.timer;
   const paired = status?.joined.every(Boolean);
+  const waiting = !!room && !!selectedProgram && !paired;
+  const verifiedName = programs?.find(p => p.id === status?.program_id)?.name;
+  const choice = verifiedName ?? status?.program_id;
+  const reply = status?.invite_status;
+  const { setRequest } = update;
+  useEffect(() => {
+    if (!room || !selectedProgram || reply?.state !== "declined" || reply.reason !== "update_required") return;
+    pending.current = null;
+    setRoom(null);
+    setStatus(null);
+    setRequest({ program: selectedProgram, component: reply.component, reply });
+    void client.closeGame(room.game_id);
+  }, [room, selectedProgram, reply, client, setRequest]);
   const changing = room && status && !status.started && editing;
   const roomFormat = manifest?.format ?? undefined;
   const wrongFormat = !!room && !onDevice && !!roomFormat && roomFormat !== format && !!deckAllowed && !!onDeckNotAllowed &&
@@ -178,7 +190,24 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
     setError(null);
   };
 
-  return <Card title={onDevice ? "Local program connection" : hosted ? "Play online" : "Play online (test)"}>
+  const retry = async () => {
+    if (!room || busy) return;
+    setBusy(true);
+    try {
+      await client.closeGame(room.game_id);
+      pending.current = null;
+      if (!mounted.current) return;
+      setRoom(null);
+      setStatus(null);
+      await enter();
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  };
+
+  const stopWaiting = queued && <Button disabled={busy} onClick={() => { setQueued(null); setError(null); }}>Stop waiting</Button>;
+  const content = <>
+    {update.dialog}
+    {opponent && <div className="play-builtin"><ProgramLabel program={selectedProgram ?? opponent} /></div>}
     {onDevice && <div className="space-y-2 text-sm">
       <p>Only programs on this computer can connect. Give the one-time code only to the program you want to play.</p>
       <p>The program supplies its own deck and sees only its seat view, including public moves. Your deck list, hand and the deal seed stay hidden during play.</p>
@@ -186,17 +215,19 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
     </div>}
     {room ? <>
       {onDevice && room.address && <p>Seat endpoint <code>http://{room.address}/rooms/v2</code></p>}
-      {status?.invite && <p>{onDevice ? "One-time code" : "Room code"} <strong>{status.invite}</strong></p>}
+      {status?.invite && !opponent && <p>{onDevice ? "One-time code" : "Room code"} <strong>{status.invite}</strong></p>}
       {onDevice && status?.program_id && <p>Check that your program shows connection ID <strong>{status.program_id}</strong> before choosing it. The name and level are self-reported.</p>}
-      <p role="status">{!paired ? (onDevice || requested ? "Waiting for the program…" : "Waiting for another player…") :
-        status?.ready[room.seat] ? "Ready · Waiting for your opponent…" :
-        status?.ready[1 - room.seat] ? "Opponent ready · Confirm within 90 seconds" : "Review the match settings"}</p>
+      {waiting ? <ProgramWait key={room.game_id} program={selectedProgram} reply={reply} busy={busy}
+        cancel={leave} retry={() => void retry()} /> :
+        <p role="status">{!paired ? (onDevice ? "Waiting for the program…" : "Waiting for another player…") :
+          status?.ready[room.seat] ? "Ready · Waiting for your opponent…" :
+          status?.ready[1 - room.seat] ? "Opponent ready · Confirm within 90 seconds" : "Review the match settings"}</p>}
       {wrongFormat && <div className="play-note" role="note">
         <p>This room plays {roomFormat}, and your deck isn't allowed there.</p>
         <Button onClick={() => { const joined = code; leave(); onDeckNotAllowed!(roomFormat!, joined); }}>Pick another deck</Button>
       </div>}
-      {program && <p>Program · {program.program_name} · {program.level}</p>}
-      {manifest && status && current && <>
+      {program && <p>Program · {verifiedName ?? program.program_name} · {program.level}</p>}
+      {!waiting && manifest && status && current && <>
         <p>{pack.title ?? pack.game} · Game version {manifest.pack_version ?? manifest.rules_version} · Format {manifest.format ?? "Open"}</p>
         <p className="text-sm text-muted">Protocol {manifest.protocol} · Engine {manifest.engine} · Catalog {manifest.catalog}</p>
         <p>Your deck · {options.find(d => d.id === selected)?.name ?? "Submitted list"}</p>
@@ -221,49 +252,57 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
           <Button disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
         </div> : <div className="setup-actions">
           {status.program_id && paired && !status.ready[room.seat] && <div>
-            <p>Choosing {status.program_id} lets it request this game's full record after the match, including both decks and all moves, the deal seed and hidden cards. Ready alone keeps its replay seat-only.</p>
-            <Button disabled={busy || !!error} onClick={() => void confirm(false, status.program_id)}>Choose {status.program_id} and ready</Button>
+            <p>Choosing {choice} lets it request this game's full record after the match, including both decks and all moves, the deal seed and hidden cards. Ready alone keeps its replay seat-only.</p>
+            <Button disabled={busy || !!error} onClick={() => void confirm(false, status.program_id)}>Choose {choice} and ready</Button>
           </div>}
           <Button disabled={busy || !!error || !paired || status.ready[room.seat]} onClick={() => void confirm(false)}>Ready</Button>
           <Button disabled={busy || !!error} onClick={() => { setDraft(options.some(d => d.id === selected) ? selected : options[0]?.id ?? ""); setTimer(current); setEditing(true); }}>Change settings</Button>
         </div>}
       </>}
       {error && <Button onClick={() => setError(null)}>Reconnect to match</Button>}
-      <Button disabled={busy} onClick={() => {
-        pending.current = null;
-        void client.closeGame(room.game_id);
-        setRoom(null);
-        setEditing(false);
-        setError(null);
-        rematch?.back();
-      }}>Leave room</Button>
+      {!waiting && <Button disabled={busy} onClick={() => { leave(); rematch?.back(); }}>Leave room</Button>}
+    </> : opponent ? <>
+      {!programs ? <p role="status">Finding opponent…</p> :
+        !selectedProgram ? <p role="status">{opponent.name} isn't available right now. Try again later.</p> : <>
+          <p className="gym-sub">Start sends {selectedProgram.name} an invitation with your public account ID. At Ready you can choose whether to share the finished game, including the seed, both decks and hidden cards.</p>
+          <div className="play-start">
+            {stopWaiting}
+            <Button kind="primary" className="play-main" disabled={busy || !!queued || !deck} onClick={() => void enter()}>Start</Button>
+          </div>
+        </>}
     </> : <>
-      <div className="hub-form">
-        <p>{pack.title ?? pack.game} · Game version {pack.pack_version}{isCommunity(pack.pack_version) && ` · ${COMMUNITY}`}</p>
-        {!onDevice && code.trim() && <p>Joining uses the host’s game version and format.</p>}
-        {!onDevice && !hosted && <label>Server address<input className="hub-field" value={address} onChange={e => setAddress(e.target.value)} /></label>}
-        <label>Your deck<select className="hub-field" value={deck} onChange={e => setDeck(e.target.value)}>
-          {options.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-        </select></label>
-        {local.some(d => d.id === deck) && <p>Only your card IDs and counts go to the referee.</p>}
-        {directoryError && <p>Registered programs are unavailable. You can still use a room code.</p>}
-        {!onDevice && programs.length > 0 && <label>Registered program<select className="hub-field" disabled={busy} value={requested} onChange={e => setRequested(e.target.value)}>
-          <option value="">Use a one-time code</option>
-          {programs.map(id => <option key={id} value={id}>{id}</option>)}
-        </select></label>}
-        {requested && <p>Creating a room for {requested} sends it an invitation with your public account ID. Choosing it at Ready lets it request the complete finished record, including the seed, both decks and hidden cards.</p>}
-        {!onDevice && <label>Join code<input className="hub-field" maxLength={12} value={code} onChange={e => setCode(e.target.value.toUpperCase())} /></label>}
-      </div>
-      <div className="setup-actions">
-        {onDevice ? <Button kind="primary" disabled={busy || !deck} onClick={() => void enter()}>Open connection</Button> : <>
-        <Button disabled={busy || !deck} onClick={() => void enter()}>Create room</Button>
-        <Button disabled={busy || !deck} onClick={() => void enter(undefined, true)}>Create room for a program</Button>
-        <Button disabled={busy || !deck || code.trim().length !== 12} onClick={() => void enter(code.trim())}>Join room</Button>
-        {queued && <Button disabled={busy} onClick={() => { setQueued(null); setError(null); }}>Stop waiting</Button>}</>}
-      </div>
+      {!onDevice && !programCode && <p className="gym-sub">Create a room, then send your friend the code it shows. They join with their own deck.</p>}
+      <details className="room-options" open={onDevice || !hosted}>
+        <summary>Deck and advanced options</summary>
+        <div className="hub-form">
+          <p>{pack.title ?? pack.game} · Game version {pack.pack_version}{isCommunity(pack.pack_version) && ` · ${COMMUNITY}`}</p>
+          {!onDevice && code.trim() && <p>Joining uses the host’s game version and format.</p>}
+          {!onDevice && !hosted && <label>Server address<input className="hub-field" value={address} onChange={e => setAddress(e.target.value)} /></label>}
+          <label>Your deck<select className="hub-field" value={deck} onChange={e => setDeck(e.target.value)}>
+            {options.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select></label>
+          {local.some(d => d.id === deck) && <p>Only your card IDs and counts go to the referee.</p>}
+        </div>
+      </details>
+      {stopWaiting}
+      {programCode ? <Button kind="primary" disabled={busy || !deck} onClick={() => void enter()}>Create room for a program</Button> :
+        onDevice ? <Button kind="primary" disabled={busy || !deck} onClick={() => void enter()}>Open connection</Button> : <>
+        <label className="play-field" htmlFor="join-code">Joining a friend's room instead?</label>
+        <div className="room-join">
+          <input id="join-code" name="join-code" autoComplete="off" spellCheck={false} aria-label="Join code" placeholder="12-character room code" className="hub-field" maxLength={12}
+            value={code} onChange={e => setCode(e.target.value.toUpperCase())} />
+          <Button aria-label="Join room" disabled={busy || !deck || code.trim().length !== 12} onClick={() => void enter(code.trim())}>Join</Button>
+        </div>
+        <p className="gym-sub">When you join, the room's format and clock are used.</p>
+        <div className="play-start">
+          <Button kind="primary" disabled={busy || !deck} onClick={() => void enter()}>Create room</Button>
+        </div>
+      </>}
     </>}
     {onDevice ? <p className="text-sm text-muted">Leaving closes the connection and removes the in-memory game record.</p> :
-    <p className="text-sm text-muted">{!hosted && "Local test only. "}Keep this window open to reconnect after a referee restart. Leaving closes your seat on this device.</p>}
+    !opponent && <p className="text-sm text-muted">{!hosted && "Local test only. "}Keep this window open to reconnect after a referee restart. Leaving closes your seat on this device.</p>}
     <ErrorNote message={error} />
-  </Card>;
+  </>;
+  return opponent ? <div className="space-y-3">{content}</div> :
+    <Card title={onDevice ? "Local program connection" : hosted ? "Play online" : "Play online (test)"}>{content}</Card>;
 }

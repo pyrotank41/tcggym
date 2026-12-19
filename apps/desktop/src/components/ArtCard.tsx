@@ -1,6 +1,6 @@
 import { ArtLibrary } from "./ArtLibrary.tsx";
 import { useEffect, useRef, useState } from "react";
-import { useArt, useLibrary, useServices, useSettings } from "../app/context.tsx";
+import { useArt, useVisiblePack, useServices, useSettings } from "../app/context.tsx";
 import { Button, Card, ErrorNote } from "./Ui.tsx";
 
 /** The question before anything is downloaded. Focus goes to "Cancel" (the safe answer); Escape cancels; Tab stays inside. */
@@ -56,7 +56,7 @@ function ConfirmBox({ title, source, notice, folder, again, count, onYes, onNo }
 /** Settings > Card art: get the pictures with one click (when the pack names a source), or use your own folder. */
 export function ArtCard() {
   const { settings, platform, art } = useServices();
-  const pack = useLibrary((s) => s.pack);
+  const pack = useVisiblePack();
   const folder = useSettings((s) => s.artFolder);
   const kind = useArt((s) => s.kind);
   const progress = useArt((s) => s.progress);

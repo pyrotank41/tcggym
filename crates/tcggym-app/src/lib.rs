@@ -1015,8 +1015,14 @@ fn cost_info(rs: &tcggym_engine::catalog::Ruleset, k: &tcggym_engine::catalog::C
             c
         }
         Cost::Mill { count } => simple(rs.zones[rs.roles.library].name.clone(), *count as i64, "mill"),
-        Cost::TurnBuffer { count, up } => {
-            let mut c = simple(rs.damage_zone.map(|z| rs.zones[z].name.clone()).unwrap_or_default(), *count as i64, "turn-buffer");
+        // `counter` names the end the cards are turned at ("top", "bottom" or "top-or-bottom": the player is asked)
+        Cost::TurnBuffer { count, up, from } => {
+            let end = match from {
+                tcggym_engine::catalog::BufferEnd::Top => "top",
+                tcggym_engine::catalog::BufferEnd::Bottom => "bottom",
+                tcggym_engine::catalog::BufferEnd::Either => "top-or-bottom",
+            };
+            let mut c = simple(end.into(), *count as i64, "turn-buffer");
             c.filter = if *up { "face-up" } else { "face-down" }.into();
             c
         }

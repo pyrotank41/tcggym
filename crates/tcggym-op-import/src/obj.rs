@@ -89,6 +89,9 @@ fn words_of(list: &str, open: char, close: char) -> Vec<String> {
 
 /// Parse an object phrase. `s` has no trailing full stop.
 pub fn parse_obj(s: &str, ctx: Ctx) -> R<Obj> {
+    if let Some(o) = parse_either_name_or_test(s, ctx)? {
+        return Ok(o);
+    }
     if let Some(o) = parse_name_or(s, ctx)? {
         return Ok(o);
     }
@@ -127,6 +130,26 @@ fn parse_name_or(s: &str, ctx: Ctx) -> R<Option<Obj>> {
     }
     b.filter.insert("either".into(), json!([{"names": {"any": [name]}}, Value::Object(right)]));
     Ok(Some(b))
+}
+
+/// "up to 1 Character card with a cost of 5 or less that is either [A] or has the <X> attribute": every other test of the phrase,
+/// and on top one of two (`either`): the name, or the attribute (or type). Only for cards of a zone, like other name unions.
+fn parse_either_name_or_test(s: &str, ctx: Ctx) -> R<Option<Obj>> {
+    if ctx != Ctx::Source {
+        return Ok(None);
+    }
+    let orig = s.trim().trim_end_matches('.').trim();
+    let Some(c) = re!(r"(?i)^(.+?) that is either \[([^\]]+)\] or has the (<[^>]+> attribute|\{[^}]+\} type)$").captures(orig) else { return Ok(None) };
+    let mut o = parse_obj_one(&c[1], ctx)?;
+    if o.self_ref.is_some() || o.bare || ["names", "attributes", "traits", "either"].iter().any(|k| o.filter.contains_key(*k)) {
+        return needs("target-union-name-or-kind");
+    }
+    let test = parse_obj_one(&format!("cards with the {}", &c[3]), Ctx::Source)?.filter;
+    if test.len() != 1 {
+        return needs("target-union-name-or-kind");
+    }
+    o.filter.insert("either".into(), json!([{"names": {"any": [c[2].to_string()]}}, Value::Object(test)]));
+    Ok(Some(o))
 }
 
 /// Two alternative object phrases, with a repeated count, a bare name, or the same noun with different tests.

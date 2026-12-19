@@ -8,6 +8,9 @@ describe("new cost parts and questions", () => {
     expect(costText({ counter: "trash", amount: 1, kind: "move-self" })).toBe("put this card into your trash");
     expect(costText({ counter: "deck", amount: 2, kind: "mill" })).toBe("trash 2 cards from the top of your deck");
     expect(costText({ counter: "hand", amount: 1, kind: "life", filter: "top or bottom" })).toBe("move 1 card from the top or bottom of your damage zone to your hand");
+    expect(costText({ counter: "top", amount: 1, kind: "turn-buffer", filter: "face-up" })).toBe("turn the top 1 damage-buffer card face up");
+    expect(costText({ counter: "bottom", amount: 1, kind: "turn-buffer", filter: "face-down" })).toBe("turn the bottom 1 damage-buffer card face down");
+    expect(costText({ counter: "top-or-bottom", amount: 1, kind: "turn-buffer", filter: "face-down" })).toBe("turn the top or the bottom damage-buffer card face down");
     expect(costText({ counter: "", amount: 2, kind: "return-active" })).toBe("return 2 untired resources to the resource deck");
     expect(costText({ counter: "rest", amount: 1, kind: "choose", filter: "a character" })).toBe("rest 1 of your cards (a character)");
     expect(costText({ counter: "move:deck", amount: 3, kind: "choose" })).toBe("put 3 of your cards into your deck");
@@ -21,8 +24,8 @@ describe("new cost parts and questions", () => {
     expect(purposeTitle("choose-one")).toBe("Choose one of the effect's options");
     expect(purposeTitle("top-or-bottom")).toContain("top or the bottom");
     const view = { prompt: { purpose: "top-or-bottom", options: [{ kind: "yes" }, { kind: "no" }] }, players: [], phase: "main", viewer: 0 } as unknown as View;
-    expect(describeChoice({ type: "answer", yes: true }, view, FAKE_PACK)).toBe("Take the top card");
-    expect(describeChoice({ type: "answer", yes: false }, view, FAKE_PACK)).toBe("Take the bottom card");
+    expect(describeChoice({ type: "answer", yes: true }, view, FAKE_PACK)).toBe("Use the top card");
+    expect(describeChoice({ type: "answer", yes: false }, view, FAKE_PACK)).toBe("Use the bottom card");
     expect(describeChoice({ type: "mode", index: 1 }, view, FAKE_PACK)).toBe("Option 2");
     expect(optionChoice({ kind: "mode", index: 0 })).toEqual({ type: "mode", index: 0 });
     expect(sortChoices([{ type: "mode", index: 1 }, { type: "mode", index: 0 }])).toEqual([{ type: "mode", index: 1 }, { type: "mode", index: 0 }]);

@@ -879,6 +879,10 @@ fn continuous_clause(s: &str, conds: &[Value]) -> R<Vec<Value>> {
     if let Some(c) = re!(r"(?i)^this (character|leader) (?:gains?|gets?) \[(Blocker|Rush|Double Attack|Banish|Unblockable)\]$").captures(s) {
         return Ok(vec![mk(json!({"flag": flag_of(&c[2])}))]);
     }
+    // rule 10-1-6-1: "this Character gains [Rush: Character]" (under the sentence's condition, if any)
+    if re!(r"(?i)^this character (?:gains?|gets?) \[Rush: Character\]$").is_match(s) {
+        return Ok(vec![mk(json!({"flag": "rush-character"}))]);
+    }
     // two keywords, or one keyword under a trailing condition ("... gains [Double Attack] if you have 5 or more cards in your hand")
     if let Some(c) = re!(r"(?i)^this (?:character|leader) (?:gains?|gets?) \[(Blocker|Rush|Double Attack|Banish|Unblockable)\] and \[(Blocker|Rush|Double Attack|Banish|Unblockable)\]$").captures(s) {
         return Ok(vec![mk(json!({"flag": flag_of(&c[1])})), mk(json!({"flag": flag_of(&c[2])}))]);

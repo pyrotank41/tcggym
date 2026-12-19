@@ -1,0 +1,12 @@
+.import-deck .import-hint { margin: 0 0 8px; color: #d9c8ff; }
+.import-deck .import-hint code { padding: 0 4px; border-radius: 4px; background: #2a1d4a; }
+.import-deck .import-field { display: block; margin: 0 0 8px; font-size: .9em; }
+.import-deck .import-field textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+.import-deck .import-problems { margin: 0 0 8px; padding: 6px 10px; border-radius: 8px; border: 1px solid #ff7ab8; background: #3d1d3a; color: #ffd3e8; }
+.import-deck .import-problems ul, .import-deck .deck-viewer-legal ul { margin: 4px 0 0 18px; padding: 0; }
+.import-deck .import-summary { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; margin: 0 0 6px; color: #d9c8ff; }
+.import-deck .import-summary strong { color: #fff; }
+.import-deck .import-note { margin: 4px 0 8px; font-size: .88em; color: #c9b6f2; }
+.import-deck .import-cards { columns: 2 220px; gap: 16px; margin: 0 0 10px; padding: 0; list-style: none; font-size: .88em; max-height: 220px; overflow: auto; }
+.import-deck .import-cards li { break-inside: avoid; padding: 1px 0; }
+.import-deck .import-cards small { color: #a993d8; }

@@ -453,7 +453,7 @@ pub(crate) mod tests {
         pub(crate) fn release(&self, version: &str, tar: &[u8]) -> Vec<u8> {
             let url = format!("{}/releases/download/v{version}/tcggym-onepiece-cards-v{version}.tar", repo());
             self.files.borrow_mut().insert(url.clone(), tar.to_vec());
-            let count = cards::read_package(tar, ENGINE).map(|(m, _)| m.count).unwrap_or(1);
+            let count = cards::read_package(tar, ENGINE).map(|(m, _, _)| m.count).unwrap_or(1);
             let payload = json!({
                 "count": count, "id": "onepiece-cards", "min_engine": "0.2.0", "min_rules": "0.1.1",
                 "notes": "Test cards", "sha256": format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(tar)),

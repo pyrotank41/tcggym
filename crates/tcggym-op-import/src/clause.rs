@@ -658,6 +658,17 @@ pub fn strict(s: &str, cx: &Cx) -> R<Vec<Value>> {
         v[0]["scale"] = scale;
         return Ok(v);
     }
+    // "For every {X} type card on your field, give up to 1 of your opponent's Characters -1000 power during this turn": one choice of
+    // card, its amount the given one times the count when the effect resolves (the same reading as "gains +2000 power ... for every")
+    if let Some(c) = re!(r"(?i)^for (?:every|each) (.+?), give (.+?) ([+-]\d+) (power|cost) during this (turn|battle)$").captures(s) {
+        let Some(scale) = crate::cond::scale_of(&c[1]) else { return needs("scaled-amount") };
+        let mut v = bonus(&c[2], n(&c[3]), &c[4].to_lowercase(), Some(&c[5]))?;
+        if v.len() != 1 || v[0]["target"] != "chosen" || v[0]["pick"]["max"] != 1 {
+            return needs("scaled-amount");
+        }
+        v[0]["scale"] = scale;
+        return Ok(v);
+    }
     // "give -2000 power during this turn to up to 1 of ...": the same with the target last
     if let Some(c) = re!(r"(?i)^give ([+-]\d+) (power|cost) during this (turn|battle) to (.+)$").captures(s) {
         return bonus(&c[4], n(&c[1]), &c[2].to_lowercase(), Some(&c[3]));

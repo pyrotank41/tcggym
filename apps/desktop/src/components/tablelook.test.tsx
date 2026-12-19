@@ -52,6 +52,13 @@ async function position(legal: Choice[]): Promise<View> {
 const dt = () => ({ dataTransfer: { setData: vi.fn(), effectAllowed: "", dropEffect: "" } });
 beforeEach(() => localStorage.clear());
 
+it("matches the Double DON!! spot, attached strip and bonus to the red card frame", () => {
+  expect(css).toContain("--double-don-red: #d71a2a");
+  expect(css).toMatch(/\.don-double-spot \{[^}]*border: [^;]*var\(--double-don-red\)/);
+  expect(css).toMatch(/\.z-attached-double \{[^}]*background: var\(--double-don-red\)/);
+  expect(css).toMatch(/\.z-double-bonus \{[^}]*background: var\(--double-don-red\)/);
+});
+
 describe("empty zones show nothing (idle) and only a label", () => {
   it("draws no dashed empty-slot outline anywhere while idle, but keeps the zone label and the accessible names", async () => {
     const view = await position([{ type: "end-phase" }]);

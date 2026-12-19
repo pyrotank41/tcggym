@@ -130,14 +130,15 @@ def encode(path):
     return buf.getvalue()
 
 
-def from_originals(folder, wanted):
+def from_originals(folder, wanted, partial=False):
+    """Encode one original per wanted number. `partial`: numbers without an original are left to an earlier package."""
     originals = {}
     for path in folder.iterdir():
         if path.stem in wanted and path.suffix.lower() in (".png", ".jpg", ".jpeg"):
             if path.stem in originals:
                 raise ValueError("Duplicate image " + path.stem)
             originals[path.stem] = path
-    if originals.keys() != wanted:
+    if not partial and originals.keys() != wanted:
         raise ValueError("Missing pictures")
     keys = sorted(originals)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -165,6 +166,16 @@ def from_package(package, wanted):
                 raise ValueError("Picture check failed for " + key)
             images[key] = data
         return images
+
+
+def collect(wanted, images=None, package=None):
+    """The pictures of every wanted number: new originals first, the rest reused from the earlier package."""
+    found = from_originals(images, wanted, partial=package is not None) if images else {}
+    if package:
+        found.update(from_package(package, wanted - found.keys()))
+    if found.keys() != wanted:
+        raise ValueError("Missing pictures")
+    return found
 
 
 def build_pictures(images, version, output, sign):
@@ -201,9 +212,8 @@ def main(argv=None):
         cards.add_argument("--" + opt, required=True, type=Path)
     cards.add_argument("--count", required=True, type=int)
     pictures = sub.add_parser("pictures", help="Build the private, signed pictures package")
-    source = pictures.add_mutually_exclusive_group(required=True)
-    source.add_argument("--images", type=Path, help="Folder of original pictures to encode")
-    source.add_argument("--from-package", type=Path, help="Earlier package whose verified pictures are reused")
+    pictures.add_argument("--images", type=Path, help="Folder of original pictures to encode (with --from-package: only the new or changed ones)")
+    pictures.add_argument("--from-package", type=Path, help="Earlier package whose verified pictures are reused")
     pictures.add_argument("--repo", required=True, type=Path, help="tcggym-onepiece-cards checkout listing the cards")
     pictures.add_argument("--version", required=True)
     pictures.add_argument("--out", required=True, type=Path)
@@ -217,9 +227,10 @@ def main(argv=None):
         return
     if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", args.version):
         parser.error("Use a stable semantic version.")
+    if not args.images and not args.from_package:
+        parser.error("Give --images, --from-package or both.")
     wanted = repo_numbers(card_repo(args.repo))
-    images = from_package(args.from_package, wanted) if args.from_package else from_originals(args.images, wanted)
-    build_pictures(images, args.version, args.out, args.sign)
+    build_pictures(collect(wanted, args.images, args.from_package), args.version, args.out, args.sign)
 
 
 if __name__ == "__main__":

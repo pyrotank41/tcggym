@@ -1471,8 +1471,9 @@ pub enum Cost {
     Mill { count: u32 },
     /// Return this many untired resource cards of the attach pool to the resource deck.
     ReturnActiveResources { amount: i64 },
-    /// Turn the top `count` cards of the damage zone face up (`up`) or face down; each must be in the other state.
-    TurnBuffer { count: u32, up: bool },
+    /// Turn `count` cards at an end of the damage zone (the top, the bottom, or the player's choice of the top or the bottom card)
+    /// face up (`up`) or face down; each must be in the other state (rule 1-3-2-1), and with a choice only such an end is offered.
+    TurnBuffer { count: u32, up: bool, from: BufferEnd },
     /// Return `count` resource cards of your field (the attach pool, tired or not, and cards attached to your units) to the resource
     /// deck, choosing each one (rule 8-3-1-6); with `or_more`, then as many more as you choose (rule 8-3-1-6, "X or more").
     ReturnChosen { count: u32, or_more: bool },
@@ -1512,7 +1513,7 @@ impl Cost {
     }
     /// Does this part ask the player something while it is paid (which cards, or which end)?
     pub fn asks(&self) -> bool {
-        matches!(self, Cost::Discard { .. } | Cost::Choose { .. } | Cost::BufferCards { from: BufferEnd::Either, .. } | Cost::ReturnChosen { .. } | Cost::Either(_) | Cost::DetachChosen { .. })
+        matches!(self, Cost::Discard { .. } | Cost::Choose { .. } | Cost::BufferCards { from: BufferEnd::Either, .. } | Cost::TurnBuffer { from: BufferEnd::Either, .. } | Cost::ReturnChosen { .. } | Cost::Either(_) | Cost::DetachChosen { .. })
     }
     /// The part being paid and its own progress: for alternatives, the chosen one (if any) and the low bits of `sub`.
     pub fn active(&self, sub: u32) -> (&Cost, u32) {

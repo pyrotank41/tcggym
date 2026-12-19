@@ -902,7 +902,8 @@ struct RawCost {
     /// Return this many untired cards of the attach pool to the resource deck.
     #[serde(default)]
     return_active_resources: Option<i64>,
-    /// Turn the top cards of the damage zone face up or down: `{"count": 1, "face_up": true}`.
+    /// Turn cards at an end of the damage zone face up or down: `{"count": 1, "face_up": true}` (the top cards), with
+    /// `"from": "bottom"` the bottom cards, with `"from": "top-or-bottom"` the top or the bottom card, the player's choice (count 1).
     #[serde(default, alias = "turn_life")]
     turn_buffer: Option<RawTurnBufferCost>,
     /// Return resource cards of your field to the resource deck, each chosen: `{"count": 1}`, `{"count": 1, "or_more": true}`.
@@ -929,6 +930,8 @@ struct RawReturnChosenCost {
 struct RawTurnBufferCost {
     count: u32,
     face_up: bool,
+    #[serde(default)]
+    from: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4072,10 +4075,16 @@ fn cost_parts(file: &str, ef: &str, rs: &Ruleset, names: &Names, c: &RawCost) ->
         if rs.damage_zone.is_none() {
             return Err(PackError::new(file, join(&ef, "cost.turn_buffer"), "needs a damage zone in the ruleset"));
         }
-        if t.count == 0 || t.count > 1000 {
-            return Err(PackError::new(file, join(&ef, "cost.turn_buffer.count"), "must be between 1 and 1000"));
+        let from = match t.from.as_deref() {
+            None | Some("top") => BufferEnd::Top,
+            Some("bottom") => BufferEnd::Bottom,
+            Some("top-or-bottom") => BufferEnd::Either,
+            Some(o) => return Err(PackError::new(file, join(&ef, "cost.turn_buffer.from"), format!("unknown end `{o}` (expected top, bottom or top-or-bottom)"))),
+        };
+        if t.count == 0 || t.count > 1000 || (from == BufferEnd::Either && t.count != 1) {
+            return Err(PackError::new(file, join(&ef, "cost.turn_buffer.count"), "must be between 1 and 1000 (exactly 1 with `top-or-bottom`)"));
         }
-        parts.push(Cost::TurnBuffer { count: t.count, up: t.face_up });
+        parts.push(Cost::TurnBuffer { count: t.count, up: t.face_up, from });
     }
     for (k, raw) in c.choose.iter().enumerate() {
         let cf = format!("{ef}.cost.choose[{k}]");

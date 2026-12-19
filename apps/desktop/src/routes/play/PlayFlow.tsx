@@ -5,8 +5,9 @@ import { useAccount, useGame, useLibrary, useProfile, useServices, useSettings }
 import { PLAY_MODE_INFO, type PlayModeId } from "../../app/nav.ts";
 import { ComingSoon } from "../../components/ComingSoon.tsx";
 import { DeckViewer } from "../../components/DeckViewer.tsx";
+import { ImportDeckSheet } from "../../components/deck/ImportDeck.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
-import { deckWarnings, leaderOf, shortDeckName } from "../../lib/decks.ts";
+import { deckCode, deckWarnings, leaderOf, shortDeckName } from "../../lib/decks.ts";
 import { formatChoices, formatRules, isBetaFormat, today } from "../../lib/formats.ts";
 import { localId } from "../../lib/localId.ts";
 import { listingText } from "../../lib/listing.ts";
@@ -89,7 +90,7 @@ export function DeckList({ rows, selected, formatName, onPick, onView, label, te
             aria-pressed={selected === row.deck.id} aria-describedby={undefined}
             onClick={() => { if (!blocked) onPick(row); }}>
             <strong>{deckLabel(row)}</strong>
-            <span className="text-muted">{row.leader ? row.leader.name : row.ready ? "Ready-made" : "Your deck"}{row.ready && row.leader ? " · Ready-made" : ""}</span>
+            <span className="text-muted">{row.leader ? row.leader.name : row.ready ? "Ready-made" : "Your deck"}{row.ready && row.leader ? " · Ready-made" : ""}{row.ready && deckCode(row.deck.name) ? ` · ${deckCode(row.deck.name)}` : ""}</span>
             {blocked && <span className="play-blocked">{tip}</span>}
           </button>
           {onView && <button type="button" className="play-view" onClick={() => onView(row)} aria-label={`View cards of ${deckLabel(row)}`}>View cards</button>}
@@ -158,6 +159,8 @@ function Flow({ mode, pack }: { mode: PlayModeId; pack: PackInfo }) {
     groups.all.some((c) => c.id === remembered?.format) ? remembered!.format : undefined);
   const [deckId, setDeckId] = useState<string | undefined>(remembered?.deckId);
   const [viewing, setViewing] = useState<DeckRow | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [imported, setImported] = useState<string | null>(null);
   // Joining a room whose format the deck isn't allowed in: the room's format is locked until a deck is picked.
   const [locked, setLocked] = useState<{ format: string; code: string } | null>(null);
   const [moreFormats, setMoreFormats] = useState(() => groups.more.some((c) => c.id === format));
@@ -226,11 +229,17 @@ function Flow({ mode, pack }: { mode: PlayModeId; pack: PackInfo }) {
         {!rules?.rules && !rules?.error && <p role="status" className="text-muted">Checking decks…</p>}
         <ErrorNote message={rules?.error ?? null} />
         <DeckList rows={rows} selected={selectedDeck} formatName={formatName} label="Your deck" onPick={pickDeck} onView={setViewing} />
+        <div className="play-import">
+          <Button disabled={!rules?.rules} onClick={() => { setImported(null); setImporting(true); }}>Import a deck</Button>
+          {imported && <span role="status" className="text-sm text-muted">Saved {imported}. It's in the list above.</span>}
+        </div>
       </section>}
       {step === 3 && <OpponentStep mode={mode} pack={pack} format={format} formatName={formatName} mine={fixed ? undefined : mine}
         rows={rows} onView={setViewing} joinCode={locked?.code}
         onDeckNotAllowed={(roomFormat, code) => { setFormat(roomFormat); setLocked({ format: roomFormat, code }); go(2); }} />}
     </div>
+    {importing && rules?.rules && <ImportDeckSheet pack={pack} rules={rules.rules} onClose={() => setImporting(false)}
+      onSaved={(deck) => { setImporting(false); setImported(deck.name); setDeckId(deck.id); }} />}
     {viewing && <DeckViewer pack={pack} deck={viewing.deck} rules={rules?.rules && formatRules(pack, rules.rules, format)} formatLabel={formatName}
       others={rows.map((r) => r.deck)} readyMade={viewing.ready} onClose={() => setViewing(null)}
       onEdit={() => { setViewing(null); void nav({ to: "/hub", search: { tab: "decks" } }); }}

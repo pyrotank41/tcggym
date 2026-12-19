@@ -1,7 +1,7 @@
 import { FAKE_PACK, type CardInfo, type DeckRulesInfo, type LocalDeck } from "@tcggym/engine-client";
 import { formatRules } from "./formats.ts";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_FILTERS, addBlockReason, deckCards, deckProgress, deckNameProblem, deckWarnings, exportDeck, filterCards, parseDeck, shortDeckName, sortDeckEntries, swapLeader, withFixed } from "./decks.ts";
+import { DEFAULT_FILTERS, addBlockReason, deckCards, deckCode, deckProgress, deckNameProblem, deckTextProblems, deckWarnings, exportDeck, filterCards, parseDeck, readDeckText, shortDeckName, sortDeckEntries, swapLeader, withFixed } from "./decks.ts";
 
 const card = (id: string, patch: Partial<CardInfo> = {}): CardInfo => ({
   ...FAKE_PACK.cards[0]!, id, name: "Night Guide", kind: "character", text: "[Trigger] Draw a card.", colors: ["purple"],
@@ -85,10 +85,11 @@ describe("plain text deck lists", () => {
   });
 
   it("refuses unknown, malformed, zero and overflowing lines", () => {
-    expect(() => parseDeck("1xNOPE", cards)).toThrow(/unknown card/);
-    expect(() => parseDeck("A-2 x 4", cards)).toThrow(/format/);
-    expect(() => parseDeck("0xA-2", cards)).toThrow(/Invalid count/);
-    expect(() => parseDeck("1000xA-2\n2xA-2", cards)).toThrow(/Invalid count/);
+    expect(() => parseDeck("1xNOPE", cards)).toThrow("Line 1: NOPE isn't a card we know. Check the card number.");
+    expect(() => parseDeck("A-2 x 4", cards)).toThrow("Line 1 needs the count first, like 4xA-2.");
+    expect(() => parseDeck("0xA-2", cards)).toThrow("Line 1 has a count that can't be right.");
+    expect(() => parseDeck("1000xA-2\n2xA-2", cards)).toThrow("Line 2 has a count that can't be right.");
+    expect(() => parseDeck("", cards)).toThrow("Paste a deck list with at least one card.");
   });
 });
 
@@ -156,6 +157,9 @@ describe("deck names", () => {
     expect(shortDeckName(long)).toBe("Test starter");
     expect(deckNameProblem(shortDeckName("y".repeat(200)))).toBeNull();
     expect(deckNameProblem(shortDeckName("(odd)"))).toBeNull();
+    expect(shortDeckName("Straw Hat Crew [ST-01]")).toBe("Straw Hat Crew");
+    expect(deckCode("Straw Hat Crew [ST-01]")).toBe("ST-01");
+    expect(deckCode("Test red (crew)")).toBeUndefined();
   });
   it("counts the size warning like the header: no Leader, no fixed cards", () => {
     const d = { id: "local-t", name: "n", cards: withFixed([["A-1", 1], ["A-2", 1]], rules) };
@@ -178,7 +182,7 @@ describe("a format's resource variant (for example a Double DON!! card)", () => 
   it("is never listed, parsed or added: the format adds it, a deck list never names it", () => {
     expect(deckCards(withVariant.cards).map((c) => c.id)).not.toContain("TX-DOUBLE");
     expect(deckCards(cards)).toBe(cards);
-    expect(() => parseDeck("1xTX-DOUBLE", withVariant.cards)).toThrow(/unknown card/);
+    expect(() => parseDeck("1xTX-DOUBLE", withVariant.cards)).toThrow(/isn't a card we know/);
     expect(addBlockReason(withVariant, rules, deck([["A-1", 1], ["A-6", 1]]), variant)).toMatch(/added by its format/);
     expect(deckWarnings(withVariant, rules, deck([["A-1", 1], ["A-6", 1], ["A-2", 2], ["TX-DOUBLE", 1]]))).toContain(
       "Test Double is added by its format. Deck lists never include it.");
@@ -186,5 +190,81 @@ describe("a format's resource variant (for example a Double DON!! card)", () => 
 
   it("leaves the fixed resource cards of a new deck alone", () => {
     expect(withFixed([["A-1", 1]], rules)).toEqual([["A-1", 1], ["A-6", 1]]);
+  });
+});
+
+describe("community deck text (OPTCG Sim and deck sites)", () => {
+  // Invented examples in the shapes players paste: these are not real deck lists.
+  const op = (id: string, patch: Partial<CardInfo> = {}) => card(id, { name: `Card ${id}`, colors: ["red"], ...patch });
+  const catalog = [
+    op("OP01-001", { kind: "leader", stats: {} }), op("OP01-016"), op("OP01-025"), op("ST01-012"), op("P-001"), op("EB01-003"),
+    op("OP05-060_p1", { name: "Separate art" }), op("OP05-060"),
+    card("DON", { name: "DON!!", kind: "don", colors: [], stats: {} }),
+  ];
+  const fixed: [string, number][] = [["DON", 10]];
+  const rulesWithDon: DeckRulesInfo = { ...rules, fixed_cards: fixed };
+
+  it("reads the OPTCG Sim export exactly and writes it back byte for byte", () => {
+    const sim = "1xOP01-001\n4xOP01-016\n4xOP01-025\n2xST01-012\n1xP-001\n3xEB01-003";
+    const read = readDeckText(sim, catalog);
+    expect(deckTextProblems(read)).toEqual([]);
+    expect(read.cards).toEqual([["OP01-001", 1], ["OP01-016", 4], ["OP01-025", 4], ["ST01-012", 2], ["P-001", 1], ["EB01-003", 3]]);
+    const deck: LocalDeck = { id: "d", name: "Sim", cards: withFixed(read.cards, rulesWithDon) };
+    expect(exportDeck(deck, fixed, "OP01-001")).toBe(sim);
+  });
+
+  it("puts the Leader first and leaves out DON!! when exporting", () => {
+    const deck: LocalDeck = { id: "d", name: "x", cards: [["OP01-016", 4], ["DON", 10], ["OP01-001", 1], ["P-001", 2]] };
+    expect(exportDeck(deck, fixed, "OP01-001")).toBe("1xOP01-001\n4xOP01-016\n2xP-001");
+  });
+
+  it("accepts Windows line endings, separators, letter case, names and a byte-order mark", () => {
+    const pasted = "\uFEFF1x op01-001\r\n4 X OP01-016\r\n4×OP01-025\r\n2 * st01-012\r\n1 p-001\r\n\r\n3xEB01-003 Some name\r\n";
+    expect(readDeckText(pasted, catalog).cards).toEqual([["OP01-001", 1], ["OP01-016", 4], ["OP01-025", 4], ["ST01-012", 2], ["P-001", 1], ["EB01-003", 3]]);
+    expect(readDeckText("4 Some Card Name OP01-016\n1 Leader Name (OP01-001)", catalog).cards).toEqual([["OP01-016", 4], ["OP01-001", 1]]);
+    expect(readDeckText("1xOP01-001\r4xOP01-016", catalog).cards).toEqual([["OP01-001", 1], ["OP01-016", 4]]);
+  });
+
+  it("maps alternate art to the regular card unless the catalog has the art as its own card", () => {
+    const read = readDeckText("1xOP01-001_p1\n2xOP01-016_P2\n2xOP01-016\n1xST01-012_r1\n4xOP05-060_p1", catalog);
+    expect(read.cards).toEqual([["OP01-001", 1], ["OP01-016", 4], ["ST01-012", 1], ["OP05-060_p1", 4]]);
+    expect(read.renamed).toEqual([{ from: "OP01-001_p1", to: "OP01-001" }, { from: "OP01-016_P2", to: "OP01-016" }, { from: "ST01-012_r1", to: "ST01-012" }]);
+  });
+
+  it("skips comments, headings and DON!! lines, and takes a first or last plain line as the name", () => {
+    const site = "// exported from a deck site\nRed Test Deck\nLeader\n1xOP01-001\nCharacters (8)\n4xOP01-016\n4xOP01-025\n# events\nEvents: 0\n10xDON\n10 DON!!";
+    const read = readDeckText(site, catalog, fixed);
+    expect(deckTextProblems(read)).toEqual([]);
+    expect(read.name).toBe("Red Test Deck");
+    expect(read.cards).toEqual([["OP01-001", 1], ["OP01-016", 4], ["OP01-025", 4]]);
+    expect(readDeckText("1xOP01-001\n4xOP01-016\nName: Trailing name", catalog).name).toBe("Trailing name");
+    expect(readDeckText("1xOP01-001", catalog).name).toBeUndefined();
+  });
+
+  it("reports every problem in plain words, with line numbers", () => {
+    const read = readDeckText("My deck\n1xOP01-001\n4xOP99-999\nsomething odd\n4 Unknown Name OP98-001\nOP01-016 x4\n0xOP01-025", catalog);
+    expect(deckTextProblems(read)).toEqual([
+      "Line 3: OP99-999 isn't a card we know. Check the card number.",
+      "Line 5: OP98-001 isn't a card we know. Check the card number.",
+      "Line 4 isn't a card line. Use one card per line, like 4xOP99-001.",
+      "Line 6 needs the count first, like 4xOP01-016.",
+      "Line 7 has a count that can't be right.",
+    ]);
+    expect(read.name).toBe("My deck");
+    expect(deckTextProblems(readDeckText("1xOP01-001\n(op01-016) x4", catalog))).toEqual(["Line 2 needs the count first, like 4xOP01-016."]);
+  });
+
+  it("round-trips every deck: export, then import, gives the same cards", () => {
+    const decks: [string, number][][] = [
+      [["OP01-001", 1], ["OP01-016", 4], ["P-001", 4], ["EB01-003", 2]],
+      [["OP01-001", 1], ["OP05-060_p1", 4], ["ST01-012", 1]],
+    ];
+    for (const cards of decks) {
+      const deck: LocalDeck = { id: "d", name: "Round trip", cards: withFixed(cards, rulesWithDon) };
+      const text = exportDeck(deck, fixed, "OP01-001");
+      expect(withFixed(parseDeck(text, catalog), rulesWithDon)).toEqual(deck.cards);
+      // Windows clipboards turn line feeds into CRLF: still the same deck.
+      expect(withFixed(parseDeck(text.replace(/\n/g, "\r\n") + "\r\n", catalog), rulesWithDon)).toEqual(deck.cards);
+    }
   });
 });

@@ -1643,8 +1643,11 @@ impl State {
                             && e.stage == 3
                             && e.sub == 0
                             && options == [Opt::Yes, Opt::No]
-                            && matches!(cost_part(e), Some(Cost::BufferCards { from: BufferEnd::Either, to, .. })
-                                if options == top_or_bottom_options(&ctx, p.player, *to))
+                            && match cost_part(e) {
+                                Some(Cost::BufferCards { from: BufferEnd::Either, to, .. }) => options == top_or_bottom_options(&ctx, p.player, *to),
+                                Some(Cost::TurnBuffer { from: BufferEnd::Either, up, .. }) => options == crate::state::turn_end_options(&ctx, p.player, *up),
+                                _ => false,
+                            }
                     }),
                     Purpose::ChooseOne => top_effect.is_some_and(|e| {
                         e.stage == 2

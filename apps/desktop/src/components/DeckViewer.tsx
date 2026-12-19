@@ -1,9 +1,12 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { DeckRulesInfo, LocalDeck, PackInfo } from "@tcggym/engine-client";
 import { Sheet } from "./Sheet.tsx";
 import { Button } from "./Ui.tsx";
 import { CardFace } from "./CardFace.tsx";
-import { deckWarnings, leaderOf, sortDeckEntries } from "../lib/decks.ts";
+import { deckWarnings, exportDeck, leaderOf, shortDeckName, sortDeckEntries } from "../lib/decks.ts";
+import { localId } from "../lib/localId.ts";
+import { useServices } from "../app/context.tsx";
+import { copyText } from "./deck/ImportDeck.tsx";
 import "./deck-viewer.css";
 
 const totals = (deck: LocalDeck) => {
@@ -30,12 +33,15 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
   formatLabel?: string;
   /** Other decks the player may see (their own + ready-made) to compare against the same leader. */
   others: LocalDeck[];
-  /** True for a ready-made deck: no "Edit in Decks" button. */
+  /** True for a ready-made deck: no "Edit in Decks" button; "Copy to your decks" instead. */
   readyMade?: boolean;
   onClose: () => void;
   onUse?: () => void;
   onEdit?: () => void;
 }) {
+  const { profile } = useServices();
+  const [status, setStatus] = useState<string | null>(null);
+  const [manual, setManual] = useState<string | null>(null);
   const byId = useMemo(() => new Map(pack.cards.map((c) => [c.id, c])), [pack]);
   const leader = rules ? leaderOf(deck, byId, rules) : undefined;
   const count = deck.cards.reduce((sum, [id, n]) => sum + (id === leader?.id ? 0 : n), 0);
@@ -51,7 +57,21 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
   const nameOf = (id: string) => byId.get(id)?.name ?? id;
   const diffText = diff.map((d) => `${d.change > 0 ? "+" : "−"}${Math.abs(d.change)} ${nameOf(d.id)}`).join(", ");
 
+  const copyDeck = async () => {
+    if (!rules) return;
+    const text = exportDeck(deck, rules.fixed_cards, leader?.id);
+    if (await copyText(text)) { setManual(null); setStatus("Deck copied. Paste it into OPTCG Sim or a deck site."); }
+    else { setManual(text); setStatus("Couldn't reach the clipboard. Select the list below and copy it."); }
+  };
+  const copyToMine = () => {
+    const copy = { id: `local-${localId()}`, name: shortDeckName(deck.name), cards: deck.cards };
+    profile.getState().putDeck(pack.game, copy);
+    setStatus(`Saved a copy as "${copy.name}" in your decks. Edit it in Decks.`);
+  };
+
   return <Sheet wide title={deck.name} onClose={onClose} actions={<>
+    <Button disabled={!rules} onClick={() => void copyDeck()}>Copy deck</Button>
+    {readyMade && <Button onClick={copyToMine}>Copy to your decks</Button>}
     {onEdit && !readyMade && <Button onClick={onEdit}>Edit in Decks</Button>}
     <Button onClick={onClose}>Close</Button>
     {onUse && <Button kind="primary" onClick={onUse}>Use this deck</Button>}
@@ -67,6 +87,8 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
         <ul>{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
       </>}
     </div>}
+    {status && <p role="status" className="deck-viewer-diff">{status}</p>}
+    {manual && <textarea aria-label="Deck list" className="hub-field" rows={4} readOnly value={manual} onFocus={(e) => e.target.select()} />}
     {other && <p data-testid="deck-viewer-diff" className="deck-viewer-diff">
       {diff.length === 0 ? `Same cards as ${other.name}` : `Compared with ${other.name}: This one has ${diffText}`}
     </p>}

@@ -234,26 +234,126 @@ export function deckCards(cards: CardInfo[]): CardInfo[] {
   return cards.some((card) => card.supplied_by) ? cards.filter((card) => !card.supplied_by) : cards;
 }
 
-export function parseDeck(text: string, catalog: CardInfo[]): [string, number][] {
-  const ids = new Map(deckCards(catalog).map((card) => [card.id.toUpperCase(), card.id]));
-  const result = new Map<string, number>();
-  for (const [line, raw] of text.split(/\r?\n/).entries()) {
-    if (!raw.trim()) continue;
-    const match = /^(\d+)(?:\s*[xX×]\s*|\s+)(\S+)$/.exec(raw.trim());
-    if (!match) throw new Error(`Line ${line + 1} must use the format 4xCARD-ID or 4 CARD-ID.`);
-    const id = ids.get(match[2]!.toUpperCase());
-    if (!id) throw new Error(`Line ${line + 1} names an unknown card.`);
-    const total = (result.get(id) ?? 0) + Number(match[1]);
-    if (Number(match[1]) < 1 || !Number.isSafeInteger(total) || total > 1000) throw new Error(`Invalid count on line ${line + 1}.`);
-    result.set(id, total);
-  }
-  if (!result.size) throw new Error("Paste at least one card.");
-  return [...result];
+/**
+ * A deck list in the community text format that OPTCG Sim and deck sites use: one card per line, count first
+ * ("4xOP01-016"). Reading is tolerant so lists pasted from anywhere work:
+ * - "4xID", "4 x ID", "4×ID", "4*ID" and "4 ID"; card numbers in any letter case;
+ * - a card name between the count and the number ("4 Sailor OP01-016") or after it ("4xOP01-016 Sailor");
+ * - alternate-art numbers ("OP01-001_p1") become the regular card when the catalog has no separate entry;
+ * - Windows or old Mac line endings, a byte-order mark, blank lines, comments ("#", "//", ";"), section headings
+ *   ("Leader", "Characters (32)") and DON!! lines: `fixed` cards (the rules add them) are skipped;
+ * - one plain line at the very start or end is the deck's name.
+ * Problems are collected per line, never thrown, so the player sees all of them at once.
+ */
+export interface DeckText {
+  /** The cards read, merged by card number, in list order. */
+  cards: [string, number][];
+  /** A name line from the list, if it had one. */
+  name?: string;
+  /** Card numbers the catalog doesn't know. */
+  unknown: { line: number; id: string }[];
+  /** Lines that aren't a card, a comment, a heading or the name. */
+  unreadable: { line: number; text: string; reason: string }[];
+  /** Alternate-art numbers read as the regular card. */
+  renamed: { from: string; to: string }[];
 }
 
-export function exportDeck(deck: LocalDeck, fixed: [string, number][] = []) {
+const COMMENT = /^(#|\/\/|;|--)/;
+const HEADING = /^(leaders?|characters?|events?|stages?|main(\s*deck)?|deck( ?list)?|side ?deck|don!*( deck)?|counters?|triggers?)\s*[:\-–]?\s*(\(?\d+\)?)?\s*:?$/i;
+const NAME_PREFIX = /^(deck\s*name|name|deck|title)\s*[:\-–]\s*/i;
+const ALT_ART = /_[a-z]+\d*$/i;
+
+export function readDeckText(text: string, catalog: CardInfo[], fixed: [string, number][] = []): DeckText {
+  const added = new Set(fixed.map(([id]) => id));
+  const ids = new Map(deckCards(catalog).map((card) => [card.id.toUpperCase(), card.id]));
+  const counts = new Map<string, number>();
+  const result: DeckText = { cards: [], unknown: [], unreadable: [], renamed: [] };
+  const renamed = new Map<string, string>();
+  const resolve = (token: string): string | undefined => {
+    const clean = token.replace(/^[[(]+|[\]),.;]+$/g, "").toUpperCase();
+    const exact = ids.get(clean) ?? ids.get(clean.replace(/!+$/, ""));
+    if (exact) return exact;
+    const base = ids.get(clean.replace(ALT_ART, ""));
+    if (base && ALT_ART.test(clean)) renamed.set(token.replace(/^[[(]+|[\]),.;]+$/g, ""), base);
+    return base;
+  };
+  const isDon = (token: string) => /^DON!*$/i.test(token.replace(/[\]),.;]+$/, ""));
+  const lines = text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/).map((raw) => raw.replace(/[\u00A0\t]/g, " ").trim());
+  const filled = lines.flatMap((line, i) => line && !COMMENT.test(line) && !HEADING.test(line) ? [i] : []);
+  const [first, last] = [filled[0], filled[filled.length - 1]];
+  let nameLine: string | undefined;
+  for (const [i, line] of lines.entries()) {
+    const number = i + 1;
+    if (!line || COMMENT.test(line) || HEADING.test(line)) continue;
+    const match = /^(\d+)\s*(?:[xX×*]\s*)?(\S+)(.*)$/.exec(line);
+    if (match) {
+      const count = Number(match[1]);
+      const rest = match[3]!.trim().split(/\s+/).filter(Boolean);
+      const tokens = [match[2]!, ...rest.slice(-1)];
+      let id: string | undefined;
+      for (const token of tokens) if ((id = resolve(token))) break;
+      if (id && added.has(id)) continue;
+      if (!id) {
+        if (tokens.some(isDon)) continue;
+        // Report the token that looks most like a card number: the last word when the first is a name.
+        const guess = !/\d/.test(match[2]!) && rest.length ? rest[rest.length - 1]! : match[2]!;
+        result.unknown.push({ line: number, id: guess.replace(/^[[(]+|[\]),.;]+$/g, "") });
+        continue;
+      }
+      const total = (counts.get(id) ?? 0) + count;
+      if (count < 1 || !Number.isSafeInteger(total) || total > 1000) {
+        result.unreadable.push({ line: number, text: line, reason: `Line ${number} has a count that can't be right.` });
+        continue;
+      }
+      counts.set(id, total);
+      continue;
+    }
+    // A known card number without a count in front: say how to write it.
+    const named = line.split(/\s+/).map((token) => ids.get(token.replace(/^[[(]+|[\]),.;]+$/g, "").toUpperCase())).find(Boolean);
+    if (named) {
+      result.unreadable.push({ line: number, text: line, reason: `Line ${number} needs the count first, like 4x${named}.` });
+      continue;
+    }
+    if (nameLine === undefined && (i === first || i === last)) {
+      nameLine = line.replace(NAME_PREFIX, "").trim();
+      continue;
+    }
+    result.unreadable.push({ line: number, text: line, reason: `Line ${number} isn't a card line. Use one card per line, like 4xOP99-001.` });
+  }
+  result.cards = [...counts];
+  if (nameLine) result.name = [...nameLine.replace(CONTROL, " ")].slice(0, DECK_NAME_MAX).join("").trim() || undefined;
+  result.renamed = [...renamed].map(([from, to]) => ({ from, to }));
+  return result;
+}
+
+/** The plain-words problems that stop a list from being imported (unknown cards, unreadable lines, nothing to read). */
+export function deckTextProblems(read: DeckText): string[] {
+  return [
+    ...read.unknown.map(({ line, id }) => `Line ${line}: ${id} isn't a card we know. Check the card number.`),
+    ...read.unreadable.map(({ reason }) => reason),
+    ...(read.cards.length || read.unknown.length || read.unreadable.length ? [] : ["Paste a deck list with at least one card."]),
+  ];
+}
+
+/** Reads a deck list, throwing the first problem (the editor's Import text). */
+export function parseDeck(text: string, catalog: CardInfo[], fixed: [string, number][] = []): [string, number][] {
+  const read = readDeckText(text, catalog, fixed);
+  const problem = deckTextProblems(read)[0];
+  if (problem) throw new Error(problem);
+  return read.cards;
+}
+
+/**
+ * The deck in the format OPTCG Sim imports and exports: "NxCARD-ID" lines, the Leader first, no DON!! or other cards the
+ * rules add, joined with line feeds. Reading accepts Windows line endings too, so a list survives any clipboard.
+ */
+export function exportDeck(deck: LocalDeck, fixed: [string, number][] = [], leaderId?: string) {
   const omitted = new Set(fixed.map(([id]) => id));
-  return deck.cards.filter(([id]) => !omitted.has(id)).map(([id, count]) => `${count}x${id}`).join("\n");
+  const merged = new Map<string, number>();
+  for (const [id, count] of deck.cards) if (!omitted.has(id) && count > 0) merged.set(id, (merged.get(id) ?? 0) + count);
+  const entries = [...merged];
+  const ordered = leaderId && merged.has(leaderId) ? [...entries.filter(([id]) => id === leaderId), ...entries.filter(([id]) => id !== leaderId)] : entries;
+  return ordered.map(([id, count]) => `${count}x${id}`).join("\n");
 }
 
 export function withFixed(cards: [string, number][], rules: DeckRulesInfo): [string, number][] {
@@ -285,6 +385,8 @@ export function deckNameProblem(name: string): string | null {
   CONTROL.lastIndex = 0;
   return null;
 }
+/** A ready-made deck's product code, written at the end of its name in brackets: "Straw Hat Crew [ST-01]" gives "ST-01". */
+export const deckCode = (name: string) => /\[([A-Za-z0-9-]+)\]\s*$/.exec(name)?.[1];
 /** A short valid name from a long one (for example a ready-made deck's description): drops "(...)" notes and trims to fit. */
 export function shortDeckName(name: string): string {
   const clean = name.replace(CONTROL, " ").replace(/\s*[([].*$/, "").replace(/\s+/g, " ").trim() || name.replace(CONTROL, " ").replace(/\s+/g, " ").trim() || "New deck";

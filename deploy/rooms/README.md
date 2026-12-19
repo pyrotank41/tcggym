@@ -56,6 +56,8 @@ To add a card release:
 
 Deploy the room server with a new card release before publishing that release's feed. Otherwise players who update first can't create online rooms until the server has it.
 
+The referee checks each card release's `min_engine` against its own version and won't start if one is newer. Build the image from that app version or later: card list 1.1.0 needs 0.3.2. The beta referee loads the same card releases, so rebuild it the same way before the feed goes out.
+
 Beta card releases (`<version>-beta.N`) work the same way; add them only while their beta rules are offered. `TCGGYM_ROOM_PACKS` still accepts unpacked rules releases for operators; card data never goes there, and a community card source is never on the server.
 
 The `room_catalog` volume that held the earlier private catalog is no longer mounted. Detach it, but keep it until older rooms and replay records made with it have been checked against the public 1.0.0 card data (they should match exactly). Never put pictures or credentials in the build context.

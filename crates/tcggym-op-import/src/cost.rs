@@ -180,6 +180,12 @@ fn part(p: &str) -> R<Part> {
         let up = c[2].eq_ignore_ascii_case("up");
         return quiet("turn_life", json!({"count": c[1].parse::<i64>().unwrap(), "face_up": up}), vec!["life"], vec![]);
     }
+    // "turn 1 card from the top or bottom of your Life cards face-down": the player picks the end, and only an end whose card is in
+    // the other state can be picked (rule 1-3-2-1); with neither, the cost cannot be paid
+    if let Some(c) = re!(r"(?i)^turn 1 card from the top or bottom of your life cards face-(up|down)$").captures(p) {
+        let up = c[1].eq_ignore_ascii_case("up");
+        return quiet("turn_life", json!({"count": 1, "face_up": up, "from": "top-or-bottom"}), vec!["life"], vec![]);
+    }
     if let Some(c) = re!(r"(?i)^turn (\d+) of your face-up life cards face-down$").captures(p) {
         let mut m = Map::new();
         m.insert("block".into(), json!("turn-face"));

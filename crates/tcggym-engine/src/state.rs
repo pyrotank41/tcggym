@@ -487,6 +487,8 @@ impl CostCursor {
 pub(crate) enum CostStep {
     Ask(Prompt),
     TakeBuffer { to: usize, bottom: bool },
+    /// Turn the top (or the bottom) card of the damage zone face up or down: the only end that can be turned.
+    TurnBuffer { up: bool, bottom: bool },
     PlaceLast(Handle),
     ReturnFinished(u32),
     Next,
@@ -3441,10 +3443,15 @@ impl State {
                 self.resources_returned(p, (*amount - n) as u32, first);
                 self.note_resource_pick(p, p, PickKind::Return, candidates, taken);
             }
-            Cost::TurnBuffer { count, up } => {
+            // the player's choice of end is asked (`cost_step`)
+            Cost::TurnBuffer { from: BufferEnd::Either, .. } => {}
+            Cost::TurnBuffer { count, up, from } => {
                 crate::cov::hit(if *up { "cost-turn-life-up" } else { "cost-turn-life-down" });
                 if let Some(dz) = self.game.0.ruleset.damage_zone {
-                    for index in 0..(*count as usize).min(self.players[p].zones[dz].len()) {
+                    let len = self.players[p].zones[dz].len();
+                    let n = (*count as usize).min(len);
+                    let range = if *from == BufferEnd::Bottom { len - n..len } else { 0..n };
+                    for index in range {
                         self.set_card_face(p, dz, index, *up);
                     }
                 }
@@ -5926,6 +5933,11 @@ impl State {
                 cursor.sub += 1;
                 self.update_cost_cursor(task_index, cursor);
             }
+            CostStep::TurnBuffer { up, bottom } => {
+                self.turn_buffer_end(player, up, bottom);
+                cursor.sub += 1;
+                self.update_cost_cursor(task_index, cursor);
+            }
             CostStep::PlaceLast(card) => {
                 self.place_at_bottom(player, card);
                 cursor.next();
@@ -6039,6 +6051,10 @@ impl State {
             (Purpose::TopOrBottom, choice, Cost::BufferCards { to, .. }) => {
                 crate::cov::hit(if choice == Opt::Yes { "cost-life-top" } else { "cost-life-bottom" });
                 self.take_buffer_with_reveal(player, choice == Opt::No, *to, true);
+                cursor.sub += 1;
+            }
+            (Purpose::TopOrBottom, choice, Cost::TurnBuffer { up, .. }) => {
+                self.turn_buffer_end(player, *up, choice == Opt::No);
                 cursor.sub += 1;
             }
             (Purpose::BottomOrder, Opt::Card(handle), Cost::Choose { .. }) => {
@@ -6383,6 +6399,22 @@ impl State {
                 if let Task::ClearReveals(cards) = task {
                     cards.retain(|&card| card != handle);
                 }
+            }
+        }
+    }
+
+    /// Turn the top (or the bottom) card of `p`'s damage zone face up or down, as a cost part.
+    fn turn_buffer_end(&mut self, p: usize, up: bool, bottom: bool) {
+        crate::cov::hit(match (up, bottom) {
+            (true, false) => "cost-turn-life-top-up",
+            (true, true) => "cost-turn-life-bottom-up",
+            (false, false) => "cost-turn-life-top-down",
+            (false, true) => "cost-turn-life-bottom-down",
+        });
+        if let Some(dz) = self.game.0.ruleset.damage_zone {
+            let len = self.players[p].zones[dz].len();
+            if len > 0 {
+                self.set_card_face(p, dz, if bottom { len - 1 } else { 0 }, up);
             }
         }
     }
@@ -9170,6 +9202,14 @@ pub(crate) fn cost_step(ctx: &Ctx, player: usize, source: Handle, cost: &Cost, c
                 _ => ask(Purpose::TopOrBottom, options, false),
             }
         }
+        Cost::TurnBuffer { up, from: BufferEnd::Either, .. } if progress == 0 => {
+            let options = turn_end_options(ctx, player, *up);
+            match options.as_slice() {
+                [] => CostStep::Failed,
+                [choice] => CostStep::TurnBuffer { up: *up, bottom: *choice == Opt::No },
+                _ => ask(Purpose::TopOrBottom, options, false),
+            }
+        }
         Cost::ReturnChosen { count, or_more } => {
             let mut options = return_options(ctx, player, false);
             if progress < *count {
@@ -9249,10 +9289,15 @@ pub(crate) fn can_pay_cost_in(ctx: &Ctx, p: usize, cost: &Cost, source: Option<H
                 _ => false,
             }
         }
-        Cost::TurnBuffer { count, up } => ctx.game.ruleset.damage_zone.is_some_and(|dz| {
+        Cost::TurnBuffer { count, up, from } => ctx.game.ruleset.damage_zone.is_some_and(|dz| {
             let z = &ctx.players[p].zones[dz];
-            // rule 1-3-2-1: a card already in that state cannot be turned, so the top cards must all be in the other state
-            z.len() as u64 >= *count as u64 && z.iter().take(*count as usize).all(|c| c.face_up != *up)
+            // rule 1-3-2-1: a card already in that state cannot be turned, so the cards at that end must all be in the other state
+            z.len() as u64 >= *count as u64
+                && match from {
+                    BufferEnd::Top => z.iter().take(*count as usize).all(|c| c.face_up != *up),
+                    BufferEnd::Bottom => z.iter().rev().take(*count as usize).all(|c| c.face_up != *up),
+                    BufferEnd::Either => !turn_end_options(ctx, p, *up).is_empty(),
+                }
         }),
         Cost::Multi(v) => v.iter().all(|c| can_pay_cost_in(ctx, p, c, source)),
         Cost::Either(v) => v.iter().any(|c| can_pay_cost_in(ctx, p, c, source)),
@@ -9439,6 +9484,21 @@ pub(crate) fn top_or_bottom_options(ctx: &Ctx, p: usize, to: usize) -> Vec<Opt> 
         options.push(Opt::Yes);
     }
     if zone.len() > 1 && zone.last().is_some_and(|card| !ctx.redirects_buffer_hand_move(p, dz, to, card)) {
+        options.push(Opt::No);
+    }
+    options
+}
+
+/// The options of the top-or-bottom question of a cost that turns one damage-zone card face up (`up`) or face down: `Yes` is the top
+/// card, `No` the bottom card, each only when that card is in the other state (rule 1-3-2-1); one option when the zone holds one card.
+pub(crate) fn turn_end_options(ctx: &Ctx, p: usize, up: bool) -> Vec<Opt> {
+    let Some(dz) = ctx.game.ruleset.damage_zone else { return Vec::new() };
+    let zone = &ctx.players[p].zones[dz];
+    let mut options = Vec::new();
+    if zone.first().is_some_and(|card| card.face_up != up) {
+        options.push(Opt::Yes);
+    }
+    if zone.len() > 1 && zone.last().is_some_and(|card| card.face_up != up) {
         options.push(Opt::No);
     }
     options

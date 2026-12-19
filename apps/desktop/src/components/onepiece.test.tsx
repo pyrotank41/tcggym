@@ -1,11 +1,12 @@
 import testDon from "../../../../tests/fixtures/onepiece/test-cards/cards/test/TC-DON.json";
 import { tide } from "../prints/tide.ts";
-import { screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FAKE_PACK, FakeClient, type Choice, type PackInfo, type PackSource, type PrivatePackListing, type View } from "@tcggym/engine-client";
 import { describe, expect, it, vi } from "vitest";
 import { PreviewContext } from "./Preview.tsx";
 import { Table } from "./Table.tsx";
+import { DonPrint } from "./DonFront.tsx";
 import { TurnLine } from "./Banner.tsx";
 import { PromptPanel } from "./PromptPanel.tsx";
 import { boardPromptChoices } from "../lib/reach.ts";
@@ -236,6 +237,24 @@ describe("giving a ready DON to the Leader on a later turn", () => {
       expect(screen.getByText(/^3 DON!! · 2 active/)).toHaveTextContent("3 DON!! · 2 active · Double active");
       // The opponent (no Double anywhere in view) has no spot.
       expect(container.querySelector('[data-zone-box="1:cost-area"] [data-double-spot]')).toBeNull();
+    });
+
+    it("draws the player's DON!! print in a red frame with its own +2000, for every print", () => {
+      for (const design of ["ink", "dusk", "data:image/jpeg;base64,AA=="] as const) {
+        const { container, unmount } = render(<><DonPrint design={design} bonus={2000} double /><DonPrint design={design} /></>);
+        const [double, plain] = [...container.querySelectorAll("svg[data-don-front]")] as SVGElement[];
+        expect(double).toHaveAttribute("aria-label", "Double DON!! · Your Turn +2000");
+        expect(double!.querySelector("rect")).toHaveAttribute("fill", "var(--double-don-red)");
+        expect(double!.querySelector("[data-don-double-frame]")).not.toBeNull();
+        expect(double).toHaveTextContent("+2000");
+        expect(double).not.toHaveTextContent("DOUBLE");
+        // The same print as the plain DON!!: only the frame and the bonus differ.
+        expect(double!.querySelectorAll("path, image").length).toBe(plain!.querySelectorAll("path, image").length);
+        expect(plain!.querySelector("rect")).not.toHaveAttribute("fill");
+        expect(plain!.querySelector("[data-don-double-frame]")).toBeNull();
+        expect(plain).toHaveTextContent("+1000");
+        unmount();
+      }
     });
 
     it("shows an empty spot and a Double next tag while it is in the DON!! deck, and marks it where it is given", () => {

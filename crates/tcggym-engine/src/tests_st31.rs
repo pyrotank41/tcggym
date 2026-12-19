@@ -13,10 +13,10 @@ fn cards() -> Vec<String> {
         // when played, its owner discards one card
         r#"{"id": "TG-B02", "name": "Sweeper", "kind": "character", "stats": {"cost": 0, "power": 1000}, "colors": ["red"], "traits": [],
             "effects": [{"trigger": "on-play", "actions": [{"block": "discard", "count": 1}]}], "text": "test"}"#.to_string(),
-        // [On Play] Your opponent trashes 1 card from their hand.
+        // when played, the opponent discards one card
         r#"{"id": "TG-B03", "name": "Thief", "kind": "character", "stats": {"cost": 0, "power": 1000}, "colors": ["red"], "traits": [],
             "effects": [{"trigger": "on-play", "actions": [{"block": "discard", "count": 1, "who": "opponent"}]}], "text": "test"}"#.to_string(),
-        // [On Play] You may trash 1 card from your hand: Draw 1 card.
+        // when played, its owner may discard one card to draw one card
         r#"{"id": "TG-B04", "name": "Payer", "kind": "character", "stats": {"cost": 0, "power": 1000}, "colors": ["red"], "traits": [],
             "effects": [{"trigger": "on-play", "cost": {"discard": {"count": 1}}, "actions": [{"block": "draw", "count": 1}]}], "text": "test"}"#.to_string(),
     ]

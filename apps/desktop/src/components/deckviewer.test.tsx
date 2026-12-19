@@ -55,4 +55,29 @@ describe("DeckViewer", () => {
     renderWith(<DeckViewer {...base} deck={a} others={[]} readyMade onEdit={onEdit} />);
     expect(screen.queryByRole("button", { name: "Edit in Decks" })).toBeNull();
   });
+  it("copies the deck in the OPTCG Sim format, Leader first", async () => {
+    const write = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
+    const deck = mk("c", [["F-002", 3], ["F-005", 1], ["F-003", 2]]);
+    renderWith(<DeckViewer {...base} rules={{ ...rules, leader_kind: "spell" }} deck={deck} others={[]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Copy deck" }));
+    expect(write).toHaveBeenCalledWith("1xF-005\n3xF-002\n2xF-003");
+    expect(screen.getByRole("status")).toHaveTextContent("Deck copied. Paste it into OPTCG Sim or a deck site.");
+  });
+  it("shows the list to copy by hand when the clipboard is unavailable", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => { throw new Error("denied"); } }, configurable: true });
+    renderWith(<DeckViewer {...base} deck={a} others={[]} />);
+    await userEvent.click(screen.getByRole("button", { name: "Copy deck" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Couldn't reach the clipboard");
+    expect(screen.getByLabelText("Deck list")).toHaveValue("1xF-001\n3xF-002\n2xF-003");
+  });
+  it("copies a ready-made deck into your decks to edit", async () => {
+    const { services } = renderWith(<DeckViewer {...base} deck={{ ...a, name: "Starter Sample (a note)" }} others={[]} readyMade />);
+    await userEvent.click(screen.getByRole("button", { name: "Copy to your decks" }));
+    const saved = services.profile.getState().decks[pack.game]!;
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ name: "Starter Sample", cards: a.cards });
+    expect(saved[0]!.id).not.toBe(a.id);
+    expect(screen.getByRole("status")).toHaveTextContent('Saved a copy as "Starter Sample" in your decks.');
+  });
 });

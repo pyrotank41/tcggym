@@ -37,6 +37,8 @@ mod tests_w3m;
 mod tests_w3n;
 #[cfg(test)]
 mod tests_st31;
+#[cfg(test)]
+mod tests_st31_38;
 
 use serde_json::Value;
 use std::collections::BTreeSet;

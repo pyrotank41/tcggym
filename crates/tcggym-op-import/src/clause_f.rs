@@ -157,6 +157,25 @@ pub fn extra(s: &str, cx: &Cx) -> R<Vec<Value>> {
             json!({"block": "retarget", "target": "that-card"}),
         ]);
     }
+    // ---- "Change the target of the attack to your [Name] with 5000 base power or more": exactly one such card of yours (a Leader
+    // or a Character: the phrase names no kind), selected, then the attack is aimed at it (rule 1-3-1); with none, nothing changes
+    if let Some(c) = re!(r"(?i)^change the target of (?:the|that) attack to your (.+)$").captures(s) {
+        let Ok(o) = parse_obj(&format!("up to 1 of your {}", &c[1]), Ctx::Board) else { return Err(Fail::NoMatch) };
+        if o.self_ref.is_some() || o.max_picks() != 1 || o.side != Side::Mine || o.zones.iter().any(|z| z != "character" && z != "leader") {
+            return Err(Fail::NoMatch);
+        }
+        return Ok(vec![
+            json!({"block": "select", "filter": o.board_filter(), "chooser": "self", "pick": {"min": 1, "max": 1}}),
+            json!({"block": "retarget", "target": "that-card"}),
+        ]);
+    }
+    // ---- "make this Character the new target of the attack": the card itself, while it is still on the field (rule 1-3-1)
+    if re!(r"(?i)^make this character the new target of (?:the|that) attack$").is_match(s) {
+        return Ok(vec![
+            json!({"block": "select", "filter": {"side": "self", "zone": "character", "only_source": true}, "chooser": "self", "pick": {"min": 1, "max": 1}}),
+            json!({"block": "retarget", "target": "that-card"}),
+        ]);
+    }
     // ---- unions of two areas: "K.O. up to 1 of your opponent's Characters with a cost of 0 or your opponent's Stages with a cost
     // of 3 or less"; "give up to 1 rested DON!! card to your Leader with a type including "X" or 1 Character with a type including "X""
     if let Some(c) = re!(r"(?i)^ko up to 1 of your opponent's (characters? .+?) or your opponent's (stages? .+)$").captures(s) {

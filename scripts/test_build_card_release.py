@@ -116,6 +116,29 @@ class Pictures(unittest.TestCase):
             # The new package can be the source of the next one.
             self.assertEqual(build.from_package(root / "out/onepiece.tcgcards", {"A-1"}), {"A-1": b"webp one"})
 
+    def test_adds_new_originals_to_an_earlier_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = self.old_package(root, {"A-1": b"webp one", "A-2": b"webp two"})
+            originals = root / "new"
+            originals.mkdir()
+            for key in ("A-3", "A-5", "B-9"):
+                (originals / f"{key}.png").write_bytes(b"png " + key.encode())
+            encode, build.encode = build.encode, lambda path: b"encoded " + path.stem.encode()
+            try:
+                found = build.collect({"A-1", "A-2", "A-3", "A-5"}, originals, package)
+                self.assertEqual(found, {"A-1": b"webp one", "A-2": b"webp two", "A-3": b"encoded A-3",
+                                         "A-5": b"encoded A-5"})
+                # A new original replaces the earlier picture of the same number.
+                (originals / "A-2.png").write_bytes(b"png fixed")
+                self.assertEqual(build.collect({"A-1", "A-2"}, originals, package)["A-2"], b"encoded A-2")
+                with self.assertRaises(ValueError):
+                    build.collect({"A-1", "A-4"}, originals, package)
+                with self.assertRaises(ValueError):
+                    build.collect({"A-3", "A-4"}, originals)
+            finally:
+                build.encode = encode
+
     def test_refuses_changed_or_missing_pictures_and_git_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

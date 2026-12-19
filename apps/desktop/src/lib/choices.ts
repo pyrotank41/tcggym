@@ -89,7 +89,7 @@ export function describeChoice(c: Choice, view: View, pack: PackInfo): string {
       if (purpose === "pick") return c.yes ? "Yes" : "Stop here: no more cards";
       if (purpose === "arrange-hand") return "Keep the remaining order";
       if (purpose === "taken") return c.yes ? `Activate ${takenTerms(pack).Trigger}` : "Don't use it";
-      if (purpose === "top-or-bottom") return c.yes ? "Take the top card" : "Take the bottom card";
+      if (purpose === "top-or-bottom") return c.yes ? "Use the top card" : "Use the bottom card";
       if (purpose === "replace-instead" && !c.yes) return "Skip this replacement";
       if (purpose === "replace-may") return c.yes ? "Do the replacing action instead" : "Skip this replacement";
       if ((purpose === "buffer-place" || purpose === "life-place") && !c.yes) return "Put it at the bottom";
@@ -260,7 +260,10 @@ export function costText(cost: CostLike): string {
     case "buffer-all":
       return `move all your damage-buffer cards to your ${cost.counter}${cost.filter === "at least one" ? " (you need at least one)" : ""}`;
     case "turn-buffer":
-      return `turn the top ${cost.amount} damage-buffer ${cost.amount === 1 ? "card" : "cards"} ${cost.filter === "face-up" ? "face up" : "face down"}`;
+      // `counter` names the end: top (also older apps' default), bottom, or top-or-bottom (the player chooses)
+      return cost.counter === "top-or-bottom"
+        ? `turn the top or the bottom damage-buffer card ${cost.filter === "face-up" ? "face up" : "face down"}`
+        : `turn the ${cost.counter === "bottom" ? "bottom" : "top"} ${cost.amount} damage-buffer ${cost.amount === 1 ? "card" : "cards"} ${cost.filter === "face-up" ? "face up" : "face down"}`;
     case "choose": {
       const what = "cards";
       const which = cost.filter ? ` (${cost.filter})` : "";
@@ -430,7 +433,7 @@ export function purposeTitle(p: string): string {
     case "play-first":
       return "Two cards are played: choose the one that enters normally (the other enters rested)";
     case "top-or-bottom":
-      return "Pay the cost: take the top or the bottom card of your damage zone";
+      return "Pay the cost: use the top or the bottom card of your damage zone";
     case "choose-one":
       return "Choose one of the effect's options";
     case "replace-instead":

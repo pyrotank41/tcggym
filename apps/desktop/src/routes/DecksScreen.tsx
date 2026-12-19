@@ -8,10 +8,11 @@ import { useProfile, useServices } from "../app/context.tsx";
 import { CardFace, CardBack } from "../components/CardFace.tsx";
 import { CardTile, DeckRow, type BanMark } from "../components/deck/CardTile.tsx";
 import { FilterBar } from "../components/deck/FilterBar.tsx";
+import { ImportDeckSheet, copyText } from "../components/deck/ImportDeck.tsx";
 import { PreviewPanel } from "../components/Preview.tsx";
 import { Button, Card, ErrorNote, Page } from "../components/Ui.tsx";
 import {
-  DECK_NAME_MAX, DEFAULT_FILTERS, addBlockReason, deckCards, deckNameProblem, deckProgress, deckWarnings, exportDeck, filterCards, isPlayable, parseDeck, setOf, shortDeckName, sortDeckEntries, swapLeader, withFixed,
+  DECK_NAME_MAX, DEFAULT_FILTERS, addBlockReason, deckCode, deckCards, deckNameProblem, deckProgress, deckWarnings, exportDeck, filterCards, isPlayable, parseDeck, setOf, shortDeckName, sortDeckEntries, swapLeader, withFixed,
   type Filters,
 } from "../lib/decks.ts";
 import { EMPTY_DECKS, field, FormatNotes, useDeckRules, useSelectedPack } from "./GameHub.tsx";
@@ -190,7 +191,7 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
   };
   const importText = () => {
     try {
-      const cards = withFixed(parseDeck(text, pack.cards), rules);
+      const cards = withFixed(parseDeck(text, pack.cards, rules.fixed_cards), rules);
       if (cards.some(([id]) => !isPlayable(byId.get(id)!))) throw new Error("The list includes cards that need engine support.");
       const picked = cards.map(([id]) => byId.get(id)).find((card) => card?.kind === rules.leader_kind);
       setDraft({ ...draft, cards });
@@ -298,14 +299,15 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
           {legality.length > 0 && <ul className="my-2 list-disc pl-4 text-sm text-muted">{legality.map((warning) => <li className="wrap-anywhere" key={warning}>{warning}</li>)}</ul>}
           </div>
           <div className="studio-tools">
+            <Button onClick={async () => { setNotice(await copyText(exportDeck(draft, rules.fixed_cards, leader?.id)) ? "Deck copied. Paste it into OPTCG Sim or a deck site." : "Couldn't reach the clipboard. Use Export text and copy the list."); }}>Copy deck</Button>
             <Button onClick={() => { setTransfer("import"); setText(""); setError(null); }}>Import text</Button>
-            <Button onClick={() => { setTransfer("export"); setText(exportDeck(draft, rules.fixed_cards)); setError(null); }}>Export text</Button>
+            <Button onClick={() => { setTransfer("export"); setText(exportDeck(draft, rules.fixed_cards, leader?.id)); setError(null); }}>Export text</Button>
             <Button onClick={() => { const copy = { ...draft, id: makeId(), name: `${draft.name.slice(0, 73)} (copy)` }; profile.getState().putDeck(pack.game, copy); baseline.current = deckKey(copy); setDraft(copy); setSaved(true); }}>Duplicate</Button>
             <Button onClick={() => setConfirm("delete")}>Delete</Button>
           </div>
           {confirm === "delete" && <div className="mt-3 flex flex-wrap items-center gap-2"><p>Delete this deck?</p><Button kind="danger" onClick={() => { profile.getState().removeDeck(pack.game, draft.id); back(); }}>Delete deck</Button><Button autoFocus onClick={() => setConfirm(null)}>Cancel</Button></div>}
           {transfer && <div className="deck-modal"><section className="deck-modal-inner" role="dialog" aria-label={transfer === "import" ? "Import text" : "Export text"} onKeyDown={(event) => { if (event.key === "Escape") { setTransfer(null); setError(null); } }}>
-            {transfer === "import" && <p className="mb-2 text-sm text-muted">Use one line per card, for example 4xCARD-ID. Import replaces the current list.</p>}
+            {transfer === "import" && <p className="mb-2 text-sm text-muted">Use one line per card, for example 4xOP99-001. Lists from OPTCG Sim and deck sites work. Import replaces the current list.</p>}
             <label className="block text-sm">{transfer === "import" ? "Paste deck list" : "Deck list"}<textarea className={field} rows={6} value={text} readOnly={transfer === "export"} autoFocus onFocus={(e) => { if (transfer === "export") e.target.select(); }} onChange={(e) => setText(e.target.value)} /></label>
             <div className="mt-2 flex flex-wrap gap-2">
               {transfer === "import" && <Button kind="primary" onClick={importText}>Import deck</Button>}
@@ -357,12 +359,15 @@ export function DecksScreen() {
   const rules = useMemo(() => loaded?.rules && pack
     ? { ...loaded, rules: formatRules(pack, loaded.rules, format) } : loaded, [loaded, pack, format]);
   const decks = useProfile((s) => pack ? s.decks[pack.game] ?? EMPTY_DECKS : EMPTY_DECKS);
-  const notes = new Set(pack?.decks.map(({ name }) => name.slice(shortDeckName(name).length).trim()).filter(Boolean));
+  // "(...)" notes on ready-made names are shown once below the list; a "[CODE]" product code is shown on each deck.
+  const notes = new Set(pack?.decks.map(({ name }) => name.slice(shortDeckName(name).length).trim()).filter((note) => note.startsWith("(")));
   const storageError = useProfile((s) => s.storageError);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<LocalDeck | null>(null);
   const [dirty, setDirty] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [imported, setImported] = useState<string | null>(null);
   const leave = () => { setQuery(""); setEditing(null); setDirty(false); setAsking(false); };
   const requestLeave = () => dirty ? setAsking(true) : leave();
   useEffect(() => {
@@ -387,7 +392,7 @@ export function DecksScreen() {
         onClick={() => setEditing({ id: makeId(), name: shortDeckName(deck.name), cards: deck.cards })}>
         <span className="studio-cover">{leader ? <CardFace pack={pack} info={leader} size="fill" hideText /> : <CardBack size="fill" />}</span>
         <span><b>{shortDeckName(deck.name)}</b>
-          {leader && <small>{leader.id} · {leader.colors.join(" / ")}</small>}
+          {leader && <small>{deckCode(deck.name) ? `${deckCode(deck.name)} · ` : ""}{leader.id} · {leader.colors.join(" / ")}</small>}
           {rules?.rules && <LegalFormats pack={pack} rules={rules.rules} deck={deck} />}
           <small>{missing.length ? `Missing ${missing.join(", ")}` : "Build from this deck"}</small>
         </span>
@@ -413,11 +418,15 @@ export function DecksScreen() {
       <Editor format={format} pack={pack} rules={rules.rules} initial={editing} back={leave} requestLeave={requestLeave} onDirty={setDirty} /> : <>
         <div className="studio-library">
           <input type="search" className={field} aria-label="Find decks" placeholder="Search by deck, Leader or colour" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Button onClick={() => { setImported(null); setImporting(true); }}>Import deck</Button>
           <Button kind="primary" onClick={() => setEditing({ id: makeId(), name: "New deck", cards: [...rules.rules!.fixed_cards] })}>New deck</Button>
         </div>
+        {imported && <p role="status" className="text-sm text-good">Saved {imported} to your decks.</p>}
+        {importing && <ImportDeckSheet pack={pack} rules={rules.rules!} onClose={() => setImporting(false)}
+          onSaved={(deck) => { setImporting(false); setQuery(""); setImported(deck.name); }} />}
         {query && !hasMatch && <div className="studio-empty"><p>No decks match your search.</p><Button onClick={() => setQuery("")}>Clear search</Button></div>}
         {(!query || decks.some(matches)) && <Card title="Your decks">
-          {!decks.length && <p className="text-muted">Start a new deck to pick cards or paste a list. You can also edit a copy of a deck below.</p>}
+          {!decks.length && <p className="text-muted">Start a new deck to pick cards, or import a list from OPTCG Sim or a deck site. You can also edit a copy of a deck below.</p>}
           <ul className="deck-saved-list">{decks.filter(matches).map((deck) => <SavedDeck key={deck.id} deck={deck} pack={pack} rules={rules.rules!} open={() => setEditing(deck)} />)}</ul>
         </Card>}
         {pack.decks.some(matches) && <Card title="Ready-made decks">

@@ -108,6 +108,19 @@ pub fn scale_of(s: &str) -> Option<Value> {
     if let Some(c) = re!(r"(?i)^\[([^\]]+)\]$").captures(&what) {
         return Some(json!({"by": {"cards": {"side": FOR_EVERY_NAMED_SIDE, "zones": ["character", "leader", "stage"], "names": {"any": [c[1].to_string()]}}}, "every": every}));
     }
+    // "for every {X} type card on your field": your cards of the field with the test (rule 3-1-2: the Leader, Character, Stage and
+    // cost areas; a DON!! card of the cost area has no type, name or colour, so a phrase with such a test counts Leader, Character
+    // and Stage cards), this card included
+    if let Some(c) = re!(r"(?i)^(.+ cards?) on your field$").captures(&what) {
+        let mut o = parse_obj(&c[1], Ctx::Board).ok()?;
+        let typed = ["names", "traits", "colors", "attributes", "trait_contains"].iter().any(|k| o.filter.contains_key(*k));
+        if !matches!(o.count, Count::Implicit) || o.self_ref.is_some() || o.any_card || !typed || o.side == Side::Opp {
+            return None;
+        }
+        o.side = Side::Mine;
+        o.reach_stage();
+        return Some(json!({"by": {"cards": o.board_filter()}, "every": every}));
+    }
     if let Some(c) = re!(r"(?i)^(.+) in your (trash|hand)$").captures(&what) {
         let o = parse_obj(&c[1], Ctx::Source).ok()?;
         if !matches!(o.count, Count::Implicit) || o.self_ref.is_some() {

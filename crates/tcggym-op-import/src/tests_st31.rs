@@ -31,21 +31,21 @@ fn a_stage_that_searches_and_gives_a_rested_don_to_a_named_card() {
 
 #[test]
 fn a_cost_of_resting_a_leader_of_an_attribute_or_one_don() {
-    let (card, _) = playable("[On Play] You may rest your <Slash> attribute Leader or 1 of your DON!! cards: Draw 2 cards and trash 1 card from your hand.", "", "CHARACTER");
+    let (card, _) = playable("[On Play] You may rest your <Slash> attribute Leader or 1 of your DON!! cards: Draw 3 cards and trash 2 cards from your hand.", "", "CHARACTER");
     let cost = &card.effects[0]["cost"]["either"];
     assert_eq!(cost[0]["choose"][0]["filter"], json!({"attributes": {"any": ["slash"]}, "side": "self", "zone": "leader"}));
     assert_eq!(cost[1], json!({"amount": 1, "rest": "cost-area"}));
-    assert_eq!(card.effects[0]["actions"][0], json!({"block": "draw", "count": 2}));
-    assert_eq!(card.effects[0]["actions"][1], json!({"block": "discard", "count": 1}));
+    assert_eq!(card.effects[0]["actions"][0], json!({"block": "draw", "count": 3}));
+    assert_eq!(card.effects[0]["actions"][1], json!({"block": "discard", "count": 2}));
 }
 
 #[test]
 fn a_draw_and_a_cannot_be_rested_status_by_base_cost() {
-    let (card, _) = playable("[On Play] Draw 1 card and up to 1 of your opponent's Characters with a base cost of 6 or less cannot be rested until the end of your opponent's next End Phase.", "", "CHARACTER");
+    let (card, _) = playable("[On Play] Draw 1 card and up to 1 of your opponent's Characters with a base cost of 5 or less cannot be rested until the end of your opponent's next End Phase.", "", "CHARACTER");
     let flag = &card.effects[0]["actions"][1];
     assert_eq!(flag["flag"], "cannot-be-rested");
     assert_eq!(flag["duration"], "end-phase-of-opponent-turn");
-    assert_eq!(flag["filter"]["base_stats"][0], json!({"stat": "cost", "op": "<=", "value": 6}));
+    assert_eq!(flag["filter"]["base_stats"][0], json!({"stat": "cost", "op": "<=", "value": 5}));
     assert_eq!(flag["filter"]["side"], "opponent");
 }
 

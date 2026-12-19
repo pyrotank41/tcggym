@@ -10,7 +10,7 @@ Made by FinnaTCG and [Karan Kochar](https://karankochar.dev). Published by Solic
 
 ## Get TCGgym
 
-**Version 0.3.1 · One Piece rules 0.1.1 · December 2026**
+**Version 0.3.2 · One Piece rules 0.1.1 · December 2026**
 
 Download the [latest release for Mac or Windows](https://github.com/pyrotank41/tcggym/releases/latest) from GitHub. It's free, with no ads, no paid version and nothing to unlock. We don't sell data.
 
@@ -22,7 +22,7 @@ TCGgym updates itself. To turn that off, or to check yourself, open **Settings �
 ## What you can do
 
 - Play offline right away. Offline games stay on your computer and need no account.
-- Import a deck list, make a copy and try a few swaps. Your original stays as it was.
+- Import a deck list from OPTCG Sim or a deck site (one card per line, like `4xOP01-016`), make a copy and try a few swaps. Your original stays as it was. **Copy deck** puts a list back on the clipboard in the same format.
 - Play against the built-in program or pass the computer to a friend.
 - Check legal plays as you go. During play, each player sees only the cards their seat is allowed to see.
 - Save a match, resume an interrupted game or step through a replay from your seat. Stop before an attack and see what you were holding.

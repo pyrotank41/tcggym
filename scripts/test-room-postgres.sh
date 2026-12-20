@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-if [[ $# -gt 1 || ( $# -eq 1 && $1 != --serve && $1 != --desktop ) ]]; then
-  echo "Usage: $0 [--serve|--desktop]" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --serve && $1 != --rollout && $1 != --desktop ) ]]; then
+  echo "Usage: $0 [--serve|--desktop|--rollout]" >&2
   exit 2
 fi
 pg=${PG_BIN:-$(pg_config --bindir)}
@@ -47,7 +47,7 @@ jit = off
 EOF
 nice -n 12 "$pg/pg_ctl" -D "$data" -l "$tmp/postgres.log" -w start >/dev/null
 admin() { "$pg/psql" -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p "$port" -d postgres -U postgres "$@"; }
-for file in supabase/tests/room-fixture.sql supabase/migrations/*.sql supabase/seed.sql supabase/tests/{accounts,game}.sql; do
+for file in supabase/tests/room-fixture.sql supabase/migrations/*.sql supabase/seed.sql supabase/tests/{accounts,head-to-head,game}.sql; do
   admin -f "$file"
   echo "PASS $file"
 done
@@ -71,6 +71,11 @@ if [[ ${1:-} == --serve ]]; then
   exit
 fi
 export TCGGYM_TEST_PLAYERS=$(admin -Atc "select string_agg(public_id,',' order by user_id) from public.accounts")
+if [[ ${1:-} == --rollout ]]; then
+  export TCGGYM_ROLLOUT_TEST="$tmp" TCGGYM_ROLLOUT_PSQL="$pg/psql" TCGGYM_ROLLOUT_PORT="$port"
+  nice -n 12 cargo test --offline --locked -j 2 -p tcggym-server --lib release_rollout -- --ignored --nocapture --test-threads=1
+  exit
+fi
 if [[ ${1:-} == --desktop ]]; then
   export TCGGYM_TEST_DOWNLOADS="$tmp/downloads"
   mkdir "$TCGGYM_TEST_DOWNLOADS"

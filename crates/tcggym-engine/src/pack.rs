@@ -24,9 +24,16 @@ pub const MAX_REDIRECTS: u32 = 8;
 
 // ---------------------------------------------------------------- raw (file) shapes
 
+#[path = "legacy_online_rooms.rs"]
+mod legacy_online_rooms;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawManifest {
+    #[serde(default, deserialize_with = "capability")]
+    online_rooms: Option<bool>,
+    #[serde(default, deserialize_with = "capability")]
+    life_tiebreaks: Option<bool>,
     #[serde(default)]
     min_engine: Option<String>,
     game: String,
@@ -41,15 +48,33 @@ struct RawManifest {
     /// The name the interface shows for the game (optional; without it the interface shows the game id).
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    unofficial: bool,
 }
+// An explicit false overrides a legacy declaration. Reject null and non-booleans.
+fn capability<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
+}
+
+impl RawManifest {
+    fn declared(&self, value: Option<bool>) -> bool {
+        value.unwrap_or_else(|| {
+            // An attached card list does not change the rules release.
+            let rules = self.pack_version.split('+').next().unwrap_or_default();
+            legacy_online_rooms::RELEASES.contains(&(self.game.as_str(), self.pack_id.as_str(), rules))
+        })
+    }
+}
+
 /// Longest `title` of a manifest, in characters.
 pub const MAX_TITLE_CHARS: usize = 80;
-/// The manifest text as the pack hash sees it: a `title` is display data, so changing it must not break saves
-/// (a manifest without a title is hashed exactly as written, as before).
+/// Exclude display metadata from the gameplay fingerprint. Preserve the original
+/// byte-for-byte path for older manifests without either display field.
 fn manifest_for_hash(text: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(serde_json::Value::Object(mut m)) if m.contains_key("title") => {
+        Ok(serde_json::Value::Object(mut m)) if m.contains_key("title") || m.contains_key("unofficial") => {
             m.remove("title");
+            m.remove("unofficial");
             serde_json::Value::Object(m).to_string()
         }
         _ => text.to_string(),
@@ -6353,6 +6378,8 @@ impl Game {
             any_set_base,
             any_hand_continuous,
             manifest: Manifest {
+                online_rooms: rm.declared(rm.online_rooms),
+                life_tiebreaks: rm.declared(rm.life_tiebreaks),
                 game: rm.game,
                 format: rm.format,
                 pack_id: rm.pack_id,
@@ -6362,6 +6389,7 @@ impl Game {
                 license: rm.license,
                 art: rm.art,
                 title: rm.title,
+                unofficial: rm.unofficial,
             },
             ruleset,
             cards,
@@ -6505,6 +6533,8 @@ impl Game {
             any_set_base: false,
             any_hand_continuous: false,
             manifest: Manifest {
+                online_rooms: rm.declared(rm.online_rooms),
+                life_tiebreaks: rm.declared(rm.life_tiebreaks),
                 game: rm.game,
                 format: rm.format,
                 pack_id: rm.pack_id,
@@ -6514,6 +6544,7 @@ impl Game {
                 license: rm.license,
                 art: rm.art,
                 title: rm.title,
+                unofficial: rm.unofficial,
             },
             ruleset,
             cards,

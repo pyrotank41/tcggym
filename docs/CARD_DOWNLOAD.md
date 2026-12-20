@@ -12,11 +12,13 @@ Card text and pictures are never in this repository, the app download or the web
 
 ## The card list
 
-The app reads the stable feed named in `crates/tcggym-app/onepiece-cards.json` at launch and once a day, as part of the normal game update check. **Beta rules (test formats)** in **One Piece → Game settings** adds the beta feed. Both use the same on/off setting, signing key and version rules as rules updates. A stable feed may only name stable versions and the beta feed only betas, and the app never goes backwards. A new version is installed in the background and used from the next game, never mid-game. Each version is kept under `card-releases/<version>/` in the app data folder and checked (signature, SHA-256 and contents) at each start.
+The app reads the stable feed named in `crates/tcggym-app/onepiece-cards.json` at launch, hourly, after waking from sleep and when the connection returns. Choose **Check for updates** in **Game settings** to check manually. **Beta rules (test formats)** in **One Piece → Game settings** adds the beta feed. Both use the same on/off setting, signing key and version rules as rules updates. A stable feed may only name stable versions and the beta feed only betas, and the app never goes backwards. A new version is installed in the background and used from the next game, never mid-game. Each version is kept under `card-releases/<version>/` in the app data folder and checked (signature, SHA-256 and contents) at each start.
 
 A card list may also carry ready-made decks (`decks/<id>.json` in the package: card numbers and counts only, such as an official starter deck). The app shows them as ready-made decks and checks each one in every format like any other deck. Rules' own test decks stay with the rules alone. A deck that names a card left out of the combination (a preview card without beta rules) is left out too. Before a release with decks, run the ignored `ready_made_decks_with_the_real_rules` test in `tcggym-app` (`cargo test -p tcggym-app --features cards ready_made -- --ignored`) with `TCGGYM_RULES_DIR` and `TCGGYM_CARDS_DIR` set to the two checkouts, and optionally `TCGGYM_CARD_PACKAGE` set to the built tar. It loads the combined game and checks each deck's allowed formats against `deck-formats.json` in the card list checkout.
 
-Card list 1.1.0 needs app 0.3.3 (`min_engine` 0.3.3) for the new starter deck cards.
+Card list 1.1.0 needs app 0.3.4 (`min_engine` 0.3.4) for the new starter deck cards.
+
+The signed feed and the package manifest can specify `"pack_id": "onepiece-ruleset"`. Earlier releases identify that same target through `onepiece-cards`. The app and referee reject any other pairing, even when the rules versions match.
 
 A game combines the rules with one card list version. Its pack version names both, for example `0.1.1+cards.1.0.0`. Saves, replays and rooms keep the version they started with. If a room needs a card list version the app lacks, it fetches that exact version from its signed feed (`releases/download/v<version>/onepiece-cards.json`) and keeps it. Preview cards play only with beta rules in the Preview format. A card list that needs newer rules than the installed ones waits until those rules arrive.
 
@@ -24,7 +26,7 @@ Without a card list, for example on a first launch offline, the two practice dec
 
 ### Community card source
 
-With the advanced panel enabled, under **One Piece → Game settings → Community card source**, a player can load a card package from a local `.tar` file or an `https://` link to one. It's loaded once on request and never updated automatically. TCGgym checks only its format and contents, not who made it, and the app marks it “Community card source, not verified by TCGgym”. It is stored apart from official card lists in `card-community/`. While it's set, new games use it, with pack version `<rules>+community.<first 12 hex digits of its SHA-256>`. Removing it returns new games to the official card list. The hosted room server never uses a community source.
+With the advanced panel enabled, under **One Piece → Game settings → Rules & formats → Community card source**, a player can load a card package from a local `.tar` file or an `https://` link to one. It's loaded once on request and never updated automatically. TCGgym checks only its format and contents, not who made it, and the app marks it “Community card source, not verified by TCGgym”. It is stored apart from official card lists in `card-community/`. While it's set, new games use it, with pack version `<rules>+community.<first 12 hex digits of its SHA-256>`. Removing it returns new games to the official card list. The hosted room server never uses a community source.
 
 ### Publish a card list release
 
@@ -39,13 +41,25 @@ This replaces the card files under `cards/` (released cards) and `beta/cards/` (
 
 ### Online rooms
 
-The hosted room server loads the same signed card list releases from `TCGGYM_CARD_RELEASES`, built into its image by `deploy/rooms/context.sh` and checked with the pinned key at startup. It offers every rules version with every card list release, plus the rules on their own. Desktop and server combine them with one shared function, so their game hashes agree. To add a card list version to the server, rebuild and deploy the image. Keep old versions so saved rooms still load. Operators of other servers can still add reviewed directories with `TCGGYM_ROOM_PACKS`.
+The hosted room server loads the same signed card list releases from `TCGGYM_CARD_RELEASES`, built into its image by `deploy/rooms/context.sh` and checked with the pinned key at startup. It offers compatible One Piece rules and card lists, plus the rules on their own. The main referee accepts only stable rooms. Beta formats use a separate referee and records. Desktop and server combine them with one shared function, so their game hashes agree. To add a card list version to the server, rebuild and deploy the image. Keep old versions so saved rooms still load. Operators of other servers can still add reviewed directories with `TCGGYM_ROOM_PACKS`.
 
 ## Card pictures
 
-In the installed app, open Settings, sign in and accept the current agreement. Then choose **Add One Piece pictures** under **One Piece → Game settings → Card pictures → Manage** or in the One Piece game hub. No invitation is needed: any signed-in account that accepted the current agreement and isn't blocked or banned can download them. Each account can start up to 10 downloads a day. After that the app says “Too many downloads today. Try again tomorrow.”
+In the installed app, open Settings, sign in and accept the current agreement. Then open **One Piece → Game settings → Card pictures → Add a source** and choose **Add pictures** under TCGgym. You can also start from the game hub. TCGgym hosts this unofficial source and may remove it if rights holders ask. No invitation is needed: any signed-in account that accepted the current agreement and isn't blocked or banned can download them. For an installed pack, opening **Card pictures** checks the signed release list. **Update** appears only for a newer version. This check uses no downloads. Each account can start up to 10 downloads a day. After that the app says “Too many downloads today. Try again tomorrow.”
 
-The newest valid picture release is shown for cards from any card list version. Pictures never change a game's identity. Installed pictures work after sign-out and without a network. Each version is kept under `card-pictures/<version>/`. **Remove pictures** removes `card-pictures/` only. Saves, decks, personal art and the card list stay.
+Once you have a picture pack, TCGgym checks for a signed update at launch, hourly, on wake and when the connection returns. At Home or on the Play tab, choose **Update now** to download it or **Later** to wait seven days. A newer release can prompt you sooner. The reminder links straight to **Game settings → Card pictures**.
+
+**Update pictures automatically** is off by default. Turn it on to download updates in the background while idle. The same notice and daily limit apply. Switching off automatic checks in **Settings → App updates** also stops automatic picture downloads. If a match starts during a download, the new pictures wait until the table is idle.
+
+### Picture sources
+
+For player instructions and the package format, see [How to make your own pictures](CARD_PICTURES.md).
+
+**Add a source** can also import a local .tcgart file, download one from a direct HTTPS link or copy images from a folder. Folder images are matched by card number. **Open folder** shows the game’s local folder. Each source has its own subfolder. Drag a handle or focus it and press the up or down arrow key. The highest source with a picture for a card supplies its image.
+
+Use **Update** to choose a replacement file or folder, or paste a fresh link. Only the host name is saved for a link. Updates are staged before replacing an existing source. If a remote source disappears, its local copy keeps working. **Remove** deletes only that source’s local copy. Original files, other sources, decks, saves and card lists stay in place. Sharing exports personal pictures only.
+
+The desktop uses `art-library/<game>/sources.json` to record source order. It moves the existing signed archive to the hosted subfolder, keeps the previous active library generation and copies matching files from the previously selected personal folder. This needs no download. Personal folders still take precedence over the previous library and hosted pictures until the player changes the order.
 
 ### Private pictures procedure
 
@@ -74,7 +88,11 @@ Apply the account migrations through `20261218020000_card_notice.sql` before dep
 
 ### Card notice
 
-Before an account's first pictures download, the desktop app shows a short notice: TCGgym is an unofficial practice tool, not affiliated with, endorsed or sponsored by Bandai or the One Piece rights holders, and the card pictures are for personal practice only. The player ticks “I understand” and confirms. Cancel downloads nothing. The notice version stays `card-notice-1`: only the desktop wording changed from “cards” to “card pictures”, so nobody has to accept it again and no migration is needed. The app records the acceptance with `accept_card_notice`, which stores the account, notice version and time in `public.card_notice_acceptances`. Earlier versions stay as evidence. Until the current version is accepted, claim_card_link returns `{"one_piece":true,"card_notice":false}` without counting, and the function answers 403 with `{"card_notice":false}`. The app then shows the notice again. A feed check doesn't need the notice. To change what the notice means, bump the version together in `tcggym_private.current_card_notice` (a new migration) and `CARD_NOTICE` in `apps/desktop/src/components/OnePieceCards.tsx`. Every account then sees the notice again before its next download.
+The desktop uses the original `card-notice-1` text and hosted-download checks until the service reports a newer notice. The player ticks “I understand” and confirms. Cancel downloads nothing. The server records the version and time with `accept_card_notice`. Without current acceptance, `claim_card_link` refuses the download without counting it against the daily limit. A check for updates does not need acceptance.
+
+The [proposed change](../supabase/proposals/card_notice_2.sql) stays outside automatic migrations pending approval. It preserves previous acceptances and adds the current version to `account_status`. The public `card_notice_version()` function returns only the notice version for signed-out players. Both use the same version as the download check.
+
+When the server reports `card-notice-2`, the desktop asks for a fresh acknowledgement before adding or updating pictures from any source. This explains unofficial hosting, possible removal, storage on this computer and personal practice only. Signed-in players confirm through their account. Signed-out players acknowledge local imports on this computer. The app remembers the revised version for offline imports. A device that has never learned about the change still follows the original notice until it connects. Older clients cannot confirm the revised notice.
 
 ### Upload and switch on
 

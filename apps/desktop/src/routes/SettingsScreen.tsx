@@ -1,3 +1,4 @@
+import { ReportProblem } from "../components/ReportProblem.tsx";
 import { useNavigate } from "@tanstack/react-router";
 import { useServices, useSettings } from "../app/context.tsx";
 import { Button, Card, Page } from "../components/Ui.tsx";
@@ -39,7 +40,7 @@ export function SettingsScreen() {
           <input type="checkbox" checked={chat} onChange={e => set({ chat: e.target.checked })} />
           Chat
         </label>
-        <p className="mt-1 text-xs text-muted">Online messages and your chat name are saved with the game.</p>
+        <p className="mt-1 text-xs text-muted">Your chat name appears in friend sessions. In-game messages are saved with the game.</p>
         {chat && <label className="mt-2 flex flex-wrap items-center gap-2 text-sm">
           Chat name
           <input className="min-w-0 rounded-md border border-line bg-surface px-2 py-1" autoComplete="off"
@@ -62,7 +63,7 @@ export function SettingsScreen() {
         {developerAccounts && <AccountCard account={platform.account} methods={platform.accountMethods} email />}
       </>}
       </div>
-      <div><UpdatesCard /></div>
+      <div><UpdatesCard /><div className="mt-3"><ReportProblem /></div></div>
       </div>
     </Page>
   );

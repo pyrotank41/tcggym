@@ -88,3 +88,27 @@ function tableCards(view: View, layout: NonNullable<PackInfo["layout"]>, hand: s
   };
   return { drawn, sections, placed, idx };
 }
+
+// A mixed pool with one unique card has exactly two outcomes. The engine accepts one
+// representative for each. Leave other combinations and older servers on the usual prompt.
+export function boardPayment(view: View, pack: PackInfo) {
+  const pick = view.prompt?.resource_pick;
+  const cards = pick?.payment_cards;
+  if (pack.game !== "onepiece" || !pack.layout || !pack.attach || view.prompt?.purpose !== "resource-pick" ||
+      pick?.kind !== "rest" || pick.owner !== view.viewer || !cards || pick.left < 1 || pick.left >= cards.length ||
+      new Set(cards).size !== cards.length || view.legal_choices.length !== 2) return null;
+  const { idx, drawn, placed } = tableCards(view, pack.layout, pack.roles.hand);
+  if (placed.get(pack.attach.pool)?.draw !== "row") return null;
+  const counts = new Map<string, number>();
+  for (const h of cards) {
+    const at = idx.get(h);
+    if (!at || at.seat !== view.viewer || at.zone !== pack.attach.pool || !drawn(h)) return null;
+    counts.set(at.card.id, (counts.get(at.card.id) ?? 0) + 1);
+  }
+  const [a, b] = view.legal_choices;
+  if (counts.size !== 2 || a?.type !== "select" || b?.type !== "select" || !cards.includes(a.card) || !cards.includes(b.card)) return null;
+  const first = idx.get(a.card)!.card.id, second = idx.get(b.card)!.card.id;
+  if (first === second || (counts.get(first) !== 1 && counts.get(second) !== 1)) return null;
+  const [single, other] = counts.get(first) === 1 ? [a, b] as const : [b, a] as const;
+  return { cards, total: pick.left, single, other };
+}

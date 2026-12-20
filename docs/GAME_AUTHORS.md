@@ -2,6 +2,24 @@
 
 Start with [Pebble Duel](examples/pebble-duel/RULES.md), a small JSON pack for the [quickstart](QUICKSTART_NEW_GAME.md). Copy the folder, give the game and rules their own IDs and change one rule at a time. This example lives only in the docs. See [game builds and updates](GAMES.md) for how TCGgym verifies One Piece.
 
+## Label an unofficial game
+
+Set `"unofficial": true` at the top level of the game’s `manifest.json` to show an **Unofficial** label beside its name on Home and in the game header. The room indicator shows it when space allows. Keep the game’s name in `title`. The label applies to the whole game, including its formats and card lists.
+
+Omitting the field or using `false` hides the label. A missing label makes no claim about publisher approval. The label is independent of package verification and online support. For a published pack, include it in a new rules release. Engines before 0.3.5 reject the new field. Set `min_engine` to `0.3.5` or later for the release.
+
+## Online rooms
+
+Every TCGgym feature is available to every game. As the game maker, you decide which capabilities to declare and you are responsible for compatibility. Offline play, saves and local replays work without a room declaration.
+
+For a two-player game, add `"online_rooms": true` at the top level of `manifest.json`. Use a JSON boolean. Omit the field or set it to `false` for local play. A [small table of older releases](GAMES.md#legacy-room-declarations) supplies missing declarations for existing signed packs.
+
+The same setting enables room chat, online records and replays, and program seats, including local program connections. Before publishing, test each seat with the [seat API](SEAT_API.md). Check what players see during play and after a concession or timeout. The referee checks seat count, the exact game files and deck legality. Games without player zones skip the final hand reveal.
+
+Rooms do not require any particular scoring system. If your two-player game uses the tournament clock with Life tiebreaks, add `"life_tiebreaks": true` separately. After extra time the clock compares remaining Life, cards in the deck, characters on the board and finally who last removed Life. It requires a damage zone for each player.
+
+Give the changed pack a new version. The operator must install the matching release on the referee. Loading a folder never uploads a game. Mark test formats with `"beta": true` in the format file. Beta rooms and their records stay on the beta channel.
+
 ## Files and names
 
 | Path | Contents |
@@ -80,7 +98,7 @@ TCGgym is open, so you can try home-made or rumoured cards on your own computer.
 3. Add `"status": "preview"` to each of your cards. Standard and Extra Regulation then reject them with a clear reason. To play them, copy a dated Standard file under `formats/` to a new ID and name, and add `"allow_preview": true`.
 4. Run `cargo run --locked -p tcggym-cli -- support --pack /path/to/folder` to check the cards. Then choose **Load a game folder** on Home.
 
-A folder game is separate from the built-in One Piece game. It has no verified badge, no updates and no online rooms.
+Give the copy its own game and pack IDs before loading it. A folder game has no verified badge or automatic updates. It can [opt in to rooms](#online-rooms) like any other game.
 
 ## Known limits
 

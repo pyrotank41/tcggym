@@ -1,5 +1,5 @@
-import type { AttackTarget, CardView, Choice, CostInfo, CostKind, Handle, OptionView, PackInfo, ResourcePickView, View, ZoneView } from "@tcggym/engine-client";
-import { attachBonus } from "./cards.ts";
+import type { AttackTarget, CardView, Choice, CostInfo, CostKind, Handle, OptionView, PackInfo, PendingObs, ResourcePickView, TriggerObs, View, ZoneView } from "@tcggym/engine-client";
+import { attachBonus, infoOf } from "./cards.ts";
 
 export interface Located {
   seat: number;
@@ -365,6 +365,34 @@ export function hasTakenEffect(pack: PackInfo, id: string | null | undefined): b
   const c = id ? pack.cards.find((x) => x.id === id) : undefined;
   if (!c?.effects) return null;
   return c.effects.some((e) => e.trigger === "on-taken");
+}
+
+/** The referee asks about costs even when a private filter cannot be met. Only
+ * skip a discard when the public hand count alone proves it impossible. Paying
+ * can still matter even if the effect would leave a stat unchanged. */
+export function automaticPromptChoice(view: View, pending: PendingObs[], pack: PackInfo | null): Choice | undefined {
+  const purpose = view.prompt?.purpose;
+  if (purpose === "end-phase-order") return automaticExpiryChoice(view);
+  if (!pack || view.decision_maker !== view.viewer || (purpose !== "pay-cost" && purpose !== "order")) return;
+
+  const top = pending.at(-1);
+  if (!top || (top.kind !== "effect" && top.kind !== "order") || top.player !== view.viewer) return;
+  const count = zoneOf(view, view.viewer, pack.roles.hand)?.count;
+  if (count === undefined) return;
+  const impossible = (detail: TriggerObs["detail"]) => {
+    if (!detail?.card || detail.effect === undefined) return false;
+    const cost = infoOf(pack, detail.card)?.effects?.[detail.effect]?.cost;
+    return cost?.kind === "discard" && cost.amount > count;
+  };
+  if (purpose === "pay-cost" && top.kind === "effect" && impossible(top.detail as TriggerObs["detail"])) {
+    return view.legal_choices.find(c => c.type === "answer" && !c.yes);
+  }
+  // An earlier effect (even one already ordered) could draw the card needed
+  // for a later cost. Only a whole group of impossible discards is safe.
+  if (purpose === "order" && top.kind === "order" && top.rest.length > 0
+    && [...top.chosen, ...top.rest].every(t => impossible(t.detail))) {
+    return view.legal_choices.find(c => c.type === "trigger");
+  }
 }
 
 /** Expiry-only prompts can use the referee's first legal order. Mixed orders can change play. */

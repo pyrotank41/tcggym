@@ -13,10 +13,18 @@ export function ProgramMessage({ program, reply, children }: { program: Program;
   const action = reply?.state === "declined" && reply.reason === "unsupported" ? undefined : reply?.action ?? (fallback ? { label: fallback.label, url: fallback.link } : undefined);
   const allowed = action && platform.openProgramLink && listedProgramPage(action.url, program.link_domains);
   if (!reply) return null;
+  const inLine = reply.state === "queued";
+  const position = inLine && reply.position && reply.position > 0 ? reply.position : undefined;
   return <div className="space-y-2">
-    <p className="gym-sub">From {program.name}</p>
+    {inLine && <div className="program-queue" role="status" aria-atomic="true">
+      {position && <strong>#{position}</strong>}
+      <div><b>{position ? "Your place in line" : "You’re in line"}</b>
+        <p>{!position ? "Waiting for a position update" : position === 1 ? "You’re next" :
+          position === 2 ? "1 player ahead of you" : (position - 1) + " players ahead of you"}</p>
+      </div>
+    </div>}
+    {(!inLine || reply.message || allowed) && <p className="gym-sub">From {program.name}</p>}
     {reply.message && <p className="break-words" role="status">{reply.message}</p>}
-    {reply.state === "queued" && reply.position != null && <p className="gym-sub" role="status">Number {reply.position} in line</p>}
     {(allowed || children) && <div className="flex flex-wrap gap-2">
       {allowed && <Button kind="primary" onClick={() => void platform.openProgramLink!(program.id, action.url)
         .catch(() => setFailed(true))}>{action.label}</Button>}

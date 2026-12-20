@@ -37,24 +37,26 @@ export function usePreviewPress(card: CardInfo, onPreview: (card: CardInfo, open
 }
 
 /** One card in the pool (or the Leader picker). Click adds a copy; a tile that cannot be added is dimmed and says why. */
-export function CardTile({ card, pack, inDeck, action, ban, blocked, caption, onPick, onPreview }: {
+export function CardTile({ card, pack, inDeck, action, ban, blocked, outsideFormat, caption, onPick, onPreview }: {
   card: CardInfo; pack: PackInfo; inDeck?: number; action: string; ban?: BanMark; /** Why one more copy cannot be added. */ blocked?: string | null;
-  caption?: boolean; onPick?: () => void; onPreview(card: CardInfo, open?: boolean): void;
+  outsideFormat?: string; caption?: boolean; onPick?: () => void; onPreview(card: CardInfo, open?: boolean): void;
 }) {
   const { held, handlers } = usePreviewPress(card, onPreview);
   const playable = isPlayable(card);
   const reason = blocked ?? undefined;
-  const hint = [ban?.description, reason].filter(Boolean).join(" ");
+  const label = outsideFormat ? `Not in ${outsideFormat}` : undefined;
+  const hint = [...new Set([label, ban?.description, reason].filter(Boolean))].join(" ");
   return <button type="button"
     aria-label={`${action} ${card.name} (${card.id})${card.preview ? ", preview card" : ""}${inDeck ? `, ${inDeck} in deck` : ""}${hint ? `. ${hint}` : ""}`}
     aria-disabled={reason ? true : undefined}
     title={hint || undefined}
-    className={`deck-card ${!playable ? "deck-card-blocked" : ""} ${reason && playable ? "deck-card-dim" : ""} ${inDeck ? "deck-card-in" : ""}`}
+    className={`deck-card ${label ? "deck-card-outside" : ""} ${!playable ? "deck-card-blocked" : ""} ${reason && playable ? "deck-card-dim" : ""} ${inDeck ? "deck-card-in" : ""}`}
     {...handlers}
     onContextMenu={(e) => { e.preventDefault(); onPreview(card, true); }}
     onClick={() => { if (!held.current) { if (onPick) onPick(); else onPreview(card, true); } held.current = false; }}>
     <CardFace pack={pack} info={card} size="fill" hideText />
-    {ban && <span className="deck-ban-label">{ban.label}</span>}
+    {label ? <span className="deck-format-label">{label}</span>
+      : ban && <span className="deck-ban-label">{ban.label}</span>}
     {card.preview && <span className="deck-preview-label" title="Officially revealed, not yet released.">Preview</span>}
     {!!inDeck && <span className="deck-count" aria-hidden="true">×{inDeck}</span>}
     {!playable && <span className="deck-blocked-label">Blocked</span>}

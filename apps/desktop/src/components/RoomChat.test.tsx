@@ -25,6 +25,55 @@ function setup() {
 }
 beforeEach(() => localStorage.clear());
 
+it("remembers log height and preview placement per game, independently of chat and the collapsible log", async () => {
+  const { services } = setup();
+  const settings = services.settings.getState();
+  settings.selectPack("first");
+  renderWith(<LogPanel pack={FAKE_PACK} log={moves} viewer={0} roomId={42} resizable />, services);
+  await userEvent.type(screen.getByLabelText("Message"), "Hello");
+  const height = screen.getByLabelText("Match log height");
+  expect(height).toHaveValue("three-quarters");
+  await userEvent.selectOptions(height, "full");
+  expect(height).toHaveValue("full");
+  height.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(services.settings.getState().logHeight).toBe("three-quarters");
+  await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+  expect(height).toHaveValue("half");
+  await userEvent.keyboard("{ArrowUp}");
+  expect(height).toHaveValue("three-quarters");
+  await userEvent.selectOptions(height, "half");
+  expect(screen.getByLabelText("Message")).toHaveValue("Hello");
+  expect(services.settings.getState()).toMatchObject({ logHeight: "half", logLayout: "adjustable", logExpanded: true });
+  act(() => { settings.set({ logLayout: "full" }); });
+  expect(screen.queryByLabelText("Match log height")).toBeNull();
+  act(() => { settings.set({ logLayout: "adjustable" }); });
+  expect(screen.getByLabelText("Match log height")).toHaveValue("half");
+  act(() => { settings.selectPack("second"); settings.set({ logLayout: "split" }); });
+  expect(screen.queryByRole("option", { name: "¾" })).toBeNull();
+  await userEvent.selectOptions(screen.getByLabelText("Match log height"), "full");
+  const restored = createSettingsStore();
+  restored.getState().selectPack("second");
+  expect(restored.getState()).toMatchObject({ logLayout: "split", splitLogExpanded: true });
+  restored.getState().selectPack("first");
+  expect(restored.getState()).toMatchObject({ logHeight: "half", logLayout: "adjustable" });
+  restored.getState().selectPack("third");
+  expect(restored.getState()).toMatchObject({ logHeight: "three-quarters", logLayout: "adjustable" });
+});
+
+it("keeps old short logs and separate preview spots when loading a game", () => {
+  localStorage.setItem("tcggym.settings.game.full", JSON.stringify({ logLayout: "full", logHeight: "full" }));
+  localStorage.setItem("tcggym.settings.game.first", JSON.stringify({ halfLog: true, previewBelowLog: true }));
+  localStorage.setItem("tcggym.settings.game.second", JSON.stringify({ logHeight: "three-quarters", previewBelowLog: false }));
+  const restored = createSettingsStore();
+  restored.getState().selectPack("full");
+  expect(restored.getState()).toMatchObject({ logLayout: "full", logHeight: "full" });
+  restored.getState().selectPack("first");
+  expect(restored.getState()).toMatchObject({ logLayout: "split", splitLogExpanded: false });
+  restored.getState().selectPack("second");
+  expect(restored.getState()).toMatchObject({ logLayout: "adjustable", logHeight: "three-quarters" });
+});
+
 it("merges cumulative chat once at each public log position and skips malformed entries", () => {
   const lines = chatLines(moves, [entry(1, 0, "Before", 0), ...messages, entry(0, 2, "After", 2),
     entry(1, 3, "Missing move", 3), entry(2, 4, "Bad seat", 2), entry(0, 5, " ", 2)], 0, false);

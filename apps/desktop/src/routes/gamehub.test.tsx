@@ -22,6 +22,27 @@ describe("game picker and hub", () => {
       .toEqual(["One Piece", "Gin Rummy"]);
   });
 
+  it("labels only games that declare themselves unofficial on Home and in the game header", async () => {
+    class Installed extends FakeClient {
+      override async loadPack(source: PackSource) {
+        return source.kind === "gin-rummy" ? { ...FAKE_PACK, title: "Gin Rummy", pack_id: "gin", game: "gin" }
+          : { ...FAKE_PACK, title: "Lunar Paths", pack_id: "lunar", game: "lunar", unofficial: true };
+      }
+    }
+    const client = new Installed();
+    Reflect.deleteProperty(client, "bundledSources");
+    const app = renderApp({ client });
+    const tile = await screen.findByRole("button", { name: "Lunar Paths" });
+    expect(within(tile).getByText("Unofficial")).toBeVisible();
+    expect(tile).toHaveAccessibleDescription("Unofficial");
+    expect(within(screen.getByRole("button", { name: "Gin Rummy" })).queryByText("Unofficial")).toBeNull();
+    await userEvent.click(tile);
+    expect(await screen.findByRole("heading", { name: "Lunar Paths" })).toBeVisible();
+    expect(within(screen.getByRole("navigation", { name: "Main" })).getByText("Unofficial")).toBeVisible();
+    act(() => app.services.library.getState().select({ ...FAKE_PACK, title: "Other", unofficial: false }));
+    expect(screen.queryByText("Unofficial")).toBeNull();
+  });
+
   it("defaults to Current and passes the selected format into the match", async () => {
     class Dated extends FakeClient {
       override async loadPack(source: PackSource) {
@@ -73,14 +94,14 @@ describe("game picker and hub", () => {
     await waitFor(() => expect(services.game.getState().snapshot?.hub?.format).toBe("event-double-2021-04-01"));
   });
 
-  it("offers the official clock only for two-player One Piece games", async () => {
+  it("offers the official clock to a two-player game declaring Life tiebreaks", async () => {
     class Connected extends FakeClient {
       override async loadPack(source: PackSource) {
-        return { ...await super.loadPack(source), game: "onepiece", players: 2, title: "One Piece" };
+        return { ...await super.loadPack(source), game: "example", life_tiebreaks: true, players: 2, title: "Example" };
       }
     }
     renderApp({ client: new Connected() });
-    await userEvent.click((await screen.findAllByRole("button", { name: "One Piece" }))[0]!);
+    await userEvent.click((await screen.findAllByRole("button", { name: "Example" }))[0]!);
     await screen.findByRole("region", { name: "Ways to play" });
     await openPlayMode("builtin");
     await pickFormatAndDeck("Ash");
@@ -248,7 +269,9 @@ it("marks deck bans and names the other card in a banned pair", async () => {
   const pool = within(screen.getByRole("list", { name: "Card pool" }));
   const paired = pool.getByRole("button", { name: new RegExp(`Cannot be in the same deck as ${second!.name}`) });
   expect(paired).toHaveTextContent("Banned pair");
-  expect(pool.getByRole("button", { name: /Banned in this format/ })).toHaveTextContent("Banned");
+  expect(pool.queryByRole("button", { name: /Banned in this format/ })).toBeNull();
+  await userEvent.click(screen.getByRole("checkbox", { name: "Only cards for this format" }));
+  expect(pool.getByRole("button", { name: /Banned in this format/ })).toHaveTextContent("Not in this format");
   await userEvent.click(paired);
   await userEvent.click(pool.getByRole("button", { name: new RegExp(`Cannot be in the same deck as ${first!.name}`) }));
   expect(screen.getByText(new RegExp(`${second!.name} cannot be in the same deck as ${first!.name}`))).toBeVisible();

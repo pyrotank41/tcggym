@@ -46,11 +46,11 @@ export type PrintChoice = "tide" | PersonalPrint;
 export type DonFrontChoice = "ink" | "dusk" | PersonalPrint;
 export type CardDepth = "flat" | "subtle" | "bold" | "3d";
 
-function readPrint(key: "donFront"): DonFrontChoice;
-function readPrint(key: "donPrint" | "backPrint"): PrintChoice;
-function readPrint(key: string): PrintChoice | DonFrontChoice {
+function readPrint(key: "donFront", suffix: string): DonFrontChoice;
+function readPrint(key: "donPrint" | "backPrint", suffix: string): PrintChoice;
+function readPrint(key: string, suffix: string): PrintChoice | DonFrontChoice {
   try {
-    const value = localStorage.getItem("tcggym.print." + key);
+    const value = scopedValue("tcggym.print." + key, suffix);
     if (key === "donFront" && value === "dusk") return value;
     if (value?.startsWith("data:image/jpeg;base64,") && value.length <= 600000) return value as PersonalPrint;
   } catch { /* The built-in print is always available. */ }
@@ -58,6 +58,7 @@ function readPrint(key: string): PrintChoice | DonFrontChoice {
 }
 
 export interface SettingsState {
+  selectPack(id: string): void;
   soloClock: boolean;
   allowUndo: boolean;
   timer: TimerSettings;
@@ -75,6 +76,8 @@ export interface SettingsState {
   advanced: boolean;
   developerAccounts: boolean;
   casualFormats: Record<string, string>;
+  /** Keyed by pack so Home can check offers without switching the selected game. */
+  pictureUpdates: Record<string, { automatic?: boolean; deferred?: { version: string; until: number } }>;
   /** Show the list of every legal move (the safety net) in the right bar. */
   showAllMoves: boolean;
   confirmEffectSkip: boolean;
@@ -84,6 +87,10 @@ export interface SettingsState {
   showPhaseInTurn: boolean;
   /** The event log is open. The header button of the log changes this too, so the choice is remembered across games. */
   logExpanded: boolean;
+  /** Shared boards can shorten the log and optionally reserve the rest of its column for a card. */
+  logHeight: "full" | "three-quarters" | "half";
+  logLayout: "full" | "split" | "adjustable";
+  splitLogExpanded: boolean;
   chat: boolean;
   chatName: string;
   chatAcknowledged: boolean;
@@ -106,34 +113,69 @@ export interface SettingsState {
   autoCheckUpdates: boolean;
   /** Apply background offers between matches, reopening for native changes. */
   autoInstallUpdates: boolean;
-  set(patch: Partial<Pick<SettingsState, "soloClock" | "allowUndo" | "timer" | "glass" | "cardDepth" | "donFront" | "donPrint" | "backPrint" | "theme" | "artFolder" | "programDelayMs" | "advanced" | "developerAccounts" | "casualFormats" | "showAllMoves" | "confirmEffectSkip" | "showPhaseStrip" | "showPhaseInTurn" | "chatName" | "chatAcknowledged" | "chat" | "logExpanded" | "cardAnimations" | "animSpeed" | "showAttackArrow" | "updateServer" | "autoCheckUpdates" | "autoInstallUpdates" | "opponentSide" | "tableBackground" | "tableDim" | "tableImage">>): void;
+  /** False when a choice can only be kept for this session. */
+  set(patch: Partial<Pick<SettingsState, "soloClock" | "allowUndo" | "timer" | "glass" | "cardDepth" | "donFront" | "donPrint" | "backPrint" | "theme" | "artFolder" | "programDelayMs" | "advanced" | "developerAccounts" | "casualFormats" | "pictureUpdates" | "showAllMoves" | "confirmEffectSkip" | "showPhaseStrip" | "showPhaseInTurn" | "chatName" | "chatAcknowledged" | "chat" | "logExpanded" | "logHeight" | "logLayout" | "splitLogExpanded" | "cardAnimations" | "animSpeed" | "showAttackArrow" | "updateServer" | "autoCheckUpdates" | "autoInstallUpdates" | "opponentSide" | "tableBackground" | "tableDim" | "tableImage">>): boolean;
 }
 
 const KEY = "tcggym.settings";
-const DEFAULTS = { soloClock: false, allowUndo: false, timer: defaultTimer, glass: defaultGlass, cardDepth: "flat" as CardDepth, theme: "system" as Theme, artFolder: "", programDelayMs: 450, advanced: false, developerAccounts: false, casualFormats: {} as Record<string, string>, showAllMoves: false, confirmEffectSkip: false, showPhaseStrip: false, showPhaseInTurn: true, logExpanded: true, chat: true, chatName: "", chatAcknowledged: false, cardAnimations: true, animSpeed: "normal" as AnimSpeed, showAttackArrow: true, updateServer: DEFAULT_UPDATE_SERVER, autoCheckUpdates: true, autoInstallUpdates: false, opponentSide: "upright" as OpponentSide, tableBackground: "midnight" as TableBackground, tableDim: 0 };
+const DEFAULTS = { soloClock: false, allowUndo: false, timer: defaultTimer, glass: defaultGlass, cardDepth: "flat" as CardDepth, theme: "system" as Theme, artFolder: "", programDelayMs: 450, advanced: false, developerAccounts: false, casualFormats: {} as Record<string, string>, pictureUpdates: {} as SettingsState["pictureUpdates"], showAllMoves: false, confirmEffectSkip: false, showPhaseStrip: false, showPhaseInTurn: true, logExpanded: true, logHeight: "three-quarters" as SettingsState["logHeight"], logLayout: "adjustable" as SettingsState["logLayout"], splitLogExpanded: false, chat: true, chatName: "", chatAcknowledged: false, cardAnimations: true, animSpeed: "normal" as AnimSpeed, showAttackArrow: true, updateServer: DEFAULT_UPDATE_SERVER, autoCheckUpdates: true, autoInstallUpdates: false, opponentSide: "upright" as OpponentSide, tableBackground: "midnight" as TableBackground, tableDim: 0 };
 type Stored = typeof DEFAULTS;
 
 const IMAGE_KEY = "tcggym.settings.tableImage";
 
-function readImage(): string {
+// Existing keys are migration defaults. A new game inherits those values,
+// never the last table the player edited.
+const tableKeys = ["soloClock", "allowUndo", "timer", "glass", "cardDepth", "artFolder", "showAllMoves",
+  "confirmEffectSkip", "showPhaseStrip", "showPhaseInTurn", "logExpanded", "logHeight", "logLayout", "splitLogExpanded", "cardAnimations", "animSpeed",
+  "showAttackArrow", "opponentSide", "tableBackground", "tableDim"] as const;
+const mediaKeys = ["tableImage", "donFront", "donPrint", "backPrint"] as const;
+const scopedKeys = [...tableKeys, ...mediaKeys];
+
+function pick<K extends keyof SettingsState>(values: Partial<SettingsState>, keys: readonly K[]) {
+  return Object.fromEntries(keys.filter(k => k in values).map(k => [k, values[k]])) as Partial<Pick<SettingsState, K>>;
+}
+
+function scopedValue(key: string, suffix: string) {
+  return localStorage.getItem(key + suffix) ?? localStorage.getItem(key);
+}
+
+function readImage(suffix: string): string {
   try {
-    const v = localStorage.getItem(IMAGE_KEY);
+    const v = scopedValue(IMAGE_KEY, suffix);
     return typeof v === "string" && v.startsWith("data:image/") ? v : "";
   } catch {
     return "";
   }
 }
 
-function read(): Stored & Pick<SettingsState, "tableImage" | "donFront" | "donPrint" | "backPrint"> {
-  const base = readBase();
-  return { ...base, donFront: readPrint("donFront"), donPrint: readPrint("donPrint"), backPrint: readPrint("backPrint"), tableImage: readImage(), tableBackground: base.tableBackground === "custom" && !readImage() ? "midnight" : base.tableBackground };
+function read(suffix = ""): Stored & Pick<SettingsState, "tableImage" | "donFront" | "donPrint" | "backPrint"> {
+  const base = readBase(suffix);
+  const tableImage = readImage(suffix);
+  return { ...base, donFront: readPrint("donFront", suffix), donPrint: readPrint("donPrint", suffix), backPrint: readPrint("backPrint", suffix), tableImage, tableBackground: base.tableBackground === "custom" && !tableImage ? "midnight" : base.tableBackground };
 }
 
-function readBase(): Stored {
+function readBase(suffix: string): Stored {
   try {
     const raw = localStorage.getItem(KEY);
-    if (!raw) return { ...DEFAULTS, theme: "dark", cardAnimations: defaultAnimations() };
-    const v = localOptions(JSON.parse(raw) as Partial<Stored>);
+    const v = localOptions(JSON.parse(raw ?? "{}") as Partial<Stored> & { previewBelowLog?: boolean; halfLog?: boolean });
+    if (suffix) {
+      try {
+        const table = JSON.parse(localStorage.getItem(KEY + suffix) ?? "{}");
+        Object.assign(v, pick(table, tableKeys));
+        // Before the three layouts, a short log either left space or held the preview.
+        if (!table.logLayout && ("logHeight" in table || "halfLog" in table || "previewBelowLog" in table)) {
+          v.logLayout = undefined;
+          v.previewBelowLog = table.previewBelowLog;
+          v.halfLog = table.halfLog;
+          v.logHeight = table.logHeight;
+        }
+      } catch { /* Ignore a damaged table without losing app preferences. */ }
+    }
+    // Only apply the new default when there is no saved height or legacy layout.
+    const height = v.logHeight ?? (v.halfLog ? "half" :
+      v.halfLog === false || v.previewBelowLog !== undefined || v.logLayout === "full" ? "full" : DEFAULTS.logHeight);
+    const logHeight = height === "half" || height === "three-quarters" ? height : "full";
+    const legacySplit = v.logLayout === undefined && v.previewBelowLog === true && logHeight !== "three-quarters";
     return {
       allowUndo: v.allowUndo === true,
       soloClock: v.soloClock === true,
@@ -150,6 +192,7 @@ function readBase(): Stored {
       programDelayMs: typeof v.programDelayMs === "number" && v.programDelayMs >= 0 && v.programDelayMs <= 3000 ? v.programDelayMs : DEFAULTS.programDelayMs,
       advanced: v.advanced === true,
       developerAccounts: v.developerAccounts === true,
+      pictureUpdates: v.pictureUpdates && typeof v.pictureUpdates === "object" ? v.pictureUpdates : {},
       casualFormats: v.casualFormats && typeof v.casualFormats === "object" ? v.casualFormats : {},
       showAllMoves: v.showAllMoves === true,
       confirmEffectSkip: v.confirmEffectSkip === true,
@@ -159,6 +202,10 @@ function readBase(): Stored {
       chat: v.chat !== false,
       chatAcknowledged: v.chatAcknowledged === true,
       logExpanded: v.logExpanded !== false,
+      logHeight,
+      logLayout: legacySplit || v.logLayout === "split" ? "split" :
+        v.logLayout === "adjustable" || (!v.logLayout && logHeight !== "full") ? "adjustable" : "full",
+      splitLogExpanded: legacySplit ? logHeight === "full" : v.splitLogExpanded === true,
       cardAnimations: typeof v.cardAnimations === "boolean" ? v.cardAnimations : defaultAnimations(),
       animSpeed: v.animSpeed === "slow" || v.animSpeed === "fast" || v.animSpeed === "normal" ? v.animSpeed : DEFAULTS.animSpeed,
       showAttackArrow: v.showAttackArrow !== false,
@@ -176,31 +223,45 @@ function readBase(): Stored {
 
 /** Per-viewer conveniences only; the app works the same with storage blocked. */
 export function createSettingsStore() {
+  let suffix = "";
+  const session = new Map<string, Partial<SettingsState>>();
   return createStore<SettingsState>((set, get) => ({
     ...read(),
+    selectPack(id) {
+      const next = ".game." + id;
+      if (suffix === next) return;
+      suffix = next;
+      set(session.get(next) ?? pick(read(next), scopedKeys));
+    },
     set(patch) {
       set(patch);
-      const { soloClock, allowUndo, timer, glass, cardDepth, theme, artFolder, programDelayMs, advanced, developerAccounts, casualFormats, showAllMoves, confirmEffectSkip, showPhaseStrip, showPhaseInTurn, logExpanded, chat, chatName, chatAcknowledged, cardAnimations, animSpeed, showAttackArrow, updateServer, autoCheckUpdates, autoInstallUpdates, opponentSide, tableBackground, tableDim, tableImage } = get();
-      try {
-        localStorage.setItem(KEY, JSON.stringify({ soloClock, allowUndo, timer, glass, cardDepth, theme, artFolder, programDelayMs, advanced, developerAccounts, casualFormats, showAllMoves, confirmEffectSkip, showPhaseStrip, showPhaseInTurn, logExpanded, chat, chatName, chatAcknowledged, cardAnimations, animSpeed, showAttackArrow, updateServer, autoCheckUpdates, autoInstallUpdates, opponentSide, tableBackground, tableDim }));
-      } catch {
-        /* storage unavailable: the choice lasts until the window closes */
-      }
-      for (const key of ["donFront", "donPrint", "backPrint"] as const) {
-        const value = patch[key];
-        if (!value) continue;
+      const current = get();
+      let stored = true;
+      if (suffix) session.set(suffix, pick(current, scopedKeys));
+      const globalKeys = (Object.keys(DEFAULTS) as (keyof Stored)[]).filter(k => !suffix || !tableKeys.some(t => t === k));
+      if (globalKeys.some(k => k in patch)) {
         try {
-          localStorage.setItem("tcggym.print." + key, value);
-        } catch { /* Storage blocked or full. Keep this session's choice. */ }
+          // Preserve the old table values when saving app-wide preferences.
+          const legacy = suffix ? pick(readBase(""), tableKeys) : {};
+          localStorage.setItem(KEY, JSON.stringify({ ...legacy, ...pick(current, globalKeys) }));
+        } catch { stored = false; }
       }
-      if ("tableImage" in patch) {
+      if (suffix && tableKeys.some(k => k in patch)) {
         try {
-          if (tableImage) localStorage.setItem(IMAGE_KEY, tableImage);
-          else localStorage.removeItem(IMAGE_KEY);
-        } catch {
-          /* too big to keep or storage blocked: the picture lasts until the window closes */
-        }
+          localStorage.setItem(KEY + suffix, JSON.stringify(pick(current, tableKeys)));
+        } catch { stored = false; }
       }
+      // An empty scoped image overrides an inherited one. Store pictures
+      // separately so a large image cannot prevent saving other choices.
+      for (const key of mediaKeys) {
+        if (!(key in patch)) continue;
+        const name = (key === "tableImage" ? IMAGE_KEY : "tcggym.print." + key) + suffix;
+        try {
+          if (!suffix && !current[key]) localStorage.removeItem(name);
+          else localStorage.setItem(name, current[key]);
+        } catch { stored = false; }
+      }
+      return stored;
     },
   }));
 }

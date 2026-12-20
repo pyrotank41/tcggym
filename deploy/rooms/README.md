@@ -1,6 +1,6 @@
 # Chicago room referee
 
-The service uses the dedicated database login and a single Postgres session. Run one machine in `ord`, leave automatic stop off, and avoid spare machines or overlapping releases. The database writer lock prevents a second active referee. Replace the machine only when there are no games running. A restart reconstructs games, but can still interrupt a request or clear the short room waiting line.
+Each release has its own Fly machine, PostgreSQL session, clock and writer lock. Use the [release switch](ROLLOUT.md) to move new games to a verified release and automatically retire the previous owner. Keep a single current release per channel.
 
 ## Runtime
 
@@ -34,7 +34,8 @@ Set `TCGGYM_ONEPIECE_ARCHIVE` to the local pinned release tar and `TCGGYM_CARD_R
 ```sh
 build=$(mktemp -d)
 deploy/rooms/context.sh "$build/context"
-(cd "$build/context" && flyctl deploy -a tcggym-rooms --remote-only --depot=true --ha=false --strategy immediate)
+(cd "$build/context" && flyctl deploy -a tcggym-rooms --remote-only --depot=true --build-only --push)
+# Stage the image by digest and promote it following deploy/rooms/ROLLOUT.md.
 flyctl checks list -a tcggym-rooms
 curl -fsS https://tcggym-rooms.fly.dev/healthz
 ```

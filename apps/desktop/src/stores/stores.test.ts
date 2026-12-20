@@ -1,4 +1,4 @@
-import { FakeClient } from "@tcggym/engine-client";
+import { FAKE_PACK, FakeClient } from "@tcggym/engine-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGameStore } from "./game.ts";
 import { createLibraryStore } from "./library.ts";
@@ -181,6 +181,16 @@ describe("game store", () => {
 });
 
 describe("library and replay stores", () => {
+  it("keeps the selected game when another game finishes refreshing", async () => {
+    const library = createLibraryStore(new FakeClient());
+    library.getState().select({ ...FAKE_PACK, pack_id: "onepiece-ruleset" });
+    const pending = library.getState().refreshIncluded();
+    const other = { ...FAKE_PACK, pack_id: "other" };
+    library.getState().select(other);
+    expect(await pending).toBeNull();
+    expect(library.getState().pack).toBe(other);
+  });
+
   it("loads the pack and lists saves", async () => {
     const c = new FakeClient();
     const l = createLibraryStore(c);

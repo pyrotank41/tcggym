@@ -42,11 +42,14 @@ function fakeTools(present = 0) {
 function open(tools: ArtTools | undefined, path = "/hub?tab=settings", pack: PackInfo | null = withSource) {
   const client = new FakeClient();
   const ui = renderApp({ path, client, platform: { art: tools } });
-  if (pack) act(() => ui.services.library.setState({ pack }));
+  if (pack) act(() => {
+    ui.services.library.setState({ pack });
+    if (path.includes("settings")) ui.services.art.setState({ openPictures: true });
+  });
   return ui;
 }
 
-describe("Game settings > Card art", () => {
+describe("Game settings > Card pictures", () => {
   it("shows the source and notice, asks before downloading, and nothing starts until the player says yes", async () => {
     const f = fakeTools();
     open(f.tools);
@@ -139,21 +142,21 @@ describe("Game settings > Card art", () => {
 
   it("keeps the own-folder option, and says so plainly when there is no source or no desktop app", async () => {
     const ui = renderGameSettings({ art: fakeTools().tools, pickFolder: async () => "/example/art" }, FAKE_PACK);
-    await userEvent.click(await screen.findByText("Card art"));
+    await userEvent.click(await screen.findByText("Card pictures"));
     expect(await screen.findByText(/does not name a place to get card pictures/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Get card art" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Use my own folder" }));
+    await userEvent.click(screen.getByRole("button", { name: "Use a folder" }));
     await waitFor(() => expect(ui.services.settings.getState().artFolder).toBe("/example/art"));
     ui.unmount();
     renderGameSettings({ art: undefined, native: false }, FAKE_PACK);
-    await userEvent.click(await screen.findByText("Card art"));
+    await userEvent.click(await screen.findByText("Card pictures"));
     expect(await screen.findByText("Getting card art needs the desktop app.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Use my own folder" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Use a folder" })).toBeDisabled();
   });
 
   it("has no unexplained jargon in what it says", async () => {
     open(fakeTools().tools);
-    const card = (await screen.findByText("Card art")).closest("details")!;
+    const card = (await screen.findByText("Picture sources")).closest("details")!;
     expect(card.textContent).not.toMatch(/https|URL|template|magic|extension|HTTP/i);
   });
 });
@@ -164,7 +167,7 @@ describe("Game hub art prompt", () => {
     const ui = open(f.tools, "/hub", withSource);
     expect(await screen.findByTestId("art-prompt")).toHaveTextContent("Card art not downloaded yet. Get it in Game settings");
     await userEvent.click(screen.getByRole("button", { name: "Get it in Game settings" }));
-    await screen.findByText("Card art");
+    await screen.findByText("Card pictures");
     ui.unmount();
     // art present: no prompt
     open(fakeTools(3).tools, "/hub", withSource);
@@ -210,6 +213,41 @@ describe("cards without a picture", () => {
 });
 
 describe("portable artwork", () => {
+  it("keeps the folder with the other picture actions and can stop using it without touching the files", async () => {
+    const { tools } = fakeTools();
+    const folders: string[] = [];
+    tools.library = async (_id, folder) => {
+      folders.push(folder);
+      return { game: "onepiece", present: 3, total: 3, shared: 0, missing: [] };
+    };
+    tools.pictures = async action => action === "status" ? "1.0.0" : null;
+    const path = "/example/Card pictures";
+    let choice: string | null = null;
+    const ui = renderGameSettings({ art: tools, pickFolder: async () => choice });
+    await userEvent.click(await screen.findByText("Card pictures"));
+    const use = await screen.findByRole("button", { name: "Use a folder" });
+    const row = use.parentElement!;
+    expect(row).toContainElement(screen.getByRole("button", { name: "Add from link" }));
+    expect(row).toContainElement(screen.getByRole("button", { name: "Import file" }));
+    expect(screen.getByText("Pictures in your folder are used first, matched by card number.")).toBeVisible();
+    expect(screen.queryByText(/Personal folder|Installed card art/)).toBeNull();
+    await userEvent.click(use);
+    expect(screen.queryByText("Stop using folder")).toBeNull();
+    choice = path;
+    await userEvent.click(use);
+    expect(await screen.findByText(path)).toBeVisible();
+    expect(folders.at(-1)).toBe(path);
+    await userEvent.click(screen.getByRole("button", { name: "Stop using folder" }));
+    expect(folders.at(-1)).toBe("");
+    expect(ui.services.settings.getState().artFolder).toBe("");
+    expect(screen.queryByText(path)).toBeNull();
+    expect(screen.queryByText("Stop using folder")).toBeNull();
+    const section = screen.getByText("Picture sources").closest("details")!;
+    expect(section.lastElementChild).toHaveTextContent("Toei Animation");
+    expect(within(section).getAllByText(/TCGgym is unofficial/)).toHaveLength(1);
+    expect(section).not.toHaveTextContent(/Card pictures and names belong|comes with the app/);
+  });
+
   it("credits the rights holders, shows missing art and requires confirmation before downloading", async () => {
     const { tools } = fakeTools();
     let ready = false;
@@ -222,7 +260,7 @@ describe("portable artwork", () => {
       ready = true;
       return 3;
     };
-    open(tools);
+    open(tools, "/hub?tab=settings", { ...withSource, game: "onepiece" });
     expect(await screen.findByText(/does not own the artwork/)).toBeVisible();
     expect(screen.getByText(/Bandai/)).toHaveTextContent("Toei Animation");
     expect(screen.getByText("2 of 3 ready")).toBeVisible();

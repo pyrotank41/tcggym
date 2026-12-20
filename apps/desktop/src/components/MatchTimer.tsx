@@ -17,6 +17,7 @@ export function MatchTimer({ turn }: { turn: number }) {
   const online = useGame(s => s.snapshot?.online);
   const remote = online?.clock;
   const due = useGame(s => s.snapshot?.observation.view.decision_maker);
+  const proposal = useGame(s => !!s.snapshot?.online?.take_back?.pending);
   const human = useGame(s => s.snapshot?.human_seat ?? 0);
   const friend = useGame(s => s.snapshot?.hub?.mode === "friend");
   const over = useGame(s => s.snapshot?.status === "over");
@@ -86,7 +87,7 @@ export function MatchTimer({ turn }: { turn: number }) {
         <Reading ms={round ? remaining : elapsed} countdown={round} label={extra ? "Overtime left" : round ? "Round time left" : "Match elapsed"} />
       </span>
     </div>
-    {remote?.paused && !over && <div role="status" className="extra-turn">Paused · Reconnecting</div>}
+    {remote?.paused && !over && <div role="status" className="extra-turn">Paused · {proposal ? "Rewind" : "Reconnecting"}</div>}
     {extra && <div role="status" className="extra-turn">
       {remaining <= 0 ? "Finish the current resolution" : "Overtime · Turn " + turnIndex + " of 3"}
     </div>}

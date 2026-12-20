@@ -2,6 +2,18 @@
 
 Gin Rummy ships directly from the [included game folder](../packs/gin-rummy/). Its standard deck is fixed.
 
+## Legacy room declarations
+
+Any game can declare `"online_rooms": true` in its pack manifest. The desktop and referee use the same declaration. The game maker is responsible for compatibility. See [the pack guide](GAME_AUTHORS.md#online-rooms).
+
+Three signed rules releases predate the field. The engine reads the [legacy declarations](../crates/tcggym-engine/src/legacy_online_rooms.rs) only when the field is missing. The game ID, pack ID and rules release must all match.
+
+| Game ID | Pack ID | Rules releases declaring rooms |
+| --- | --- | --- |
+| `onepiece` | `onepiece-ruleset` | `0.1.0`, `0.1.1`, `0.1.2-beta.1` |
+
+An attached card list leaves the rules release unchanged. The lookup preserves the original bytes, signatures and room fingerprints. An explicit `false` always takes precedence. These releases also declare `"life_tiebreaks": true` for the tournament clock. The next One Piece rules release should include both `"online_rooms": true` and `"life_tiebreaks": true`. Retire the legacy entries when the corresponding signed releases are no longer served or needed for recovery.
+
 ## Building One Piece
 
 The [game repository](https://github.com/pyrotank41/tcggym-onepiece) owns the rules, dated formats and two decks of invented cards. The [build pin](../crates/tcggym-app/onepiece.json) records the reviewed commit, version, repository, archive SHA-256 and download and feed URLs. Only the built-in ID gets the verified badge. Loading a folder cannot replace it.
@@ -38,8 +50,8 @@ Switching never changes an open match or room. It applies at the next game. Turn
 
 The [seat protocol](SEAT_API.md) fixes the engine, pack version, core rules version, catalog fingerprint and format when the host creates the room. A joiner reads the invite manifest before admission. Missing versions come only from the pinned publisher's versioned signed release. The client and referee both reject mismatches. Record playback rebuilds that same catalog and verifies the final result.
 
-The server registers each dated format for its bundled game. Operators can supply additional reviewed release directories in `TCGGYM_ROOM_PACKS`, separated by the system path separator. Verify the signed release and SHA-256 before extracting it into a dedicated directory. Keep the old directories and restart the server with the full list so stored rooms and records can be restored.
+The referee loads games that declare rooms and have two seats. It serves each game’s default and dated formats on their matching channel, including undated beta formats on the beta referee. Operators can supply additional reviewed release directories in `TCGGYM_ROOM_PACKS`, separated by the system path separator. Verify the signed release and SHA-256 before extracting it into a dedicated directory. Keep the old directories and restart the server with the full list so stored rooms and records can be restored.
 
-The server also loads signed One Piece card list releases from `TCGGYM_CARD_RELEASES`, a directory laid out like the desktop's `card-releases/<version>/{signed.json, cards.tar}`. It verifies each with the pinned key at startup and combines every rules version with every card release in the same shared way as the desktop, so game hashes match. The hosted server has them baked into its image. See [One Piece cards](CARD_DOWNLOAD.md#online-rooms).
+The server also loads signed One Piece card list releases from `TCGGYM_CARD_RELEASES`, a directory laid out like the desktop's `card-releases/<version>/{signed.json, cards.tar}`. It verifies each with the pinned key at startup and combines each card release only with compatible versions of its target pack in the same shared way as the desktop, so game hashes match. The hosted server has them baked into its image. See [One Piece cards](CARD_DOWNLOAD.md#online-rooms).
 
 Unofficial; not affiliated with any card game publisher.

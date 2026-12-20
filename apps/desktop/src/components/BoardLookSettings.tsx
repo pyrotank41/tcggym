@@ -97,7 +97,6 @@ export function BoardLookSettings({ onePiece = true }: { onePiece?: boolean }) {
           <span>{dim}%</span>
         </label>
       </fieldset>
-      <GlassSettings onePiece={onePiece} />
       <label className="flex items-center gap-3 text-sm">
         Opponent's side
         <select className="rounded-md border border-line bg-surface px-2 py-1.5" value={side} onChange={(e) => set({ opponentSide: e.target.value as OpponentSide })} aria-label="Opponent's side">
@@ -110,6 +109,10 @@ export function BoardLookSettings({ onePiece = true }: { onePiece?: boolean }) {
         Show attack arrow
       </label>
       <p className="ml-6 mt-1 text-xs text-muted">The red frame marks the current target, including a blocker.</p>
+      <details className="advanced-look text-sm">
+        <summary>Advanced appearance</summary>
+        <GlassSettings onePiece={onePiece} />
+      </details>
     </div>
   );
 }

@@ -26,6 +26,11 @@ use url::Url;
 pub const ALLOWED: &[&str] = &[
     "https://github.com/pyrotank41/tcggym/blob/main/docs/SEAT_API.md",
     "https://github.com/pyrotank41/tcggym/blob/main/docs/PROGRAM_EXAMPLE.md",
+    concat!(
+        "https://github.com/pyrotank41/tcggym/blob/v",
+        env!("CARGO_PKG_VERSION"),
+        "/docs/CARD_PICTURES.md"
+    ),
     "https://tcggym.org/",
 ];
 /// Every page on the website may open.
@@ -89,7 +94,13 @@ fn https(link: &str) -> Option<Url> {
 pub fn allowed(link: &str) -> Res<Url> {
     let url = https(link).ok_or(REFUSED)?;
     let listed = || LISTED.lock().is_ok_and(|set| set.contains(link));
-    if ALLOWED.contains(&link) || url.host_str() == Some(SITE) || listed() {
+    let draft = url.host_str() == Some("github.com")
+        && url.path() == "/pyrotank41/tcggym/issues/new"
+        && url.fragment().is_none()
+        && link.len() <= 2048
+        && url.query_pairs().map(|(key, _)| key).eq(["template", "title", "body"])
+        && url.query_pairs().next().is_some_and(|(_, value)| value == "bug.yml");
+    if draft || crate::game_updates::pinned_release_page(link) || ALLOWED.contains(&link) || url.host_str() == Some(SITE) || listed() {
         Ok(url)
     } else {
         Err(REFUSED.into())
@@ -254,12 +265,24 @@ mod tests {
             "https://tcggym.org/a/../b",
             "https://github.com/pyrotank41/tcggym/blob/main/docs/SEAT_API.md/../../../../evil",
             "https://github.com/someone-else/tcggym/blob/main/docs/SEAT_API.md",
+            "https://github.com/pyrotank41/tcggym/blob/main/docs/CARD_PICTURES.md",
+            "https://github.com/pyrotank41/tcggym/blob/v0.0.0/docs/CARD_PICTURES.md",
             "file:///etc/passwd",
             "javascript:alert(1)",
             "tcggym://open",
             "/Applications/Calculator.app",
         ] {
             assert!(allowed(link).is_err(), "{link}");
+        }
+    }
+
+    #[test]
+    fn only_the_public_issue_draft_is_allowed() {
+        let draft = "https://github.com/pyrotank41/tcggym/issues/new?template=bug.yml&title=Problem&body=Steps";
+        assert!(allowed(draft).is_ok());
+        for wrong in [draft.replace("pyrotank41", "other"), draft.replace("bug.yml", "other.yml"),
+                     draft.replace("github.com", "github.com.example.com"), format!("{draft}&labels=x")] {
+            assert!(allowed(&wrong).is_err());
         }
     }
 

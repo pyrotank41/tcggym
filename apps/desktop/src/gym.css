@@ -55,7 +55,6 @@
 .gym-shell input::placeholder, .sheet input::placeholder { color: var(--muted); opacity: 1; }
 .gym-shell :is(b, strong), .sheet strong { font-weight: 600; }
 .gym-shell .gym-panel, .sheet { min-width: 0; overflow-wrap: anywhere; }
-.game-settings .picture-settings { border: 0; padding: 0; margin: 0; }
 .gym-shell .settings-grid :is(label, legend) { font-size: 13px; }
 .gym-shell .settings-grid label:has(input[type="checkbox"]) { flex-wrap: nowrap; }
 .gym-shell .game-settings .print-row { margin-top: 16px; }
@@ -135,6 +134,25 @@
   padding: 4px 12px; background: none; border-color: #5a3550; color: #e9a6d3; font-weight: 400;
 }
 .game-divider { width: 1px; height: 24px; flex: none; background: var(--bar-line); }
+.game-identity, .shelf-heading { display: flex; align-items: center; gap: 8px; }
+.game-identity { flex: none; }
+.shelf-heading { flex-wrap: wrap; gap: 5px; }
+.unofficial-badge {
+  display: inline-flex; flex: none; align-items: center; white-space: nowrap; padding: 1px 7px;
+  border: 1px solid rgb(207 188 255 / 32%); border-radius: 20px;
+  color: var(--bar-muted, #ded5f1); font: 500 11px/1.45 var(--body, system-ui);
+}
+.shelf-heading .unofficial-badge { padding-inline: 5px; font-size: 10px; color: #ded5f1; }
+.room-presence .unofficial-badge { margin-left: 5px; }
+@media (max-width: 1520px) {
+  .top-bar:has(.game-identity) .room-presence .unofficial-badge { display: none; }
+}
+@media (max-width: 1280px) {
+  .room-presence .unofficial-badge { display: none; }
+}
+@media (max-width: 1100px) {
+  .top-bar:has(.game-identity .unofficial-badge) .bounty-pill { display: none; }
+}
 .game-bar-name {
   margin: 0; flex: none; max-width: 20ch; overflow: hidden; white-space: nowrap;
   text-overflow: ellipsis; font: 700 22px/1 var(--display); color: white;
@@ -202,6 +220,12 @@
 .match-result .sheet-head h2 { font: 700 clamp(44px,6vw,64px)/1.1 var(--display); }
 .match-result .sheet-close { position: absolute; right: -8px; top: -16px; }
 .match-result .sheet-actions { justify-content: center; padding-top: 24px; gap: 8px; }
+.match-result .sheet-actions .leave-result {
+  width: 100%; flex-wrap: wrap; padding: 6px 0 0; background: none; border: 0;
+}
+.leave-result small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.match-result .leave-result small::before { content: "·"; margin-right: 8px; }
+.match-menu .room-button.leave-result { display: flex; flex-direction: column; align-items: start; gap: 1px; }
 .match-result .play-again { margin-top: 12px; color: var(--accent); font-weight: 600; }
 .match-result .play-again:hover { text-decoration: underline; }
 .sheet-wide { width: min(780px,100%); }
@@ -235,20 +259,22 @@
 .welcome-actions { display: flex; flex-direction: column; gap: 8px; width: min(320px,100%); margin: 24px auto 0; }
 
 .welcome-actions .room-button { min-height: 44px; }
-/* Equal outer tracks center the library independently of the footer. On short
-   windows the first track collapses and #main scrolls the whole page. */
+/* Keep the entire shelf, including its heading, midway between the bar and
+   the visible dock. Equal gaps collapse together when the library grows. */
+.home-notice { flex: 1; color: var(--bar-muted); text-align: center; font-size: var(--small); line-height: 1.35; }
+.gym-shell #main:has(> .home-page) { display: flex; flex-direction: column; }
 .home-page {
-  height: 100%; padding: 16px; display: grid;
-  grid-template-rows: minmax(0, 1fr) max-content minmax(min-content, 1fr);
+  flex: 1 0 auto; padding: 16px; display: grid; row-gap: 16px;
+  grid-template-rows: minmax(min-content, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
 }
-.home-library { grid-row: 2; justify-self: center; width: fit-content; max-width: 100%; min-width: 0; }
+.home-library { grid-row: 1; place-self: center; width: fit-content; max-width: 100%; min-width: 0; }
 .home-library > :is(details, [role="alert"]) { margin-block: 12px; }
-.home-page footer { grid-row: 3; align-self: end; padding-top: 8px; text-align: center; }
+.home-bottom { grid-row: 2; }
 .shelf-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
 .shelf-head .room-heading { margin: 0; font: 700 22px/1.45 var(--display); }
 .shelf-version { margin-left: auto; font-size: var(--small); color: var(--muted); }
-.shelf { display: flex; justify-content: center; flex-wrap: wrap; gap: 16px; padding: 8px 0; }
+.shelf { display: flex; justify-content: center; flex-wrap: wrap; gap: 16px; padding-top: 8px; }
 .shelf-tile {
   flex: none; width: 208px; max-width: 100%; min-width: 0; min-height: 190px; border-radius: 16px; background: var(--surface);
   border: 1px solid var(--border); position: relative; display: flex; align-items: flex-end; padding: 16px;
@@ -265,7 +291,7 @@ button.shelf-feature { border: 2px solid var(--accent); }
 .shelf-add { border-style: dashed; align-items: center; }
 .shelf-add .coming-soon-body { display: flex; flex-direction: column; align-items: center; gap: 4px; font-weight: 600; }
 .shelf-plus { font-size: 34px; line-height: 1; font-weight: 400; }
-.dock { display: flex; justify-content: center; gap: 24px; padding-top: 16px; }
+.dock { display: flex; justify-content: center; gap: 24px; }
 .dock-item { white-space: nowrap; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: var(--small); color: var(--muted); }
 .dock-item span { width: 46px; height: 46px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); display: grid; place-items: center; font-size: 18px; color: var(--text); }
 .dock-item:hover { color: var(--text); }
@@ -308,11 +334,18 @@ button.shelf-feature { border: 2px solid var(--accent); }
 .profile-actions button:disabled { color: var(--muted); }
 .profile-layout .profile-fields dd { background: none; padding: 4px 0 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
 
-.game-settings a, .picture-row > dd > button { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.game-settings a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+/* Let the document grow with open sections. A second scrolling viewport
+   inside the window can leave the last controls out of reach in WebKit. */
+.gym-shell:has(.game-page-body[data-tab="settings"]) { height: auto; min-height: 100dvh; }
+.gym-shell:has(.game-page-body[data-tab="settings"]) > .top-bar { position: sticky; top: 0; z-index: 10; }
+.gym-shell #main:has(.game-page-body[data-tab="settings"]) { overflow: visible; flex: none; }
 .game-settings { max-width: 620px; margin-inline: auto; }
 .game-settings .stats-rows { margin: 0; }
-.game-settings .picture-row { flex-wrap: wrap; }
-.picture-row #picture-tools { width: 100%; text-align: left; }
+.game-settings .picture-settings { border: 0; border-radius: 0; border-bottom: 1px solid var(--border); padding: 0 0 16px; margin: 0 0 16px; }
+.game-settings .advanced-look { margin-top: 12px; }
+.game-settings .advanced-look > summary { font-weight: 500; }
+.game-settings .advanced-look > summary:hover { color: var(--accent); }
 .game-settings .game-switch { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .game-settings > .game-switch, .game-settings .beta-rules { margin-top: 12px; }
 .game-switch input { flex: none; appearance: none; width: 34px; height: 20px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; cursor: pointer; }
@@ -375,3 +408,40 @@ button.shelf-feature { border: 2px solid var(--accent); }
 .replay-list td { border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .replay-list td:first-child, .replay-list td:nth-child(4) { white-space: nowrap; color: var(--muted); }
 .replay-list td:last-child { padding-right: 0; text-align: right; }
+
+.room-control { position: relative; display: flex; align-self: stretch; }
+.top-bar-end:has(.room-control) { gap: 12px; }
+.top-bar .room-presence {
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  padding: 0 13px; border: 1px solid rgb(183 156 255 / 28%); border-radius: 20px;
+  background: transparent; box-shadow: none; color: var(--bar-text); font: inherit; font-weight: 400;
+}
+.top-bar .room-presence:is(:hover, [aria-expanded="true"]) { border-color: rgb(183 156 255 / 55%); }
+.room-dot { width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: #ff7bc8; }
+.room-name { max-width: 17ch; overflow: hidden; text-overflow: ellipsis; }
+.room-phase { margin-left: 3px; color: var(--bar-muted); }
+.room-popover {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 112; min-width: 188px; padding: 5px;
+  border: 1px solid #4b3d6e; border-radius: 12px; background: #231d35; color: #efe8ff;
+  box-shadow: 0 10px 28px #0005;
+}
+.room-popover button { display: block; width: 100%; padding: 10px 12px; text-align: left; border-radius: 7px; }
+.room-popover button:is(:hover, :focus) { background: #393051; }
+.room-popover button[aria-disabled="true"] { opacity: .55; cursor: default; }
+.room-popover [role="status"] { display: block; padding-inline: 12px; color: #bdb5cf; }
+.sheet-backdrop:has(.room-conflict) { background: rgb(10 8 18 / 55%); }
+.sheet.room-conflict {
+  width: min(432px,100%); border-color: #4b3d6e; box-shadow: 0 24px 64px #0006;
+}
+.sheet.room-conflict .sheet-head h2 { font: 700 21px/1.3 var(--body, system-ui); }
+.sheet.room-conflict p { color: var(--muted); font-size: 14px; line-height: 1.5; text-wrap: balance; }
+.sheet.room-conflict .sheet-actions { padding-top: 20px; }
+@media (max-width: 1200px) {
+  .top-bar .room-presence { padding-inline: 10px; font-size: 12px; }
+  .room-name { max-width: 10ch; }
+  .top-bar:has(.room-presence) .bounty-pill, .top-bar:has(.room-presence) .beta-chip { display: none; }
+  .gym-shell .top-bar:has(.room-presence), .gym-shell .top-bar-end:has(.room-presence) { gap: 8px; }
+  .top-bar:has(.room-presence) .game-tab { padding-inline: 6px; font-size: 13px; }
+  .top-bar:has(.room-presence) .user-card b { display: none; }
+  .top-bar:has(.room-presence) .user-card { padding: 4px; }
+}

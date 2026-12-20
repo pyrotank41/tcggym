@@ -117,6 +117,8 @@ export interface PromptView {
   resource_pick?: ResourcePickView;
 }
 export interface ResourcePickView {
+  /** Eligible pool cards before provisional rest, only for the player paying a cost. */
+  payment_cards?: Handle[];
   kind: "rest" | "ready" | "give" | "return";
   owner: number;
   left: number;
@@ -484,6 +486,12 @@ export interface PackInfo {
   /** "own-faces", "local-folder" or "player-source". */
   art: string;
   bundled: boolean;
+  /** Resolved by the engine from the manifest. Missing means local play only. */
+  online_rooms?: boolean;
+  supports_rewind?: boolean;
+  /** Display the game maker’s unofficial label beside the title. */
+  unofficial?: boolean;
+  life_tiebreaks?: boolean;
   players: number;
   stats: string[];
   zones: ZoneInfo[];
@@ -612,7 +620,7 @@ export interface FinalZones {
   deck: string[];
 }
 export interface RoomAdmission { address?: string; game_id: number; code: string; seat: number; board?: PackInfo }
-export interface RoomGame { version: string; format?: string; requested_program?: string }
+export interface RoomGame { manifest?: RoomManifest; program_deck?: RoomDeck; version: string; format?: string; requested_program?: string }
 export type RoomTimer = { preset: "off" } | { preset: "store" } | { preset: "championship" } | { preset: "custom"; minutes: number };
 export interface RoomClock {
   timer: RoomTimer;
@@ -622,6 +630,7 @@ export interface RoomClock {
   paused: boolean;
   overtime_turn: number | null;
 }
+export type ProgramDeck = { id: string; name: string; deck: Pick<LocalDeck, "cards"> };
 export type RoomDeck = string | Pick<LocalDeck, "cards">;
 export interface RoomAnnotation {
   seat: number;
@@ -637,7 +646,56 @@ export interface RoomChat {
   chat_enabled?: boolean;
   messages?: RoomAnnotation[];
 }
+export type RewindAction =
+  | { kind: "ask"; revision: number; target_revision: number }
+  | { kind: "accept" | "decline" | "cancel" | "mute"; request: string };
+export interface RewindEvent {
+  requested_by: number;
+  from_revision: number;
+  target_revision: number;
+  to_revision: number;
+}
+export interface RewindView {
+  revision: number;
+  timeline: number[];
+  remaining: number | null;
+  cooldown_ms: number;
+  pending: { mine: boolean; target_revision: number; request: string; left_ms: number; description: string } | null;
+}
+export interface RoomPreview { rewind: boolean; rewind_limit?: number | null; manifest: RoomStatus["manifest"]; timer: RoomTimer | null }
+export type RoomManifest = RoomStatus["manifest"];
+export interface SessionSetup {
+  manifest: RoomManifest;
+  timer: RoomTimer;
+  rewind: boolean;
+  rewind_limit: number | null;
+  post_game_reveal: boolean;
+}
+export interface SessionGame { code: string; beta: boolean; winner: number | null; reason: string; setup: SessionSetup }
+export interface SessionView {
+  program_id?: string | null;
+  game_count?: number; content_version?: number; messages?: RoomAnnotation[];
+  id: string; names: (string | null)[]; score: number[]; games: SessionGame[];
+  setup: SessionSetup; beta: boolean; present: boolean; ending: string | null;
+  idle_ms: number; break_ms: number; offer_ms: number; next: string | null;
+  offer: { share_record?: boolean; reply?: RoomStatus["invite_status"]; id: string; from: number; setup: SessionSetup; beta: boolean } | null;
+}
+export type SessionAction =
+  | { kind: "offer"; setup: SessionSetup; deck: RoomDeck; program_deck?: RoomDeck; share_record?: boolean }
+  | { kind: "accept"; offer: string; deck: RoomDeck }
+  | { kind: "cancel"; offer: string }
+  | { kind: "message"; id: number; text: string }
+  | { kind: "stay" | "leave" };
 export interface RoomStatus extends RoomChat {
+  program_deck?: RoomDeck;
+  session_id?: string;
+  names?: (string | null)[];
+  rewind?: boolean;
+  rewind_limit?: number | null;
+  lobby_ms?: number;
+  peer_away?: boolean;
+  take_back?: RewindView;
+  rewind_events?: RewindEvent[];
   invite_status?: { message?: string; action?: { label: string; url: string } } & (
     | { state: "queued"; position?: number }
     | { state: "declined"; reason: "not_invited" | "at_capacity" | "daily_limit" | "unavailable" | "unsupported" }
@@ -658,7 +716,7 @@ export interface RoomStatus extends RoomChat {
 }
 export interface GameSnapshot {
   /** `format`: the room's format, so the board shows the format's own spots from the start. */
-  online?: RoomChat & { revision: number; clock?: RoomClock; programs?: RoomStatus["programs"]; format?: string | null };
+  online?: RoomChat & { rewind?: boolean; take_back?: RewindView; session_id?: string; names?: (string | null)[]; revision: number; clock?: RoomClock; programs?: RoomStatus["programs"]; format?: string | null };
   final_zones?: FinalZones[];
   /** Opponent's sorted final hand, life and full original deck list in a finished room. */
   post_game_reveal?: FinalZones;
@@ -712,13 +770,16 @@ export interface ReplayListing {
 }
 export type ReplaySource = { kind: "saved"; id: string } | { kind: "path"; path: string };
 export interface OnlineHistoryEntry {
+  beta?: boolean;
+  rewind_enabled?: boolean;
+  rewound?: number;
   code: string;
   pack?: string | null;
   finished_at: string;
   seat: number;
   has_program_seat: boolean;
   replay_available: boolean;
-  result: { winner: number | null; reason: string | { kind: string } };
+  result: { winner: number | null; reason: string | { kind: string }; comparison?: string };
 }
 export interface ReplayInfo {
   downloaded?: { manifest: RoomStatus["manifest"]; finished_at: string; timer: RoomTimer; board: PackInfo };
@@ -810,4 +871,55 @@ export interface HubCommands {
   startHub(request: HubRequest): Promise<HubUpdate>;
   revealSeat(gameId: number): Promise<GameSnapshot>;
   rematchHub(gameId: number, matchId: string): Promise<HubUpdate>;
+}
+
+export interface PersonalScore {
+  wins: number;
+  losses: number;
+  draws: number;
+  unrated: number;
+}
+export interface OnlineOpponent extends PersonalScore {
+  key: string;
+  /** Public directory entry for a registered app, never a player account. */
+  program_id?: string | null;
+  name: string | null;
+  app: boolean;
+  games: number;
+  sessions: number;
+  latest: string;
+}
+export interface PastGame {
+  code: string;
+  beta: boolean;
+  practice: boolean;
+  rewound: number;
+  replay_available: boolean;
+  finished_at: string;
+  format: string | null;
+  version: string | null;
+  timer: RoomTimer | null;
+  turns: number | null;
+  elapsed_ms: number | null;
+  own_leader: string | null;
+  opponent_leader: string | null;
+  reason: string;
+  outcome: "win" | "loss" | "draw" | "none";
+}
+export interface PastSession extends PersonalScore {
+  key: string;
+  latest: string;
+  first_game: string;
+  games: PastGame[];
+}
+export type OpponentRecord = PersonalScore & { games: number } & (
+  | { dimension: "format" | "opponent"; label: string }
+  | { dimension: "deck"; label: { cards: Record<string, number>; leader: string | null } }
+);
+export interface OpponentsPage { opponents: OnlineOpponent[]; more: boolean }
+export interface HeadToHead {
+  opponent: OnlineOpponent | null;
+  records: OpponentRecord[];
+  sessions: PastSession[];
+  more: boolean;
 }

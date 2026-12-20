@@ -9,7 +9,7 @@ const req = { pack_id: "fake-pack", decks: ["ash", "moss"], human_seat: 0,
 const timer = { ...defaultTimer, mode: "tournament" as const };
 const client = new FakeClient();
 const initial = await client.startGame(req);
-const pack: PackInfo = { ...await client.packInfo(req.pack_id), game: "onepiece", damage_zone: "life" };
+const pack: PackInfo = { ...await client.packInfo(req.pack_id), life_tiebreaks: true, game: "example", damage_zone: "life" };
 function position(turn: number, a = [3, 20, 2], b = [3, 20, 2]): GameSnapshot {
   const snap = structuredClone(initial);
   const v = snap.observation.view;

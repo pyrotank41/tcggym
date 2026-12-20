@@ -16,6 +16,8 @@ begin
       or s.started_at <> m.started_at or s.finished_at <> m.finished_at or s.result <> m.result
       or (m.finished_at is not null and s.manifest is distinct from convert_from(m.setup,'UTF8')::jsonb->'manifest')
       or s.has_program_seat <> m.has_program_seat or m.expires_at <> m.finished_at + interval '720 hours');
+  assert exists(select from game.summaries where has_program_seat
+    and public_facts->>'program_id'='sample-4' and public_facts->>'app_name'='same');
   assert exists(select from game.matches where finished_at is not null and has_program_seat
     and convert_from(setup,'UTF8')::jsonb->>'chosen_program' is not null
     and expires_at=finished_at + interval '720 hours');
@@ -23,7 +25,7 @@ begin
   assert (select count(*)>=4 from game.summaries where manifest->>'pack'='onepiece-ruleset'
     and player0 is not null and player1 is not null
     and leaders->>0='TC-L01' and leaders->>1='TC-L02' and decks->0->>'TC-L01'='1'
-    and timer ? 'preset' and manifest ? 'format' and elapsed_ms>=0 and turn_count>0);
+    and public_facts->'leaders'=leaders and timer ? 'preset' and manifest ? 'format' and elapsed_ms>=0 and turn_count>0);
   assert exists(select from game.summaries where result->>'reason'='conceded');
   assert exists(select from game.summaries where result->>'reason'='time ran out');
 end$$;
@@ -116,6 +118,16 @@ do $$begin
 end$$;
 reset role;
 
+-- A practice game cannot complete a public cohort, even without a rewind.
+update game.summaries set rewind_enabled=true where match_id='sample-50';
+set local role tcggym_statistics;
+do $$begin
+  assert not exists(select from game.summaries where match_id='sample-50');
+  assert not exists(select from game.community_matchups where leader0='left');
+end$$;
+reset role;
+update game.summaries set rewind_enabled=false where match_id='sample-50';
+
 -- A signed-in account can only change its own setting.
 insert into auth.sessions(id,user_id) select user_id,user_id from public.accounts;
 set local request.jwt.claims = '{"sub":"00000000-0000-4000-8000-000000000001","session_id":"00000000-0000-4000-8000-000000000001","amr":[{"method":"otp"}]}';
@@ -164,6 +176,26 @@ do $$begin
 end$$;
 reset role;
 
+-- Both an unused opt-in and an amended game are practice, even with consent
+-- to public statistics. Each stays visible in its players' private history.
+insert into game.summaries
+  (match_id,player0,player1,has_program_seat,decks,leaders,result,turn_count,
+   elapsed_ms,timer,manifest,started_at,finished_at,rewind_enabled,rewound)
+select 'practice-'||n,player0,player1,false,decks,leaders,result,turn_count,
+       elapsed_ms,timer,manifest,started_at,finished_at,true,n
+from game.summaries cross join generate_series(0,1) as n
+where match_id='new-sample-1';
+do $$begin
+  assert (select count(*)=2 and sum(rewound)=1 from game.history
+          where match_id like 'practice-%' and rewind_enabled);
+end$$;
+set local role tcggym_statistics;
+do $$begin
+  assert not exists(select from game.summaries where rewind_enabled);
+  assert (select games=50 from game.community_matchups where leader0='left');
+end$$;
+reset role;
+
 -- Use actual referee games for both expiration paths. Replay deletion
 -- removes all their commands but leaves the corresponding history rows.
 do $$
@@ -199,9 +231,11 @@ rollback;
 -- Multiple pulls, including after a key replacement, have one audit entry
 -- per recipient. No audit row is written for a denied request.
 do $$begin
-  -- Four manual choices, two current named games and two explicit legacy choices.
-  -- Neither private legacy rematch may add a release.
-  assert (select count(*)=8 from game.record_releases where program='sample-4');
+  -- Four manual choices, two current named games, four signed legacy games
+  -- and two session games. Rejected attempts must not add another release.
+  assert (select count(*)=12 from game.record_releases where program='sample-4');
+  assert (select count(*)=2 from game.record_releases r join game.matches m on m.id=r.match_id
+          where r.program='sample-4' and m.session_id is not null);
   assert (select count(*)=0 from game.record_releases where program='sample-5');
   assert not exists(select from game.record_releases r join game.matches m on r.match_id=m.id
     where not m.has_program_seat or m.finished_at is null or r.released_at < m.finished_at
@@ -220,5 +254,41 @@ do $$begin
       where finished_at is not null and convert_from(setup,'UTF8')::jsonb->>'chosen_program'='sample-4';
     raise exception 'the program choice changed after the deal';
   exception when check_violation then null; end;
+end$$;
+rollback;
+
+-- Query the records from sessions_two_clients_rematch_then_switch_to_beta
+-- after the players have left. No room credential or manual fixture summary.
+begin;
+set local plpgsql.check_asserts = on;
+insert into auth.sessions(id,user_id) select user_id,user_id from public.accounts on conflict do nothing;
+insert into public.acceptances(user_id,terms_version,privacy_version,age_13_confirmed)
+  select user_id,'terms-draft-1','privacy-draft-1',true from public.accounts on conflict do nothing;
+do $$
+declare
+  pair session_hub.sessions%rowtype;
+  viewer uuid;
+begin
+  select * into strict pair from session_hub.sessions where name0='River' and name1='Sky' and score0=2 and score1=1;
+  select user_id into strict viewer from public.accounts where public_id=pair.player0;
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',viewer,'session_id',viewer,
+    'amr','[{"method":"otp"}]'::jsonb)::text,true);
+  perform set_config('test.session','session-'||pair.id,true);
+end$$;
+set local role authenticated;
+do $$
+declare
+  opponent text;
+  visit jsonb;
+begin
+  select person->>'key' into strict opponent
+    from jsonb_array_elements(public.head_to_head('onepiece-ruleset')->'opponents') person
+    where person->>'name'='Sky' and not (person->>'app')::boolean;
+  select item into strict visit
+    from jsonb_array_elements(public.head_to_head('onepiece-ruleset',opponent)->'sessions') item
+    where item->>'key'=current_setting('test.session');
+  assert visit @> '{"wins":2,"losses":1}';
+  assert jsonb_array_length(visit->'games')=3;
+  assert visit#>'{games,2}' @> '{"beta":true,"replay_available":true,"timer":{"minutes":17}}';
 end$$;
 rollback;

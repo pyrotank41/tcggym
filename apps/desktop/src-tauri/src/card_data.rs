@@ -1,4 +1,4 @@
-//! The public One Piece card list. Installed automatically from the signed public feed with no
+//! The public card list. Installed automatically from the signed public feed with no
 //! account, kept per version so saves, replays and rooms reopen old combinations, and verified
 //! again at every start. A community card source is kept apart and never treated as official.
 use crate::{
@@ -20,13 +20,13 @@ use tcggym_app::files::read_capped;
 pub const ROOT: &str = "card-releases";
 pub const COMMUNITY: &str = "card-community";
 const ENGINE: &str = env!("CARGO_PKG_VERSION");
-const IO: &str = "Could not save the One Piece card list. Check disk space and folder access.";
-const UNAVAILABLE: &str = "This room needs a One Piece card list that is unavailable.";
+const IO: &str = "Could not save the card list. Check disk space and folder access.";
+const UNAVAILABLE: &str = "This room needs a card list that is unavailable.";
 const LIVE: &str = "Finish your match before changing the card source.";
-const NEEDS_RULES: &str = "This card package needs newer One Piece rules.";
+const NEEDS_RULES: &str = "This card package needs newer game rules.";
 const LINK: &str = "Use a direct HTTPS link to a card package .tar file.";
-pub const COMMUNITY_RULES: &str = "This community card source doesn't work with the current One Piece rules.";
-/// One card-list install at a time: the daily check and a room join may both want the same version.
+pub const COMMUNITY_RULES: &str = "This community card source doesn't work with the current game rules.";
+/// One card-list install at a time: the background check and a room join may both want the same version.
 static INSTALLS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Every valid official card release on this computer, oldest first.
@@ -142,24 +142,23 @@ pub(crate) async fn fetch_channel(data: &Path, requested: Option<&str>, beta: bo
     install(data, &signed, &tar, &key)?;
     let track = if game_updates::is_beta(&release.version) { " (Preview cards beta)" } else { "" };
     let notes = if release.notes.trim().is_empty() { String::new() } else { format!(" · {}", release.notes) };
-    Ok(Some(format!("New One Piece card list {}{track}{notes}", release.version)))
+    Ok(Some(format!("New card list {}{track}{notes}", release.version)))
 }
 
-/// Launch and daily check (same setting as rules updates). Installs now; the new list is used at the
+/// Background or manual check (same setting as rules updates). Installs now; the new list is used at the
 /// next idle moment through `pending_release`, never in the middle of a match.
-pub async fn check(s: &AppState) -> Option<String> {
-    let data = with_shell(s, |shell| Ok(shell.data.clone())).ok()?;
+pub async fn check(s: &AppState) -> Res<Option<String>> {
+    let data = with_shell(s, |shell| Ok(shell.data.clone()))?;
     match fetch_channel(&data, None, beta_enabled(&data), &Web).await {
-        Err(e) if e == cards::UPDATE => Some(e),
+        Err(e) if e == cards::UPDATE => Ok(Some(e)),
         Ok(Some(notice)) => {
             with_shell(s, |shell| {
                 shell.pending_release = true;
                 Ok(())
-            })
-            .ok()?;
-            Some(notice)
+            })?;
+            Ok(Some(notice))
         }
-        _ => None,
+        other => other,
     }
 }
 
@@ -289,7 +288,7 @@ async fn download_link(link: &str) -> Res<Vec<u8>> {
     let mut bytes = Vec::new();
     while let Some(chunk) = reply.chunk().await.map_err(|_| unavailable)? {
         if bytes.len() + chunk.len() > MAX_TAR {
-            return Err("This isn't a valid One Piece card package.".into());
+            return Err("This isn't a valid card package.".into());
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -425,7 +424,7 @@ pub(crate) mod tests {
         let count = entries.len() - 1;
         entries.push((
             "manifest.json".into(),
-            json!({"count":count,"id":"onepiece-cards","min_engine":"0.2.0","min_rules":min_rules,"version":version}).to_string(),
+            json!({"count":count,"id":"onepiece-cards","pack_id":ID,"min_engine":"0.2.0","min_rules":min_rules,"version":version}).to_string(),
         ));
         entries.push(("NOTICE.md".into(), "Invented test cards.".into()));
         entries.sort();
@@ -455,7 +454,7 @@ pub(crate) mod tests {
             self.files.borrow_mut().insert(url.clone(), tar.to_vec());
             let count = cards::read_package(tar, ENGINE).map(|(m, _, _)| m.count).unwrap_or(1);
             let payload = json!({
-                "count": count, "id": "onepiece-cards", "min_engine": "0.2.0", "min_rules": "0.1.1",
+                "count": count, "id": "onepiece-cards", "pack_id": ID, "min_engine": "0.2.0", "min_rules": "0.1.1",
                 "notes": "Test cards", "sha256": format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(tar)),
                 "url": url, "version": version,
             });
@@ -521,7 +520,7 @@ pub(crate) mod tests {
         // Online: the stable feed installs 1.0.0 with no account.
         feeds.publish("1.0.0", &[]);
         let notice = block(fetch_channel(data.path(), None, false, &feeds)).unwrap().unwrap();
-        assert_eq!(notice, "New One Piece card list 1.0.0 · Test cards");
+        assert_eq!(notice, "New card list 1.0.0 · Test cards");
         assert!(feeds.asked.borrow().iter().all(|u| u.starts_with("https://github.com/pyrotank41/tcggym-onepiece-cards/")));
         assert!(block(fetch_channel(data.path(), None, false, &feeds)).unwrap().is_none());
         let app = reopen(data.path());
@@ -563,6 +562,20 @@ pub(crate) mod tests {
             }))
             .unwrap()
         }
+    }
+
+    #[test]
+    fn a_valid_signature_does_not_authorize_another_game() {
+        let feeds = Feeds::new();
+        let tar = package("1.0.0", &[]);
+        let feed = feeds.release("1.0.0", &tar);
+        let key = feeds.signer.public();
+        let mut release = cards::verify(&feed, &key, ENGINE).unwrap();
+        assert_eq!(release.pack_id, ID);
+        release.pack_id = "gin-rummy".into();
+        let wrong = feeds.signer.sign(&serde_json::to_string(&release).unwrap());
+        assert!(cards::verify(&wrong, &key, ENGINE).is_err());
+        assert!(cards::unpack(&release, &tar, ENGINE).is_err());
     }
 
     #[test]
@@ -635,7 +648,7 @@ pub(crate) mod tests {
         block(fetch_channel(data.path(), None, false, &feeds)).unwrap().unwrap();
         assert!(feeds.asked.borrow().iter().all(|u| !u.contains("beta")));
         let notice = block(fetch_channel(data.path(), None, true, &feeds)).unwrap().unwrap();
-        assert!(notice.starts_with("New One Piece card list 1.0.1-beta.1 (Preview cards beta)"), "{notice}");
+        assert!(notice.starts_with("New card list 1.0.1-beta.1 (Preview cards beta)"), "{notice}");
         let key = feeds.signer.public();
         let releases = installed(data.path(), &key);
         assert_eq!(releases.len(), 2);
@@ -800,7 +813,7 @@ pub(crate) mod tests {
         install(data.path(), &signed, &tar, &key).unwrap();
         let folder = data.path().join(ROOT).join("1.0.0");
         fs::write(folder.join("marker"), "first").unwrap();
-        // A second install of the same verified version (a room join racing the daily check) succeeds in place.
+        // A second install of the same verified version (a room join racing the background check) succeeds in place.
         install(data.path(), &signed, &tar, &key).unwrap();
         assert_eq!(fs::read_to_string(folder.join("marker")).unwrap(), "first");
         feeds.asked.borrow_mut().clear();
@@ -837,7 +850,7 @@ pub(crate) mod tests {
         let mut app = reopen(data.path());
         assert!(version(&app).ends_with("+cards.1.0.0"));
         assert_eq!(status(&app)["problem"], COMMUNITY_RULES);
-        assert_eq!(COMMUNITY_RULES, "This community card source doesn't work with the current One Piece rules.");
+        assert_eq!(COMMUNITY_RULES, "This community card source doesn't work with the current game rules.");
         game_updates::apply_channel(&mut app, Some(true), false).unwrap();
         assert!(version(&app).contains("+community."));
         assert!(status(&app)["problem"].is_null());
@@ -865,6 +878,18 @@ pub(crate) mod tests {
             let hosted = server.matching_game(&pin).unwrap();
             assert_eq!((Manifest::new(&hosted), &hosted.pack_hash), (pin, &game.pack_hash));
         }
+        // Neither an unrelated game with the same version nor a distinct catalog
+        // of that version may suppress the signed combination.
+        let combined = releases[0].combine(&rules[0]).unwrap().unwrap();
+        let mut other = combined.clone();
+        let text = &mut other.iter_mut().find(|(p, _)| p == "manifest.json").unwrap().1;
+        *text = text.replace("onepiece-ruleset", "different-game");
+        let mut distinct = combined.clone();
+        distinct.push(("formats/alternate.json".into(), r#"{"id":"alternate","version":"1","banned":[],"restricted":[]}"#.into()));
+        let catalogs = host::with_cards(vec![rules[0].clone(), other, distinct], &releases).unwrap();
+        assert_eq!(catalogs.len(), 4);
+        assert!(catalogs.contains(&combined));
+        assert_eq!(host::with_cards(vec![rules[0].clone(), combined], &releases).unwrap().len(), 2);
         // Rules alone still match too.
         let practice = tcggym_engine::Game::load(&rules[0]).unwrap();
         assert!(server.matching_game(&Manifest::new(&practice)).is_some());

@@ -11,15 +11,22 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Read};
 
 pub const ID: &str = "onepiece-cards";
+/// The trusted target for the onepiece-cards feed. Older signed releases name
+/// the feed only. A package cannot choose a different game by changing this field.
+pub const PACK_ID: &str = "onepiece-ruleset";
+fn legacy_target() -> String {
+    PACK_ID.into()
+}
+
 pub const MAX_TAR: usize = 32 * 1024 * 1024;
 pub const MAX_FEED: usize = 16 * 1024;
 pub const MAX_CARD: u64 = 64 * 1024;
 pub const MAX_COUNT: usize = 10000;
 /// Ready-made decks a card package may carry (`decks/{id}.json`), such as the official starter decks.
 pub const MAX_DECKS: usize = 500;
-pub const BAD: &str = "Could not verify the One Piece card list.";
-pub const UPDATE: &str = "Update TCGgym to get the new One Piece card list.";
-const PACKAGE: &str = "This isn't a valid One Piece card package.";
+pub const BAD: &str = "Could not verify the card list.";
+pub const UPDATE: &str = "Update TCGgym to get the new card list.";
+const PACKAGE: &str = "This isn't a valid card package.";
 pub type Files = Vec<(String, String)>;
 
 /// `crates/tcggym-app/onepiece-cards.json`: where the public card releases live.
@@ -89,6 +96,8 @@ fn hex64(s: &str) -> bool {
 pub struct Release {
     pub count: usize,
     pub id: String,
+    #[serde(default = "legacy_target")]
+    pub pack_id: String,
     pub min_engine: String,
     pub min_rules: String,
     pub notes: String,
@@ -106,6 +115,7 @@ pub fn verify(feed: &[u8], public: &PublicKey, engine: &str) -> Result<Release, 
     track_version(&item.version)?;
     track_version(&item.min_rules)?;
     if item.id != ID
+        || item.pack_id != PACK_ID
         || !(1..=MAX_COUNT).contains(&item.count)
         || !hex64(&item.sha256)
         || !item.url.starts_with("https://")
@@ -126,6 +136,8 @@ pub fn verify(feed: &[u8], public: &PublicKey, engine: &str) -> Result<Release, 
 pub struct Manifest {
     pub count: usize,
     pub id: String,
+    #[serde(default = "legacy_target")]
+    pub pack_id: String,
     pub min_engine: String,
     pub min_rules: String,
     pub version: String,
@@ -228,6 +240,7 @@ pub fn read_package(tar: &[u8], engine: &str) -> Result<Package, String> {
     let version = track_version(&manifest.version).map_err(|_| PACKAGE)?;
     track_version(&manifest.min_rules).map_err(|_| PACKAGE)?;
     if manifest.id != ID
+        || manifest.pack_id != PACK_ID
         || !(1..=MAX_COUNT).contains(&manifest.count)
         || cards.len() != manifest.count + 1
         || !cards.contains_key("DON")
@@ -255,7 +268,9 @@ pub fn unpack(release: &Release, tar: &[u8], engine: &str) -> Result<Cards, Stri
         return Err(BAD.into());
     }
     let (manifest, cards, decks) = read_package(tar, engine).map_err(|e| if e == UPDATE { e } else { BAD.into() })?;
-    if manifest.version != release.version
+    if manifest.id != release.id
+        || manifest.pack_id != release.pack_id
+        || manifest.version != release.version
         || manifest.count != release.count
         || manifest.min_engine != release.min_engine
         || manifest.min_rules != release.min_rules
@@ -309,6 +324,11 @@ impl Cards {
             .ok_or(BAD)?
             .1;
         let mut json: Value = serde_json::from_str(manifest).map_err(|_| BAD)?;
+        if self.manifest.id != ID || self.manifest.pack_id != PACK_ID
+            || json["pack_id"] != self.manifest.pack_id || json["game"] != "onepiece"
+        {
+            return Err(BAD.into());
+        }
         let v = json["pack_version"].as_str().ok_or(BAD)?;
         if track_version(v)? < track_version(&self.manifest.min_rules)? {
             return Ok(None);
@@ -488,6 +508,19 @@ mod tests {
     }
 
     #[test]
+    fn releases_are_bound_to_their_game_even_with_matching_versions() {
+        let mut cards = community(&package("1.1.0", &[]), "0.2.0").unwrap();
+        assert_eq!(cards.manifest.pack_id, PACK_ID);
+        for (game, id) in [("onepiece", "other"), ("other", PACK_ID)] {
+            let manifest = serde_json::json!({"game":game, "pack_id":id, "pack_version":"0.1.1"});
+            assert!(cards.combine(&vec![("manifest.json".into(), manifest.to_string())]).is_err());
+        }
+        cards.manifest.pack_id = "other".into();
+        let manifest = serde_json::json!({"game":"onepiece", "pack_id":"other", "pack_version":"0.1.1"});
+        assert!(cards.combine(&vec![("manifest.json".into(), manifest.to_string())]).is_err());
+    }
+
+    #[test]
     fn combined_games_get_the_package_decks_and_lose_the_rules_test_decks() {
         let preview_deck = r#"{"cards":[{"count":1,"id":"TC-P01"}],"id":"st-99","name":"Preview starter"}"#;
         let tar = package(
@@ -500,7 +533,7 @@ mod tests {
         );
         let cards = community(&tar, "0.2.0").unwrap();
         let rules: Files = vec![
-            ("manifest.json".into(), r#"{"pack_version":"0.1.1"}"#.into()),
+            ("manifest.json".into(), r#"{"game":"onepiece","pack_id":"onepiece-ruleset","pack_version":"0.1.1"}"#.into()),
             ("decks/test-red.json".into(), "{}".into()),
         ];
         let paths = |files: Files| files.into_iter().map(|(p, _)| p).filter(|p| p.starts_with("decks/")).collect::<Vec<_>>();

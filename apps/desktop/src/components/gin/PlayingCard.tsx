@@ -193,7 +193,7 @@ export function PlayingCard({ id, width, className, decorative = false, style }:
   );
 }
 
-/** The back of a card in the TCG Gym sleeve: lavender edge, plum field, a fine foil frame, lattice, rings, ellipses and a four-point star. */
+/** The back of a card in the TCGgym sleeve: lavender edge, plum field, a fine foil frame, lattice, rings, ellipses and a four-point star. */
 export function CardBackFace({ width, className, label = "Face-down card", decorative = false, style }: Omit<PlayingCardProps, "id"> & { label?: string }) {
   const uid = useUid();
   const foil = "#dfd3ff";

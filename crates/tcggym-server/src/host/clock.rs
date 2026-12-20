@@ -1,4 +1,4 @@
-//! Shared round clock, mirroring desktop round.ts for One Piece. All timestamps
+//! Shared round clock, mirroring desktop round.ts for Life tiebreaks. All timestamps
 //! are in referee uptime milliseconds. A restart resumes the committed uptime.
 use super::*;
 use tcggym_engine::view::CardPlace;
@@ -16,7 +16,7 @@ pub(super) struct Clock {
     pub view: ClockView,
     last: u64,
     seen: [u64; 2],
-    last_life: Option<usize>,
+    pub(super) last_life: Option<usize>,
 }
 
 impl Clock {
@@ -50,6 +50,19 @@ impl Clock {
         for grace in &mut self.view.grace_ms {
             *grace = (*grace).max(GRACE);
         }
+    }
+    /// Advance referee uptime only. Never spend round, player or grace time.
+    pub fn hold(&mut self, until: u64) {
+        self.last = self.last.max(until);
+        self.view.paused = true;
+    }
+    pub fn now(&self) -> u64 {
+        self.last
+    }
+    pub fn connected(&self, now: u64) -> bool {
+        self.seen
+            .iter()
+            .all(|seen| now.saturating_sub(*seen) <= CONTACT)
     }
     pub fn budget(&self) -> Option<u64> {
         let main = self.view.timer.duration_ms()?;
@@ -103,7 +116,7 @@ impl Clock {
         old: Vec<CardPlace>,
     ) -> Option<Timeout> {
         self.view.paused = false;
-        if state.is_over() || state.game().manifest.game != "onepiece" {
+        if state.is_over() || !state.game().uses_life_tiebreaks() {
             return None;
         }
         let rs = &state.game().ruleset;
@@ -155,7 +168,7 @@ impl Clock {
                 comparison: comparison.into(),
             })
         };
-        if state.game().manifest.game != "onepiece" {
+        if !state.game().uses_life_tiebreaks() {
             return end(None, "Round ended", "Unscored game");
         }
         let turns = state.turn() > zero + 3;

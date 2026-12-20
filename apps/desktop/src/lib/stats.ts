@@ -79,7 +79,7 @@ export function countedGames(entries: MatchEntry[], game?: string): StatsGame[] 
  * Rooms are joined by code today, so a game against a person is a Friends game.
  */
 export function onlineGame(row: OnlineHistoryEntry, packId: string): StatsGame | null {
-  if (row.pack !== packId) return null;
+  if (row.pack !== packId || (row.result.winner === null && row.result.comparison === "No result")) return null;
   const date = Date.parse(row.finished_at);
   if (!Number.isFinite(date)) return null;
   const { winner } = row.result;

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { FakeClient, FAKE_PACK, type BoardLayout, type CardView, type Choice, type PackInfo, type View } from "@tcggym/engine-client";
@@ -133,6 +133,22 @@ it.each([true, false])("draws the same board and hand sidebars with coarse point
   expect(page).toContainElement(screen.getByRole("region", { name: "Your side" }));
 });
 
+it("overlays the left column at each adjustable height without creating a preview spot", async () => {
+  mockPointer(false);
+  const view = await position([{ type: "end-phase" }]);
+  const { services } = renderWith(<Table sharedPlaymat hoveredCard={{ info: pack.cards[0], id: "F-001" }} view={view} pack={pack} onChoose={vi.fn()} />);
+  const left = screen.getByRole("complementary", { name: "Left bar" });
+  for (const logHeight of ["full", "three-quarters", "half"] as const) {
+    act(() => { services.settings.getState().set({ logLayout: "adjustable", logHeight }); });
+    expect(left).toHaveAttribute("data-adjustable");
+    expect(left.getAttribute("data-log")).toBe(logHeight === "full" ? null : logHeight);
+    expect(left.querySelector(".preview-plate")).toBeTruthy();
+  }
+  act(() => { services.settings.getState().set({ logLayout: "full" }); });
+  expect(left).not.toHaveAttribute("data-log");
+  expect(left).not.toHaveAttribute("data-adjustable");
+});
+
 const sidebar = () => screen.getByRole("complementary", { name: "Right bar" });
 
 const touch = () => userEvent.setup();
@@ -158,6 +174,20 @@ describe("touch: play and select from the cards (coarse pointer)", () => {
     expect(sidebar().querySelector("[data-card-panel]")).toBeNull();
     expect(log).toBeInTheDocument();
   });
+  it("keeps a selected card below the short log until the selection is cleared", async () => {
+    coarse();
+    const view = await position([play, { ...play, action: 1 }, { type: "end-phase" }]);
+    const { container, services } = renderWith(<Table sharedPlaymat view={view} pack={pack} onChoose={vi.fn()} />);
+    act(() => { services.settings.getState().set({ logLayout: "split" }); });
+    const left = screen.getByRole("complementary", { name: "Left bar" });
+    expect(left).toHaveAttribute("data-log", "split");
+    expect(left.querySelector(".empty-preview")).toBeTruthy();
+    await tapOn(container.querySelector('[data-card-handle="101"]')!);
+    expect(left.querySelector(".preview-plate")).toBeTruthy();
+    await tapOn(container.querySelector(".board")!);
+    expect(left.querySelector(".empty-preview")).toBeTruthy();
+  });
+
   it("plays a card in one tap when the engine offers one way", async () => {
     coarse();
     const view = await position([play, { type: "end-phase" }]);
@@ -302,6 +332,29 @@ it.each([1, 2])("lets a touch player give up to %i rested resources by tapping t
     await tapOn(at(104));
   }
   expect(onGiveRested).toHaveBeenCalledExactlyOnceWith(max === 1 ? [106] : [106, 105]);
+});
+
+it("lets a touch player keep a single selection and add another before attaching", async () => {
+  mockPointer();
+  const v = await position([0, 1, 2].map(index => ({ type: "mode", index })), {
+    purpose: "how-many", options: [0, 1, 2].map(index => ({ kind: "mode", index })),
+    give_rested: { target: 104, cards: [105, 106], max: 2 },
+  });
+  const zones = v.players[0]!.zones;
+  Object.assign(zones.find(z => z.name === "field")!, { cards: [card(104, "F-002")], count: 1 });
+  Object.assign(zones.find(z => z.name === "graveyard")!, {
+    cards: [105, 106].map(h => ({ ...card(h, "F-001"), rested: true })), count: 2,
+  });
+  const onGiveRested = vi.fn();
+  const { container } = renderWith(<Table view={v} pack={{ ...multiPack, game: "onepiece" }} onChoose={vi.fn()} onGiveRested={onGiveRested} />);
+  const at = (h: number) => container.querySelector(`[data-card-handle='${h}']`)!;
+  await tapOn(at(106));
+  await tapOn(at(104));
+  expect(onGiveRested).not.toHaveBeenCalled();
+  await tapOn(screen.getByRole("button", { name: "Choose another" }));
+  await tapOn(at(105));
+  await tapOn(at(104));
+  expect(onGiveRested).toHaveBeenCalledExactlyOnceWith([106, 105]);
 });
 
 /** A tiny live game: three identical resources in the pool, one unit; each attach moves one resource onto the unit and the legal list is rebuilt. */

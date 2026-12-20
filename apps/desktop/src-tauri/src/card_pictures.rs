@@ -27,7 +27,19 @@ use tcggym_app::files::read_capped;
 use tcggym_engine::art_source::HARD_MAX_IMAGE_BYTES;
 use zip::ZipArchive;
 
-const ROOT: &str = "card-pictures";
+const GAME: &str = "onepiece";
+const ROOT: &str = "hosted";
+
+fn hosted_root(data: &Path) -> Res<PathBuf> {
+    let root = crate::art_package::sources::root(data, GAME)?.join(ROOT);
+    // Move the complete signed archive and its verification metadata together.
+    let legacy = data.join("card-pictures");
+    if !root.try_exists().map_err(|_| IO)? && fs::symlink_metadata(&legacy).is_ok_and(|m| m.is_dir()) {
+        fs::rename(legacy, &root).map_err(|_| IO)?;
+    }
+    if fs::symlink_metadata(&root).is_ok_and(|m| !m.is_dir()) { return Err(IO.into()); }
+    Ok(root)
+}
 const ID: &str = "onepiece-pictures";
 /// The file name stays `onepiece.tcgcards` so the storage key and the download issuer stay unchanged.
 const BUNDLE: &str = "onepiece.tcgcards";
@@ -79,6 +91,8 @@ struct Index {
 }
 
 pub struct Images {
+    pub version: String,
+    pub updated: u64,
     zip: ZipArchive<File>,
     hashes: BTreeMap<String, String>,
 }
@@ -104,6 +118,7 @@ impl Images {
             STANDARD.encode(self.read(id)?)
         )))
     }
+    pub fn count(&self) -> usize { self.hashes.len() }
     pub fn contains(&self, id: &str) -> bool {
         self.hashes.contains_key(id)
     }
@@ -129,11 +144,12 @@ fn open(path: &Path, release: &Release) -> Res<Images> {
     if images.len() != release.count || images.keys().any(|id| !valid_id(id)) {
         return Err(BAD.into());
     }
-    Ok(Images { zip, hashes: images })
+    let updated = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    Ok(Images { zip, hashes: images, version: release.version.clone(), updated })
 }
 
 fn versions(data: &Path, key: &PublicKey) -> Vec<(Version, PathBuf, Release)> {
-    let root = data.join(ROOT);
+    let Ok(root) = hosted_root(data) else { return vec![] };
     if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
         return vec![];
     }
@@ -259,17 +275,30 @@ async fn grant(accounts: &Accounts, download: bool) -> Res<Grant> {
     serde_json::from_slice(&body).map_err(|_| BAD.into())
 }
 
-pub async fn check(data: &Path, accounts: &Accounts) -> Option<String> {
-    let public = game_updates::key().ok()?;
-    let current = versions(data, &public).pop()?.0;
-    let grant = grant(accounts, false).await.ok()?;
-    let item = match verify(grant.feed.as_bytes(), &public) {
-        Ok(item) => item,
-        Err(message) if message.starts_with("Update TCGgym") => return Some(message),
-        _ => return None,
+fn newer(feed: &[u8], key: &PublicKey, current: Version) -> Res<Option<String>> {
+    let item = verify(feed, key)?;
+    Ok((stable(&item.version)? > current).then_some(item.version))
+}
+
+// A manifest check never requests a download or spends a daily download.
+async fn available(accounts: &Accounts, key: &PublicKey, current: Version) -> Res<Option<String>> {
+    let grant = grant(accounts, false).await?;
+    newer(grant.feed.as_bytes(), key, current)
+}
+
+pub async fn check(data: &Path, accounts: &Accounts) -> Res<Option<(String, String)>> {
+    let public = game_updates::key()?;
+    let Some((current, _, _)) = versions(data, &public).pop() else {
+        return Ok(None);
     };
-    (stable(&item.version).ok()? > current)
-        .then(|| format!("One Piece card pictures {} available in Game settings", item.version))
+    let installed = current.to_string();
+    match available(accounts, &public, current).await {
+        Ok(Some(version)) => Ok(Some((installed, version))),
+        // Picture offers require an eligible account. Never prompt for access during a check.
+        Err(e) if matches!(e.as_str(), SIGN_IN | NOTICE | REFUSED | crate::accounts::REQUIRED) => Ok(None),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 async fn download(
@@ -332,36 +361,54 @@ pub struct Transfers(tokio::sync::Mutex<()>);
 #[serde(rename_all = "lowercase")]
 pub enum Action {
     Status,
+    Check,
     Install,
+    Stage,
+    Activate,
     Remove,
 }
 
-/// Remove `card-pictures/` only. Saves, decks, personal art and the card list stay.
+/// Remove the hosted source only. Saves, decks, personal art and the card list stay.
 fn remove(shell: &mut crate::DesktopApp) -> Res<()> {
-    let root = shell.data.join(ROOT);
+    let root = hosted_root(&shell.data)?;
     if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
         return Err(IO.into());
     }
     // Close the open package, then rename away from discovery first.
     shell.card_images = None;
+    shell.pending_pictures = false;
     let old = tempfile::tempdir_in(&shell.data).map_err(|_| IO)?;
     fs::rename(root, old.path().join(ROOT)).map_err(|_| IO)?;
     old.close().map_err(|_| IO.into())
 }
 
-/// Move a verified package into place and use it for card faces.
-fn commit(shell: &mut crate::DesktopApp, stage: &Path, version: &str) -> Res<()> {
-    let root = shell.data.join(ROOT);
+/// Stage a verified version on disk without changing the open image archive.
+fn commit(shell: &mut crate::DesktopApp, stage: &Path, version: &str, updating: bool) -> Res<()> {
+    let root = hosted_root(&shell.data)?;
     let target = root.join(version);
-    shell.card_images = None;
     if fs::symlink_metadata(&target).is_ok() {
+        if updating {
+            return Err("The picture pack is already installed.".into());
+        }
+        shell.card_images = None;
         // An unreadable copy of the same version: replace it.
         let old = tempfile::tempdir_in(&root).map_err(|_| IO)?;
         fs::rename(&target, old.path().join("old")).map_err(|_| IO)?;
     }
     fs::rename(stage, &target).map_err(|_| IO)?;
-    shell.card_images = newest(&shell.data, &game_updates::key()?);
+    shell.pending_pictures = true;
     Ok(())
+}
+
+fn activate(shell: &mut crate::DesktopApp, in_room: bool) -> Res<Option<String>> {
+    if in_room || shell.hub.has_live_game() || shell.app.has_live_game() {
+        return Ok(None);
+    }
+    let key = game_updates::key()?;
+    let (version, path, release) = versions(&shell.data, &key).pop().ok_or(BAD)?;
+    shell.card_images = Some(open(&path, &release)?);
+    shell.pending_pictures = false;
+    Ok(Some(version.to_string()))
 }
 
 #[tauri::command]
@@ -369,19 +416,31 @@ pub async fn onepiece_pictures(
     s: State<'_, AppState>,
     accounts: State<'_, Accounts>,
     transfers: State<'_, Transfers>,
+    rooms: State<'_, crate::online::Rooms>,
     action: Action,
     on_progress: Channel<Progress>,
 ) -> Res<Option<String>> {
+    if action == Action::Activate {
+        let in_room = rooms.in_room().await;
+        return with_shell(&s, |shell| activate(shell, in_room));
+    }
     let data = with_shell(&s, |shell| Ok(shell.data.clone()))?;
     let key = game_updates::key()?;
     let current = versions(&data, &key).pop().map(|(v, _, _)| v);
     if action == Action::Status {
         return Ok(current.map(|v| v.to_string()));
     }
+    if action == Action::Check {
+        let current = current.ok_or("No picture pack installed.")?;
+        return available(&accounts, &key, current).await;
+    }
     let _guard = transfers
         .0
         .try_lock()
         .map_err(|_| "A picture download is already running.")?;
+    if action == Action::Stage && current.is_none() {
+        return Err("No picture pack installed.".into());
+    }
     if action == Action::Remove {
         with_shell(&s, remove)?;
         return Ok(None);
@@ -391,7 +450,7 @@ pub async fn onepiece_pictures(
     if current.is_some_and(|v| stable(&item.version).is_ok_and(|new| new <= v)) {
         return Err("You already have the latest card pictures.".into());
     }
-    let root = data.join(ROOT);
+    let root = hosted_root(&data)?;
     fs::create_dir_all(&root).map_err(|_| IO)?;
     if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
         return Err(IO.into());
@@ -406,12 +465,12 @@ pub async fn onepiece_pictures(
     })
     .await
     .map_err(|_| BAD)??;
-    with_shell(&s, |shell| commit(shell, stage.path(), &version))?;
+    with_shell(&s, |shell| commit(shell, stage.path(), &version, action == Action::Stage))?;
     Ok(Some(version))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::DesktopApp;
     use serde_json::json;
@@ -436,7 +495,7 @@ mod tests {
     }
 
     /// A pictures package with one invented card's face, signed with a throwaway key.
-    fn sample(dir: &Path, version: &str) -> (PublicKey, Vec<u8>) {
+    pub(crate) fn sample(dir: &Path, version: &str) -> (PublicKey, Vec<u8>) {
         let mut image = Cursor::new(Vec::new());
         image::RgbImage::new(3, 4)
             .write_to(&mut image, image::ImageFormat::WebP)
@@ -463,6 +522,17 @@ mod tests {
     }
 
     #[test]
+    fn only_offer_a_verified_newer_picture_pack() {
+        let temp = tempfile::tempdir().unwrap();
+        let (key, feed) = sample(temp.path(), "1.10.0");
+        assert_eq!(newer(&feed, &key, Version::new(1, 9, 0)).unwrap().as_deref(), Some("1.10.0"));
+        for version in [Version::new(1, 10, 0), Version::new(1, 11, 0)] {
+            assert_eq!(newer(&feed, &key, version).unwrap(), None);
+        }
+        assert!(newer(b"invalid", &key, Version::new(1, 0, 0)).is_err());
+    }
+
+    #[test]
     fn refuses_tampered_feed_and_package_before_commit() {
         let temp = tempfile::tempdir().unwrap();
         let (key, feed) = sample(temp.path(), "1.0.0");
@@ -474,6 +544,25 @@ mod tests {
         fs::write(temp.path().join(BUNDLE), b"broken").unwrap();
         assert!(prepare(temp.path(), &feed, &key, &None).is_err());
         assert!(!temp.path().join("signed.json").exists());
+    }
+
+    #[test]
+    fn staged_pictures_wait_for_an_idle_table_and_survive_a_restart() {
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir_all(data.path().join("card-pictures")).unwrap();
+        let mut app = DesktopApp::new(data.path().into());
+        let stage = tempfile::tempdir_in(data.path()).unwrap();
+        let (key, feed) = sample(stage.path(), "1.1.0");
+        game_updates::TEST_KEY.with(|k| *k.borrow_mut() = Some(key.clone()));
+        prepare(stage.path(), &feed, &key, &None).unwrap();
+        commit(&mut app, stage.path(), "1.1.0", true).unwrap();
+        assert!(app.pending_pictures && app.card_images.is_none());
+        assert_eq!(activate(&mut app, true).unwrap(), None);
+        assert!(app.card_images.is_none());
+        assert!(newest(data.path(), &key).is_some());
+        assert_eq!(activate(&mut app, false).unwrap().as_deref(), Some("1.1.0"));
+        assert!(!app.pending_pictures && app.card_images.is_some());
+        game_updates::TEST_KEY.with(|k| *k.borrow_mut() = None);
     }
 
     #[test]
@@ -492,18 +581,22 @@ mod tests {
             game_updates::TEST_KEY.with(|k| *k.borrow_mut() = Some(key.clone()));
             prepare(stage.path(), &feed, &key, &None).unwrap();
             let mut app = DesktopApp::new(data.path().into());
-            fs::create_dir_all(data.path().join(ROOT)).unwrap();
-            commit(&mut app, stage.path(), "1.0.0").unwrap();
+            fs::create_dir_all(hosted_root(data.path()).unwrap()).unwrap();
+            commit(&mut app, stage.path(), "1.0.0", false).unwrap();
+            activate(&mut app, false).unwrap();
             let images = app.card_images.as_mut().unwrap();
             assert!(images.picture("TC-R01").unwrap().unwrap().starts_with("data:image/webp"));
             assert!(images.picture("unknown").unwrap().is_none());
             drop(app);
+            if round == 0 {
+                fs::rename(hosted_root(data.path()).unwrap(), data.path().join("card-pictures")).unwrap();
+            }
             // After a restart the newest package is found again, offline.
             let mut app = DesktopApp::new(data.path().into());
             app.install(&tcggym_app::dto::PackSource::Onepiece).unwrap();
             assert!(app.card_images.as_ref().unwrap().contains("TC-R01"), "round {round}");
             remove(&mut app).unwrap();
-            assert!(app.card_images.is_none() && !data.path().join(ROOT).exists());
+            assert!(app.card_images.is_none() && !hosted_root(data.path()).unwrap().exists());
             for (name, body) in [("saves/hub-x.json", "save"), ("decks.json", "decks"), ("art/onepiece/TC-R01.png", "art")] {
                 assert_eq!(fs::read_to_string(data.path().join(name)).unwrap(), body);
             }
@@ -525,7 +618,7 @@ mod tests {
         let feed = fs::read(candidate.join("signed.json")).unwrap();
         let release = verify(&feed, &key).unwrap();
         let data = tempfile::tempdir().unwrap();
-        let dir = data.path().join(ROOT).join(&release.version);
+        let dir = hosted_root(data.path()).unwrap().join(&release.version);
         fs::create_dir_all(&dir).unwrap();
         fs::copy(candidate.join(BUNDLE), dir.join(BUNDLE)).unwrap();
         assert_eq!(prepare(&dir, &feed, &key, &None).unwrap(), release.version);

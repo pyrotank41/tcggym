@@ -48,12 +48,8 @@ function PrintRow({ slot }: { slot: "donFront" | "donPrint" | "backPrint" }) {
   const [draft, setDraft] = useState<PersonalPrint | null>(null);
   const apply = (value: PrintChoice | DonFrontChoice) => {
     setDraft(null);
-    settings.getState().set({ [slot]: value });
-    setError("");
-    try {
-      if (localStorage.getItem("tcggym.print." + slot) === value) return;
-    } catch { /* Private or full storage. */ }
-    setError("Storage unavailable. This choice only lasts until you close the app.");
+    const stored = settings.getState().set({ [slot]: value });
+    setError(stored ? "" : "Storage unavailable. This choice only lasts until you close the app.");
   };
   return <fieldset className="print-row" disabled={busy}>
     <legend>{title}</legend>

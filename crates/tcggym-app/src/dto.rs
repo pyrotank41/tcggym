@@ -238,6 +238,11 @@ pub struct CardInfo {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PackInfo {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unofficial: bool,
+    pub online_rooms: bool,
+    pub supports_rewind: bool,
+    pub life_tiebreaks: bool,
     pub pack_id: String,
     pub pack_version: String,
     pub game: String,

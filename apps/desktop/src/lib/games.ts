@@ -1,4 +1,14 @@
+import rulesFeed from "../../../../crates/tcggym-app/onepiece.json";
+import rummy from "../../../../packs/gin-rummy/manifest.json";
 import { currentBounty, type MatchEntry } from "../stores/profile.ts";
+
+// Public labels for included packs, including their retained online versions.
+// Never use a local folder's title in a public issue draft.
+export const includedGames = [
+  { id: rulesFeed.id, game: "onepiece", title: rulesFeed.title, feed: true },
+  { id: rummy.pack_id, game: rummy.game, title: rummy.title, feed: false },
+];
+export const localOnly = "This game doesn't support online rooms yet. You can play it on this computer.";
 
 /**
  * What the top bar shows for the bounty pill while online bounty doesn't exist yet:

@@ -594,7 +594,7 @@ impl State {
             memories: self.memories.clone(),
             revealed_buffer: self.revealed_buffer.clone(),
             cost_reveals: self.cost_reveals.clone(),
-            resource_picks: self.save_resource_picks(),
+            resource_picks: self.save_resource_picks(false),
             pending,
             exposed,
             known_order,
@@ -1190,7 +1190,14 @@ impl Observation {
             memories: self.memories.clone(),
             revealed_buffer: self.revealed_buffer.clone(),
             cost_reveals: self.cost_reveals.clone(),
-            resource_picks: self.resource_picks.clone(),
+            resource_picks: {
+                let mut picks = self.resource_picks.clone();
+                if let Some(first) = picks.first_mut() {
+                    first.payment = self.view.prompt.as_ref().and_then(|p| p.resource_pick.as_ref())
+                        .is_some_and(|p| !p.payment_cards.is_empty() && p.payment_cards == first.candidates);
+                }
+                picks
+            },
             players,
             stack,
             prompt: None,

@@ -16,8 +16,8 @@ const COST_CAP = 10;
 const costActive = (f: Filters, n: number) => f.minCost === String(n) && f.maxCost === (n >= COST_CAP ? "" : String(n));
 
 /** Colour, cost, kind and search are always visible (as in other deck builders); the rest sit in "More filters". */
-export function FilterBar({ filters, change, reset, meta, leaderPicker, count }: {
-  filters: Filters; change<K extends keyof Filters>(key: K, value: Filters[K]): void; reset(): void; meta: FilterMetadata; leaderPicker: boolean; count: number;
+export function FilterBar({ filters, change, reset, meta, leaderPicker, count, outsideCount }: {
+  filters: Filters; change<K extends keyof Filters>(key: K, value: Filters[K]): void; reset(): void; meta: FilterMetadata; leaderPicker: boolean; count: number; outsideCount: number;
 }) {
   const costs = [...new Set(meta.costs.map((n) => Math.min(n, COST_CAP)))].sort((a, b) => a - b);
   const pickCost = (n: number) => {
@@ -62,7 +62,8 @@ export function FilterBar({ filters, change, reset, meta, leaderPicker, count }:
       </div>
     </details>
     <div className="deck-result-row">
-      <p role="status" className="text-sm text-muted">{count.toLocaleString()} cards</p>
+      <p role="status" className="text-sm text-muted">{count.toLocaleString()} {count === 1 ? "card" : "cards"}
+        {outsideCount > 0 && ` · ${outsideCount.toLocaleString()} outside this format`}</p>
       <Button onClick={reset} disabled={!dirty}>Clear filters</Button>
     </div>
   </div>;

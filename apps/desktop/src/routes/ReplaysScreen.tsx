@@ -1,21 +1,24 @@
 import type { OnlineHistoryEntry } from "@tcggym/engine-client";
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { useLibrary, usePackVisible, useReplay, useServices } from "../app/context.tsx";
-import { privatePackId } from "../stores/library.ts";
+import { useAccount, useLibrary, usePackVisible, useReplay, useServices } from "../app/context.tsx";
+import { includedGames } from "../lib/games.ts";
+import { isPrivatePack, privatePackId } from "../stores/library.ts";
 import { useSelectedPack } from "./GameHub.tsx";
 import { listingDate, listingParts } from "../lib/listing.ts";
 import { Button, Card, ErrorNote, Page } from "../components/Ui.tsx";
 
 export function ReplaysScreen() {
   const pack = useSelectedPack();
+  const viewer = useAccount(s => s.status?.public_id);
   const { library, replay, platform, profile } = useServices();
   const allReplays = useLibrary((s) => s.replays);
   const packs = useLibrary((s) => s.privatePacks);
   const [query, setQuery] = useState("");
   const packVisible = usePackVisible();
-  const matchesGame = (id: string) => packVisible(id) && (id === pack?.pack_id || (pack?.game === "onepiece" &&
-    (id === "onepiece-ruleset" || packs.some((p) => privatePackId(p) === id && p.game === pack.game))));
+  const matchesGame = (id: string) => packVisible(id) && !!pack && (id === pack.pack_id ||
+    includedGames.some(g => g.id === id && g.game === pack.game) ||
+    (isPrivatePack(packs, id) && packs.some(p => privatePackId(p) === id && p.game === pack.game)));
   const replays = allReplays.filter((r) => matchesGame(r.pack_id)).map((r) => ({
     id: r.id,
     date: listingDate(r.modified) ?? "—",
@@ -82,7 +85,7 @@ export function ReplaysScreen() {
           </div>
         )}
       </Card>
-      {(import.meta.env.VITE_TCGGYM_ONLINE === "1" || import.meta.env.DEV) && platform.native && <OnlineHistory matchesGame={matchesGame} />}
+      {(import.meta.env.VITE_TCGGYM_ONLINE === "1" || import.meta.env.DEV) && platform.native && <OnlineHistory key={viewer} matchesGame={matchesGame} />}
     </Page>
   );
 }
@@ -114,7 +117,8 @@ function OnlineHistory({ matchesGame }: { matchesGame: (id: string) => boolean }
     try {
       const dest = await platform.pickReplaySavePath(`online-${row.finished_at.slice(0, 10)}.replay.json`);
       if (!dest) return;
-      await client.downloadReplay!(row.code, dest);
+      if (row.beta === undefined) await client.downloadReplay!(row.code, dest);
+      else await client.downloadReplay!(row.code, dest, row.beta);
       setSaved(dest);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -133,10 +137,10 @@ function OnlineHistory({ matchesGame }: { matchesGame: (id: string) => boolean }
     {games && <ul className="match-library">
       {games.map(row => {
         const reason = typeof row.result.reason === "string" ? row.result.reason : row.result.reason.kind;
-        const result = row.result.winner === null ? "Draw" : row.result.winner === row.seat ? "Win" : "Loss";
-        return <li key={row.code} className="flex flex-wrap items-center gap-3 text-sm">
+        const result = row.result.winner === null ? (row.result.comparison === "No result" ? "No result" : "Draw") : row.result.winner === row.seat ? "Win" : "Loss";
+        return <li key={(row.beta ? "beta-" : "main-") + row.code} className="flex flex-wrap items-center gap-3 text-sm">
           <span className="min-w-0 flex-1">
-            <strong>{result} · {row.has_program_seat ? "Program" : "Player"}{row.pack && <> · {row.pack === "onepiece-ruleset" ? "One Piece" : row.pack}</>}</strong>
+            <strong>{row.beta && "Beta · "}{row.rewind_enabled && "Practice · "}{result} · {row.has_program_seat ? "Program" : "Player"}{row.pack && <> · {includedGames.find(g => g.id === row.pack)?.title ?? row.pack}</>}{!!row.rewound && ` · ${row.rewound} ${row.rewound === 1 ? "take-back" : "take-backs"}`}</strong>
             <small>{new Date(row.finished_at).toLocaleString()} · {reason.replaceAll("-", " ")}</small>
           </span>
           {row.replay_available

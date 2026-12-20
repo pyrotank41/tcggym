@@ -1,4 +1,4 @@
-//! The only IPC result is a pseudonym with access and sharing flags, plus the signed-in player's own
+//! The account IPC result is a pseudonym with access and sharing flags, plus the signed-in player's own
 //! Discord username and email for their Profile page (read from the sign-in answer, never sent to other
 //! players). Serialize session operations so a rotated refresh token is never redeemed twice by this app.
 mod browser;
@@ -19,7 +19,7 @@ const KEY: Option<&str> = option_env!("TCGGYM_SUPABASE_PUBLISHABLE_KEY");
 const CONFIG: &str = "Accounts are not configured in this build. Offline play is available.";
 const STORAGE: &str = "Cannot access the system credential store. Unlock it and try again.";
 const NETWORK: &str = "Cannot reach TCGgym accounts. Try again or play offline.";
-const REQUIRED: &str = "Sign in and confirm the agreement in Settings first.";
+pub(crate) const REQUIRED: &str = "Sign in and confirm the agreement in Settings first.";
 const EMAIL_PAUSED: &str = "Email sign-in was paused before you finished. Use Discord to sign in.";
 const DISCORD_PAUSED: &str =
     "Discord sign-in was paused before you finished. Use an email code to sign in.";
@@ -139,6 +139,10 @@ impl Accounts {
     }
 
     pub(crate) async fn room_access(&self) -> Res<Option<String>> {
+        Ok(self.room_session().await?.map(|(access, _)| access))
+    }
+
+    pub(crate) async fn room_session(&self) -> Res<Option<(String, Option<String>)>> {
         #[cfg(debug_assertions)]
         if PROJECT.is_none()
             && KEY.is_none()
@@ -150,11 +154,12 @@ impl Accounts {
         let mut session = self.session.lock().await;
         client.restore(&mut session).await?;
         let token = session.as_ref().ok_or(REQUIRED)?;
-        Ok(Some(token.access.clone()))
+        Ok(Some((token.access.clone(), token.owner.clone())))
     }
 }
 
 struct Session {
+    owner: Option<String>,
     access: String,
     refresh_at: SystemTime,
     profile: Profile,
@@ -343,6 +348,7 @@ impl Client {
             .await?
             .ok_or(STORAGE)?;
         *session = Some(Session {
+            owner: tokens.user.as_ref().and_then(|user| user.get("id")?.as_str()).map(str::to_owned),
             access: tokens.access_token,
             refresh_at: SystemTime::now() + Duration::from_secs(tokens.expires_in.min(3600) - 60),
             profile,
@@ -404,6 +410,11 @@ impl Client {
     }
 }
 
+#[tauri::command]
+pub async fn picture_notice() -> Option<String> {
+    Client::new().ok()?.project.picture_notice().await
+}
+
 impl Accounts {
     /// Offline builds do not require accounts.
     /// A partial configuration or a disabled UI must never bypass the gate.
@@ -413,6 +424,9 @@ impl Accounts {
         }
         let mut session = self.session.lock().await;
         let status = Client::new()?.status(&mut session).await?.ok_or(REQUIRED)?;
+        if status.card_notice_version.as_deref() == Some("card-notice-2") && !status.card_notice {
+            return Err("Confirm the current picture notice first.".into());
+        }
         if !status.one_piece {
             return Err(if status.accepted {
                 "One Piece cards aren't available for this account."
@@ -544,6 +558,29 @@ impl Accounts {
         let status = client.status(&mut session).await?;
         Ok(reply(status, &session))
     }
+}
+
+/// The caller can page their own history, never select the viewer or supply a URL.
+#[tauri::command]
+pub async fn head_to_head(
+    state: tauri::State<'_, Accounts>,
+    pack: String,
+    opponent: Option<String>,
+    before: Option<String>,
+) -> Res<Value> {
+    let access = state.room_access().await?.ok_or(REQUIRED)?;
+    let project = Project::new(PROJECT.ok_or(CONFIG)?, KEY.ok_or(CONFIG)?).map_err(|_| CONFIG)?;
+    project
+        .rpc(
+            "head_to_head",
+            &access,
+            json!({"game_pack":pack,"opponent_key":opponent,"before_key":before}),
+        )
+        .await
+        .map_err(|_| NETWORK)?
+        .json()
+        .await
+        .map_err(|_| NETWORK.into())
 }
 
 #[tauri::command]
@@ -711,7 +748,7 @@ mod tests {
     }
 
     fn session(profile: Profile) -> Option<Session> {
-        Some(Session { access: "short".into(), refresh_at: SystemTime::now(), profile })
+        Some(Session { owner: None, access: "short".into(), refresh_at: SystemTime::now(), profile })
     }
 
     #[test]

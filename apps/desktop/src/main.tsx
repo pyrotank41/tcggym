@@ -12,7 +12,7 @@ import "./gym.css";
 
 async function boot() {
   if (!isTauri()) {
-    document.getElementById("root")!.textContent = "Open the TCG Gym desktop app to play.";
+    document.getElementById("root")!.textContent = "Open the TCGgym desktop app to play.";
     return;
   }
   const services = createServices(new TauriClient(), await nativePlatform());

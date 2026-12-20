@@ -92,3 +92,12 @@ it("keeps printed wording and Trigger in order under the card", () => {
   expect(text.querySelector(".rule-trigger")?.textContent).toBe("[Trigger]");
   expect(container.querySelector(".pv-card")!.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
+
+it.each([true, false])("keeps printed rules and named effects without exposing timing IDs (stacked %s)", stacked => {
+  const text = "When an opponent attacks: draw 1 card.";
+  const effects = ["on-opponent-attack", "custom-timing", "activate"].map(trigger => ({ trigger, optional: false, cost: null }));
+  const { container } = renderWith(<PreviewPanel stacked={stacked} card={{ info: { ...a!, text, effects } }} pack={FAKE_PACK} />);
+  expect(screen.getByLabelText("Card text")).toHaveTextContent(text);
+  expect(container).not.toHaveTextContent(/on-opponent-attack|custom-timing/);
+  expect(screen.getByText("Activated ability (free)")).toBeVisible();
+});

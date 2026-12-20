@@ -32,7 +32,7 @@ From the repository root, run the tests in a temporary in-memory database. These
 tmp=$(mktemp -d)
 npm install --prefix "$tmp" --ignore-scripts --no-audit --no-fund @electric-sql/pglite@0.6.3
 cp supabase/tests/check.mjs "$tmp/check.mjs"
-node "$tmp/check.mjs" supabase/migrations/*.sql supabase/seed.sql supabase/tests/accounts.sql
+node "$tmp/check.mjs" supabase/migrations/*.sql supabase/seed.sql supabase/tests/{accounts,head-to-head}.sql
 ```
 
 Keep the seed and fixtures out of hosted databases. For questions about privacy, write to [contact@tcggym.org](mailto:contact@tcggym.org).

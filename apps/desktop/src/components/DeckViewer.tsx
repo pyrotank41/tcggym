@@ -8,7 +8,7 @@ import { CardFace } from "./CardFace.tsx";
 import { deckWarnings, exportDeck, leaderOf, shortDeckName, sortDeckEntries } from "../lib/decks.ts";
 import { localId } from "../lib/localId.ts";
 import { useServices } from "../app/context.tsx";
-import { copyText } from "./deck/ImportDeck.tsx";
+import { copyText } from "../lib/clipboard.ts";
 import "./deck-viewer.css";
 
 const totals = (deck: LocalDeck) => {

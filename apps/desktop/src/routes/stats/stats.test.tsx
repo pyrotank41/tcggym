@@ -44,7 +44,7 @@ describe("Stats tab", () => {
     open([match({ mode: "solo" }), match({ mode: "friend" })]);
     expect(await screen.findByText("No games yet")).toBeInTheDocument();
     expect(within(yours()).queryByText("win rate")).toBeNull();
-    expect(screen.queryByRole("region", { name: "Leaders you've played" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Decks you've played" })).toBeNull();
     expect(screen.getByRole("link", { name: "Go to Play" })).toBeInTheDocument();
     // The Bounty panel keeps its layout, greyed and without a number.
     const bounty = screen.getByRole("region", { name: "Bounty" });
@@ -52,7 +52,7 @@ describe("Stats tab", () => {
     expect(bounty.textContent).not.toMatch(/\d{2,}/);
   });
 
-  it("works out Your stats and the leaders table, and the filters change them", async () => {
+  it("works out Your stats and the decks table, and the filters change them", async () => {
     open([
       match({ score: 1 }),
       match({ score: 0, firstSeat: 1 }),
@@ -67,7 +67,10 @@ describe("Stats tab", () => {
     expect(tile("going second")).toBe("0%");
     expect(within(yours()).getByText("Red Zoro · 67%")).toBeInTheDocument();
     expect(within(yours()).getByText("vs Black Lucci · 75%")).toBeInTheDocument();
-    const table = screen.getByRole("region", { name: "Leaders you've played" });
+    const table = screen.getByRole("region", { name: "Decks you've played" });
+    expect(within(yours()).getByText("Best deck")).toBeVisible();
+    expect(within(table).getByRole("columnheader", { name: "Deck" })).toBeVisible();
+    expect(within(yours()).queryByText(/\bleaders?\b/i)).toBeNull();
     expect(within(table).getAllByRole("row").slice(1).map(r => within(r).getByRole("rowheader").textContent)).toEqual(["Red Zoro", "Purple Robin"]);
 
     await userEvent.click(screen.getByRole("button", { name: "Last 30 days" }));

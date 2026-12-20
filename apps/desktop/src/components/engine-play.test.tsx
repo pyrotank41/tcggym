@@ -109,3 +109,16 @@ it("offers drawn effect targets on the cards and keeps off-table choices availab
   await userEvent.click(question.getByRole("button", { name: /Stop here/ }));
   expect(onChoose).toHaveBeenLastCalledWith({ type: "answer", yes: false });
 });
+
+it("keeps the leader action between the turn summary and the phase button on the shared board", async () => {
+  const onChoose = vi.fn();
+  const { container } = renderWith(
+    <Table view={attack} pack={pack} onChoose={onChoose} sharedPlaymat
+      turn={<span>Your turn</span>} slots={{ controls: <button>End main phase</button> }} />,
+  );
+  const action = container.querySelector<HTMLButtonElement>(".shared-turn > .leader-actions > .leader-action")!;
+  expect(action.parentElement?.previousElementSibling).toHaveTextContent("Your turn");
+  expect(action.parentElement?.nextElementSibling).toHaveTextContent("End main phase");
+  await userEvent.click(action);
+  expect(onChoose).toHaveBeenCalledWith(attack.legal_choices.find(c => c.type === "activate"));
+});

@@ -4,13 +4,21 @@
 
 ## What you can see
 
-During a game, each player sees only what their seat can see. In a game between people, the final position shows both deck lists, final hands and remaining Life by default. Check the room setting before you play. An organizer can turn off this reveal. It doesn't change what appears in earlier replay frames.
+During a game, each player sees only what their seat can see. In a game between people, the final position can show each deck list, hand and remaining Life if the game has those zones. Check the room setting before you play. An organizer can turn off this reveal. It doesn't change what appears in earlier replay frames.
 
 You'll have **30 days** after the game to watch or download a replay. You can open a downloaded copy later. After 30 days we'll delete the full record unless there's an open report. If the deadline passes during a report, we'll delete the record when the report closes.
 
 When you send [chat](SEAT_API.md#chat-during-a-game), both seats can read it, including a program playing against you. The referee saves the text, any program action, sender seat, optional public chat name, registered program ID when applicable, time, turn and log position with the game for reports and replays. Messages follow the full record's retention rules. They stay out of statistics and the game's decisions and hash. Mute and the Chat setting only change what you see.
 
-A short summary stays for your personal statistics until you delete your account. It includes the decks, leaders, result, ending, turn count, duration, timer, game version, format and date. Only you can see your personal stats in the app. Switching off community sharing leaves them available.
+A short summary stays for your personal statistics until you delete your account. It includes the decks, public deck identities, result, ending, turn count, duration, timer, game version, format and date. Only you can see your personal stats in the app. Switching off community sharing leaves them available.
+
+## Finding a past game
+
+Sign in, open a game and choose **Stats → Opponents**. Pick a player or app to see your record, then open a session to watch or download a game. **Back to Stats** returns you to that session. After a replay expires, its result stays in your history.
+
+Your record includes beta and practice games. We mark a game as practice whenever the room allows rewinds, even if nobody requests one. Neither beta nor practice games count toward community statistics. Win rate counts draws as games played and leaves out games with no result.
+
+You can check the exact deck you played. Under **Their decks**, games are grouped by the identifying card the game showed to both players. Your opponent’s private list stays hidden. Older games without a saved session appear individually. If the public name is missing, the entry says **Player** or **App**.
 
 ## Statistics
 

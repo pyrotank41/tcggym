@@ -1,3 +1,4 @@
+import { includedGames } from "../../lib/games.ts";
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { compareVersions } from "compare-versions";
@@ -41,10 +42,12 @@ function ProgramUpdate({ request, current, close }: { request: Update; current: 
     setMessage("Checking for updates…");
     try {
       if (game) {
-        const notice = await platform.updater?.checkGames?.();
-        if (!notice?.includes("New One Piece")) return setMessage("No newer game update is available yet.");
-        library.setState(s => ({ gameRevision: s.gameRevision + 1 }));
-        await library.getState().loadIncluded();
+        const packId = library.getState().pack?.pack_id;
+        if (!includedGames.some(g => g.feed && g.id === packId)) return setMessage("No newer game update is available yet.");
+        const result = await platform.updater?.checkGames?.();
+        const notice = typeof result === "string" ? result : result?.notice;
+        if (!notice?.startsWith("New ") || library.getState().pack?.pack_id !== packId) return setMessage("No newer game update is available yet.");
+        if (!await library.getState().refreshIncluded()) return;
         close();
         await nav({ to: "/hub" });
         return;

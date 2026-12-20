@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import type { OnlineHistoryEntry, PackInfo } from "@tcggym/engine-client";
 import { useAccount, usePackVisible, useProfile, useServices } from "../../app/context.tsx";
 import { LeaderMark } from "../../components/LeaderMark.tsx";
 import { ComingSoon } from "../../components/ComingSoon.tsx";
+import { inferredRules } from "../../lib/decks.ts";
 import { formatChoices } from "../../lib/formats.ts";
 import {
   applyFilter, countedGames, DEFAULT_FILTER, lastPlayedText, MIN_GAMES, onlineGame, summarize,
   type StatsFilter, type StatsMode, type StatsRange, type StatsSummary,
 } from "../../lib/stats.ts";
 import "./stats.css";
+import { Opponents } from "./Opponents.tsx";
 
 const MODES: { id: StatsMode; label: string; soon?: boolean }[] = [
   { id: "all", label: "All" },
@@ -66,8 +68,8 @@ function YourStats({ summary, line, leaders, anyGames }: { summary: StatsSummary
         <div className="stats-tile"><dt>going second</dt><dd>{pct(summary.second)}</dd></div>
       </dl>
       <dl className="stats-rows">
-        {leaders && <div><dt>Best leader</dt><dd>{summary.best ? `${summary.best.leader} · ${summary.best.winRate}%` : `Needs ${MIN_GAMES} games with one leader`}</dd></div>}
-        {leaders && <div><dt>Hardest matchup</dt><dd>{summary.hardest ? `vs ${summary.hardest.leader} · ${summary.hardest.winRate}%` : `Needs ${MIN_GAMES} games against one leader`}</dd></div>}
+        {leaders && <div><dt>Best deck</dt><dd>{summary.best ? `${summary.best.leader} · ${summary.best.winRate}%` : `Needs ${MIN_GAMES} games with one deck`}</dd></div>}
+        {leaders && <div><dt>Hardest matchup</dt><dd>{summary.hardest ? `vs ${summary.hardest.leader} · ${summary.hardest.winRate}%` : `Needs ${MIN_GAMES} games against one deck`}</dd></div>}
         <div><dt>Longest win streak</dt><dd>{summary.longestStreak}</dd></div>
       </dl>
     </>}
@@ -87,14 +89,15 @@ function BountyPanel() {
   </section>;
 }
 
-function LeadersTable({ summary, pack }: { summary: StatsSummary; pack: PackInfo }) {
-  return <section className="stats-panel" aria-labelledby="stats-leaders">
-    <h3 id="stats-leaders" className="stats-panel-title">Leaders you've played</h3>
-    {!summary.leaders.length ? <p className="stats-sub">Leaders show here after your next game.</p> :
+function DecksTable({ summary, pack }: { summary: StatsSummary; pack: PackInfo }) {
+  const identityKind = inferredRules(pack).leader_kind;
+  return <section className="stats-panel" aria-labelledby="stats-decks">
+    <h3 id="stats-decks" className="stats-panel-title">Decks you've played</h3>
+    {!summary.leaders.length ? <p className="stats-sub">Decks appear here when a game records your deck.</p> :
       <table className="stats-table">
-        <thead><tr><th scope="col">Leader</th><th scope="col">Games</th><th scope="col">Win rate</th><th scope="col">Going first</th><th scope="col">Going second</th><th scope="col">Last played</th></tr></thead>
+        <thead><tr><th scope="col">Deck</th><th scope="col">Games</th><th scope="col">Win rate</th><th scope="col">Going first</th><th scope="col">Going second</th><th scope="col">Last played</th></tr></thead>
         <tbody>{summary.leaders.map(row => <tr key={row.leader}>
-          <th scope="row"><LeaderMark pack={pack} card={pack.cards.find(card => card.name === row.leader && card.kind.toLowerCase() === "leader")} />{row.leader}</th>
+          <th scope="row"><LeaderMark pack={pack} card={pack.cards.find(card => card.name === row.leader && card.kind === identityKind)} />{row.leader}</th>
           <td>{row.games}</td>
           <td><span className="stats-rate"><span className="stats-meter" aria-hidden="true"><i style={{ width: `${row.winRate}%` }} /></span>{row.winRate}%</span></td>
           <td>{pct(row.first)}</td>
@@ -105,11 +108,24 @@ function LeadersTable({ summary, pack }: { summary: StatsSummary; pack: PackInfo
   </section>;
 }
 
-/**
- * The game page's Stats tab: filters, Your stats, the Bounty panel (coming soon) and the leaders
- * table. Worked out from the games saved on this computer; only games against a person or an app count.
- */
 export function StatsTab({ pack }: { pack: PackInfo | null }) {
+  const account = useAccount(s => s.status?.public_id);
+  const returning = useLocation({ select: l => l.state.statsReturn });
+  const [people, showPeople] = useState(!!returning);
+  if (!pack) return <section className="stats-tab" aria-label="Stats"><p className="text-muted">Choose a game to see its stats.</p></section>;
+  // Drop every loaded row immediately on account or game change.
+  const scope = JSON.stringify([account, pack.pack_id]);
+  return <section className="stats-tab" aria-label="Stats">
+    <h2 className="sr-only">Stats</h2>
+    <div className="stats-switch" role="group" aria-label="Stats view">
+      <button aria-pressed={!people} onClick={() => showPeople(false)}>Overview</button>
+      <button aria-pressed={people} onClick={() => showPeople(true)}>Opponents</button>
+    </div>
+    {people ? <Opponents key={scope} pack={pack} /> : <Overview key={scope} pack={pack} />}
+  </section>;
+}
+
+function Overview({ pack }: { pack: PackInfo }) {
   const visible = usePackVisible();
   const matches = useProfile(s => s.matches);
   const { client } = useServices();
@@ -130,16 +146,13 @@ export function StatsTab({ pack }: { pack: PackInfo | null }) {
   ] : [], [matches, history, pack, visible]);
   const shown = useMemo(() => applyFilter(games, filter), [games, filter]);
   const summary = useMemo(() => summarize(shown), [shown]);
-  if (!pack) return <section className="stats-tab" aria-label="Stats"><p className="text-muted">Choose a game to see its stats.</p></section>;
-
   const names = new Map((pack.formats ?? []).map(f => [f.id, f.name ?? f.id]));
   const formatName = (id: string) => names.get(id) ?? id;
   const formats = [...new Set([...formatChoices(pack).map(f => f.id), ...games.flatMap(g => g.format ? [g.format] : [])])];
   const leaders = !pack.family;
   const set = (patch: Partial<StatsFilter>) => setFilter(f => ({ ...f, ...patch }));
 
-  return <section className="stats-tab" aria-label="Stats">
-    <h2 className="sr-only">Stats</h2>
+  return <>
     <div className="stats-filters">
       <Chips name="Mode" items={MODES} value={filter.mode} onChange={mode => set({ mode })} />
       {formats.length > 0 && <label className="stats-filter-group">
@@ -155,8 +168,8 @@ export function StatsTab({ pack }: { pack: PackInfo | null }) {
       <YourStats summary={summary} line={filterLine(filter, formatName)} leaders={leaders} anyGames={games.length > 0} />
       <BountyPanel />
     </div>
-    {leaders && games.length > 0 && <LeadersTable summary={summary} pack={pack} />}
+    {leaders && games.length > 0 && <DecksTable summary={summary} pack={pack} />}
     {historyError && <p className="stats-note">Online games couldn't be loaded right now, so only games on this computer are counted.</p>}
     {!pack.family && <p className="stats-note"><Link to="/bounty" className="stats-link">Full match log</Link>, including older Ranked vs computer games.</p>}
-  </section>;
+  </>;
 }

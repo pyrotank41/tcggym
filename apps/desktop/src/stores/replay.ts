@@ -11,7 +11,7 @@ export interface ReplayState {
   error: string | null;
   openVisible(frames: ReplayFrame[], pack: PackInfo, outcome: GameSnapshot["outcome"]): Promise<boolean>;
   openRoom(snapshot: GameSnapshot, pack: PackInfo): Promise<boolean>;
-  open(source: ReplaySource): Promise<boolean>;
+  open(source: ReplaySource | { kind: "history"; code: string; beta: boolean }, signal?: AbortSignal): Promise<boolean>;
   goto(step: number): Promise<void>;
   setSeat(seat: number): Promise<void>;
   close(): Promise<void>;
@@ -23,6 +23,9 @@ export function createReplayStore(client: EngineClient) {
   // Responses from a prior seek, viewing seat or replay must never replace the current frame.
   let request = 0;
   let visible: ReplayFrame[] | undefined;
+  // The native portable viewer owns one file slot. Serialize opens so a
+  // cancelled download can never overwrite a newer game in that slot.
+  let opening = Promise.resolve();
   const read = (info: ReplayInfo, step: number, seat: number) => info.fullRoom && !info.downloaded
     ? client.roomRecordFrame!(info.replay_id, step, seat)
     : client.replayFrame(info.replay_id, step, seat);
@@ -69,10 +72,23 @@ export function createReplayStore(client: EngineClient) {
         return false;
       }
     },
-    async open(source) {
-      await get().close();
+    async open(source, signal) {
+      const closing = get().close();
+      const token = request;
+      const stale = () => token !== request || signal?.aborted;
+      const pending = opening;
+      let release!: () => void;
+      opening = new Promise<void>(resolve => { release = resolve; });
       try {
-        const info = await client.openReplay(source);
+        await Promise.all([pending, closing]);
+        if (stale()) return false;
+        const info = source.kind === "history"
+          ? await client.watchHistory!(source.code, source.beta)
+          : await client.openReplay(source);
+        if (stale()) {
+          await client.closeReplay(info.replay_id).catch(() => undefined);
+          return false;
+        }
         const seat = info.onlineSeat ?? 0;
         const frame = await client.replayFrame(info.replay_id, 0, seat);
         const local = await client.packInfo(info.pack_id, frame.observation.pack_version).catch(e => {
@@ -89,12 +105,18 @@ export function createReplayStore(client: EngineClient) {
           pack = { ...file.board, cards: local?.cards ?? [] };
         }
         if (!pack) throw new Error("This replay needs a compatible board.");
+        if (stale()) {
+          await client.closeReplay(info.replay_id).catch(() => undefined);
+          return false;
+        }
         const steps = source.kind === "saved" ? replayTimes(source.id, info.pack_id, info.total_steps) : [];
         set({ info, pack, frame, steps, seat, error: null });
         return true;
       } catch (e) {
-        set({ error: msg(e) });
+        if (!stale()) set({ error: msg(e) });
         return false;
+      } finally {
+        release();
       }
     },
     async goto(step) {

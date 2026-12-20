@@ -8,7 +8,8 @@ import { useProfile, useServices } from "../app/context.tsx";
 import { CardFace, CardBack } from "../components/CardFace.tsx";
 import { CardTile, DeckRow, type BanMark } from "../components/deck/CardTile.tsx";
 import { FilterBar } from "../components/deck/FilterBar.tsx";
-import { ImportDeckSheet, copyText } from "../components/deck/ImportDeck.tsx";
+import { copyText } from "../lib/clipboard.ts";
+import { ImportDeckSheet } from "../components/deck/ImportDeck.tsx";
 import { PreviewPanel } from "../components/Preview.tsx";
 import { Button, Card, ErrorNote, Page } from "../components/Ui.tsx";
 import {
@@ -63,6 +64,7 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
   const [large, setLarge] = useState(false);
   const [analysis, setAnalysis] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [onlyFormat, setOnlyFormat] = useState(true);
   const [filters, setFilters] = useState<Filters>({ ...DEFAULT_FILTERS, colors: pack.cards.find((c) => c.kind === rules.leader_kind && initial.cards.some(([id]) => id === c.id))?.colors ?? [] });
   const [checked, setChecked] = useState<{ draft: LocalDeck; error: string | null } | null>(null);
   const catalogRef = useRef<HTMLDivElement>(null);
@@ -119,7 +121,17 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
     return () => window.removeEventListener("keydown", close);
   }, [previewOpen]);
   const visibleCards = useMemo(() => deckCards(pack.cards).filter((card) => !fixed.has(card.id) && (leaderPicker ? card.kind === rules.leader_kind : card.kind !== rules.leader_kind)), [pack, fixed, leaderPicker, rules]);
-  const results = useMemo(() => filterCards(visibleCards, deferred, rules), [visibleCards, deferred, rules]);
+  // The engine supplies block errors for this format, including rotation and release status.
+  // Pair conflicts, colour and copy limits depend on the draft and do not exclude a card.
+  const outside = useMemo(() => new Set([...rules.banned, ...Object.keys(rules.block_errors ?? {})]), [rules]);
+  const formatName = pack.formats?.find(f => f.id === (format ?? rules.official_format))?.name || "this format";
+  const { results, outsideCount } = useMemo(() => {
+    const hide = onlyFormat && !deferred.search.trim();
+    const pool = hide ? visibleCards.filter(card => !outside.has(card.id)) : visibleCards;
+    const results = filterCards(pool, deferred, rules);
+    const outsideCount = hide ? 0 : results.reduce((n, card) => n + Number(outside.has(card.id)), 0);
+    return { results, outsideCount };
+  }, [visibleCards, deferred, rules, onlyFormat, outside]);
   const metadata = useMemo(() => ({
     colors: distinct(pack.cards.flatMap((card) => card.colors)),
     kinds: distinct(visibleCards.map((card) => card.kind)),
@@ -130,7 +142,7 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
   }), [pack, rules, visibleCards]);
   useEffect(() => {
     if (catalogRef.current) catalogRef.current.scrollTop = 0;
-  }, [deferred]);
+  }, [deferred, onlyFormat, format]);
   const shownCards = results.slice(0, shown);
   // Continuous scrolling: grow the list as the pane nears its end, and fill a tall pane that is not scrollable yet.
   const more = () => setShown((n) => Math.min(results.length, n + BATCH));
@@ -230,19 +242,24 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
           <h2>{leaderPicker ? "Choose a Leader" : "Card pool"}</h2>
           <button type="button" className="deck-filter-toggle" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>{filtersOpen ? "Hide filters" : `Filters · ${results.length}`}</button>
           {choosingLeader && leader && <Button onClick={() => { setChoosingLeader(false); setFilters({ ...DEFAULT_FILTERS, colors: leader.colors }); setShown(BATCH); }}>Keep Leader</Button>}
+          <label className="filter-chip studio-format-filter">
+            <input type="checkbox" checked={onlyFormat} onChange={e => { setOnlyFormat(e.target.checked); setShown(BATCH); }} />
+            Only cards for this format
+          </label>
           <button className="studio-zoom" type="button" aria-pressed={large} onClick={() => setLarge(!large)}>
             <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
               <circle cx="8" cy="8" r="6" /><path d="M12 12l6 6M5 8h6" />{!large && <path d="M8 5v6" />}
             </svg>Large cards
           </button>
         </div>
-        <FilterBar filters={filters} change={change} reset={resetFilters} meta={metadata} leaderPicker={leaderPicker} count={results.length} />
+        <FilterBar filters={filters} change={change} reset={resetFilters} meta={metadata} leaderPicker={leaderPicker} count={results.length} outsideCount={outsideCount} />
         <div className="studio-pool" ref={catalogRef} data-large={large}
           onScroll={(e) => { const el = e.currentTarget; if (el.scrollHeight - el.scrollTop - el.clientHeight < 500 && shown < results.length) more(); }}>
-        {!results.length && <div className="studio-empty"><p>No cards match these filters.</p><Button onClick={resetFilters}>Show all cards</Button></div>}
+        {!results.length && <div className="studio-empty"><p>No cards match these filters.</p><Button onClick={() => { resetFilters(); setOnlyFormat(false); }}>Show all cards</Button></div>}
         <ul className={`card-grid ${leaderPicker ? "deck-leaders" : ""}`} aria-label="Card pool">
           {shownCards.map((card) => <li key={card.id}><CardTile card={card} pack={pack} ban={banMark(card.id)} inDeck={copies.get(card.id)}
             action={isPlayable(card) ? leaderPicker ? "Choose" : "Add" : "Preview"}
+            outsideFormat={outside.has(card.id) ? formatName : undefined}
             blocked={addBlockReason(pack, rules, draft, card, byId)}
             onPick={isPlayable(card) ? () => add(card) : undefined} onPreview={setPreviewed} /></li>)}
         </ul>
@@ -357,7 +374,7 @@ export function DecksScreen() {
   const loaded = useDeckRules(pack);
   const { choices, format, choose } = useFormat(pack);
   const rules = useMemo(() => loaded?.rules && pack
-    ? { ...loaded, rules: formatRules(pack, loaded.rules, format) } : loaded, [loaded, pack, format]);
+    ? { ...loaded, rules: formatRules(pack, loaded.rules, format ?? loaded.rules.official_format ?? undefined) } : loaded, [loaded, pack, format]);
   const decks = useProfile((s) => pack ? s.decks[pack.game] ?? EMPTY_DECKS : EMPTY_DECKS);
   // "(...)" notes on ready-made names are shown once below the list; a "[CODE]" product code is shown on each deck.
   const notes = new Set(pack?.decks.map(({ name }) => name.slice(shortDeckName(name).length).trim()).filter((note) => note.startsWith("(")));
@@ -400,14 +417,17 @@ export function DecksScreen() {
     </li>;
   };
   const hasMatch = decks.some(matches) || pack?.decks.some(matches);
-  return <Page title={editing ? "Deck builder" : "Decks"} actions={editing ? <Button onClick={requestLeave}>Back to decks</Button> : undefined}>
+  return <Page title={editing ? "Deck builder" : "Decks"}>
     <ErrorNote message={rules?.error ?? (storageError ? "Local storage is unavailable. Changes will last until you close this window." : null)} />
-    {choices.length > 0 && <label className="deck-format-field flex items-center gap-3 text-sm">Format
-      <select className={field} value={format} onChange={e => choose(e.target.value)}>
-        {choices.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
-      </select>
-    </label>}
-    {pack && <FormatNotes pack={pack} format={format} />}
+    {(editing || choices.length > 0) && <div className={editing ? "deck-builder-bar" : "deck-library-format"}>
+      {choices.length > 0 && <label className="deck-format-field flex items-center gap-3 text-sm">Format
+        <select className={field} value={format} onChange={e => choose(e.target.value)}>
+          {choices.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
+        </select>
+      </label>}
+      {pack && <FormatNotes pack={pack} format={format} />}
+      {editing && <Button onClick={requestLeave}>Back to decks</Button>}
+    </div>}
     {asking && <div className="deck-modal deck-confirm" onClick={() => setAsking(false)}>
       <section role="alertdialog" aria-modal="true" aria-label="Unsaved changes" className="deck-modal-inner" onClick={(e) => e.stopPropagation()}>
         <p className="mb-3 font-semibold">This deck has unsaved changes. Leave without saving?</p>

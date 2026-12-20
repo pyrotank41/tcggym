@@ -1,4 +1,9 @@
 const paths = {
+  rules: "M3 5q5-2 9 0 4-2 9 0v15q-5-2-9 0-4-2-9 0z M12 5v15",
+  cards: "M4 6l9-3 4 14-9 3z M16 5h5v15h-9",
+  board: "M3 4h18v16H3z M3 10h18 M10 10v10",
+  picture: "M3 3h18v18H3z M3 17l6-6 4 4 3-3 5 5 M15 7h2v2h-2z",
+  folder: "M2 5h8l2 3h10v12H2z M2 11h20",
   apps: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   saved: "M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4z",
   settings: "M3 6h4m4 0h10 M3 12h10m4 0h4 M3 18h4m4 0h10 M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M13 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M7 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0",

@@ -14,11 +14,16 @@ use serde_json::Value;
 use std::{fs, path::Path};
 use tcggym_app::files::read_capped;
 
-pub const ID: &str = "onepiece-ruleset";
-const BAD: &str = "Could not verify the One Piece update.";
-const UPDATE: &str = "Update TCGgym to get the new One Piece rules.";
+pub const ID: &str = tcggym_app::cards::PACK_ID;
+/// Only use this signed release feed for the pack it distributes.
+pub fn has_feed(pack: &str) -> bool {
+    pack == ID
+}
+
+const BAD: &str = "Could not verify the game update.";
+const UPDATE: &str = "Update TCGgym to get the new game rules.";
 const MAX_FEED: usize = 16 * 1024;
-const UNAVAILABLE: &str = "This room needs a version of One Piece that is unavailable.";
+const UNAVAILABLE: &str = "This room needs a game version that is unavailable.";
 
 pub(crate) fn pin() -> Value {
     serde_json::from_str(include_str!("../../../../crates/tcggym-app/onepiece.json")).unwrap()
@@ -148,7 +153,7 @@ fn install(data: &Path, feed: &[u8], bytes: &[u8], public: &PublicKey) -> Res<Fi
     Ok(files)
 }
 
-fn read_version(path: &Path, public: &PublicKey) -> Res<(Version, Files)> {
+fn read_release(path: &Path, public: &PublicKey) -> Res<Release> {
     if !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(BAD.into());
     }
@@ -159,6 +164,11 @@ fn read_version(path: &Path, public: &PublicKey) -> Res<(Version, Files)> {
     if path.file_name().and_then(|v| v.to_str()) != Some(&release.version) {
         return Err(BAD.into());
     }
+    Ok(release)
+}
+
+fn read_version(path: &Path, public: &PublicKey) -> Res<(Version, Files)> {
+    let release = read_release(path, public)?;
     let tar = read_capped(&path.join("game.tar"), MAX_ARCHIVE as u64)?;
     Ok((rules_version(&release.version)?, checked(&release, &tar)?))
 }
@@ -333,7 +343,7 @@ pub(crate) async fn fetch_channel(data: &Path, requested: Option<&str>, beta: bo
     install(data, &signed, &bytes, &public)?;
     let track = if is_beta(&release.version) { " (Preview cards beta)" } else { "" };
     Ok(Some(format!(
-        "New One Piece rules {}{track} · {}",
+        "New game rules {}{track} · {}",
         release.version, release.notes
     )))
 }
@@ -347,16 +357,147 @@ pub fn describe(pack_version: &str) -> String {
     }
 }
 
-/// Launch and daily check: rules, then the public card list (both install now and apply when idle), then
+/// Background or manual check: rules, then the public card list (both install now and apply when idle), then
 /// whether newer card pictures exist for a signed-in player.
 #[tauri::command]
-pub async fn check_game_updates(s: tauri::State<'_, AppState>, accounts: tauri::State<'_, crate::accounts::Accounts>) -> Res<Option<String>> {
+pub async fn check_game_updates(
+    s: tauri::State<'_, AppState>,
+    accounts: tauri::State<'_, crate::accounts::Accounts>,
+    structured: Option<bool>,
+) -> Res<Value> {
     let data = with_shell(&s, |shell| Ok(shell.data.clone()))?;
-    let rules = check_rules(&s).await?;
+    let rules = check_rules(&s).await;
     let cards = crate::card_data::check(&s).await;
     let pictures = crate::card_pictures::check(&data, &accounts).await;
-    let notes: Vec<String> = [rules, cards, pictures].into_iter().flatten().collect();
+    // Only the verified picture manifest can offer a download. Release notes are display text.
+    let pictures = match pictures {
+        Ok(Some((installed, version))) if structured == Some(true) => {
+            let notice = check_summary([rules, cards, Ok(None)]).ok().flatten();
+            return Ok(serde_json::json!({
+                "notice": notice,
+                "pictures": { "packId": ID, "installed": installed, "version": version },
+            }));
+        }
+        Ok(Some((_, version))) => Ok(Some(format!("Card pictures {version} available in Game settings"))),
+        Ok(None) => Ok(None),
+        Err(message) if message.starts_with("Update TCGgym") => Ok(Some(message)),
+        Err(e) => Err(e),
+    };
+    Ok(serde_json::json!(check_summary([rules, cards, pictures])?))
+}
+
+// One unreachable feed must neither hide another feed's release nor imply that everything is current.
+fn check_summary(results: [Res<Option<String>>; 3]) -> Res<Option<String>> {
+    let failed = results.iter().any(Result::is_err);
+    let mut notes: Vec<_> = results.into_iter().flatten().flatten().collect();
+    if notes.is_empty() && failed {
+        return Err("Could not check for updates. Try again later.".into());
+    }
+    // Keep installed updates first, even if another feed needs a newer app.
+    notes.sort_by_key(|note| !note.starts_with("New "));
     Ok((!notes.is_empty()).then(|| notes.join(" · ")))
+}
+
+// Only the tag comes from the verified asset URL. Never open a redirect,
+// release description, user-entered URL or an asset in a different repository.
+fn release_page(config: &Value, asset: &str) -> Option<String> {
+    let repo = config["repo"].as_str()?;
+    let (tag, file) = asset.strip_prefix(&format!("{repo}/releases/download/"))?.split_once('/')?;
+    if file.is_empty() || file.contains('/') || !release_tag(tag) { return None; }
+    Some(format!("{repo}/releases/tag/{tag}"))
+}
+
+fn release_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() <= 100 && tag.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+pub fn pinned_release_page(url: &str) -> bool {
+    [pin(), tcggym_app::cards::pin()].iter().any(|config| {
+        config["repo"].as_str().and_then(|repo| url.strip_prefix(&format!("{repo}/releases/tag/")))
+            .is_some_and(release_tag)
+    })
+}
+
+fn installed_pages(data: &Path, version: &str, public: &PublicKey) -> Value {
+    use tcggym_app::cards;
+    let (rules, cards_version) = version.split_once('+').unwrap_or((version, ""));
+    let rules_page = rules_version(rules).ok().and_then(|_| {
+        read_release(&data.join("game-releases").join(rules), public).ok()
+            .or_else(|| verify(include_bytes!("../../../../crates/tcggym-app/bundled-rules-feed.json"), public).ok())
+            .filter(|r| r.version == rules)
+            .and_then(|r| release_page(&pin(), &r.url))
+    });
+    let cards_page = cards_version.strip_prefix("cards.").and_then(|v| {
+        cards::track_version(v).ok()?;
+        let feed = read_capped(&data.join(crate::card_data::ROOT).join(v).join("signed.json"), cards::MAX_FEED as u64).ok()?;
+        let item = cards::verify(&feed, public, env!("CARGO_PKG_VERSION")).ok()?;
+        if item.version != v { return None; }
+        release_page(&cards::pin(), &item.url)
+    });
+    serde_json::json!({"rules": rules_page, "cards": cards_page})
+}
+
+#[tauri::command]
+pub fn release_pages(s: tauri::State<'_, AppState>, pack: String, version: String) -> Res<Value> {
+    if !has_feed(&pack) { return Ok(Value::Null); }
+    let data = with_shell(&s, |shell| Ok(shell.data.clone()))?;
+    Ok(installed_pages(&data, &version, &key()?))
+}
+
+#[test]
+fn notes_use_the_signed_asset_tag_and_pinned_repository_only() {
+    let config = pin();
+    let repo = config["repo"].as_str().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let pages = installed_pages(data.path(), "0.1.1+community.1", &key().unwrap());
+    assert_eq!(pages["rules"], format!("{repo}/releases/tag/v0.1.1"));
+    assert!(pages["cards"].is_null());
+    assert!(installed_pages(data.path(), "9.9.9", &key().unwrap())["rules"].is_null());
+    let target = format!("{repo}/releases/tag/v0.1.2-beta.1");
+    assert!(pinned_release_page(&target));
+    assert_eq!(release_page(&config, &format!("{repo}/releases/download/v0.1.2-beta.1/game.tar")), Some(target));
+    for tag in ["..", "%2f", "v1?x", "other/x", "v1#x", ""] {
+        assert!(!pinned_release_page(&format!("{repo}/releases/tag/{tag}")));
+        assert!(release_page(&config, &format!("{repo}/releases/download/{tag}/game.tar")).is_none());
+    }
+    assert!(release_page(&config, "https://example.org/releases/download/v1/game.tar").is_none());
+
+    let (public, dir) = crate::card_data::tests::installed_sample(data.path(), "1.1.0");
+    let cards = installed_pages(data.path(), "0.1.1+cards.1.1.0", &public);
+    assert_eq!(cards["cards"], format!("{}/releases/tag/v1.1.0", crate::card_data::tests::repo()));
+    fs::write(dir.join("signed.json"), b"unsigned").unwrap();
+    assert!(installed_pages(data.path(), "0.1.1+cards.1.1.0", &public)["cards"].is_null());
+    TEST_KEY.with(|k| *k.borrow_mut() = None);
+}
+
+// Read only signed metadata. Opening settings must never install a beta or change channels.
+fn beta_release(data: &Path, public: &PublicKey, feed: Option<&[u8]>) -> Option<Release> {
+    let baseline = stable(pin()["version"].as_str()?).ok()?;
+    let cached = fs::read_dir(data.join("game-releases")).into_iter().flatten().flatten()
+        .filter_map(|entry| read_release(&entry.path(), public).ok());
+    let current = feed.and_then(|bytes| verify(bytes, public).ok()).filter(|r| is_beta(&r.version));
+    // A stable release supersedes older betas, including ones retained for replays.
+    let (version, notes) = cached.chain(current)
+        .filter_map(|r| Some((rules_version(&r.version).ok()?, r)))
+        .max_by(|a, b| a.0.cmp(&b.0))?;
+    (version > baseline && !version.pre.is_empty()).then_some(notes)
+}
+
+#[tauri::command]
+pub async fn beta_description(s: tauri::State<'_, AppState>, pack: String, online: bool) -> Res<Option<Value>> {
+    if !has_feed(&pack) {
+        return Ok(None);
+    }
+    let data = with_shell(&s, |shell| Ok(shell.data.clone()))?;
+    let config = pin();
+    let feed = match config["beta_feed"].as_str() {
+        Some(url) if online => Web.get(url, MAX_FEED).await.ok(),
+        _ => None,
+    };
+    Ok(beta_release(&data, &key()?, feed.as_deref()).map(|r| serde_json::json!({
+        "notes": r.notes, "url": release_page(&config, &r.url)
+    })))
 }
 
 /// Read or change "Preview cards (beta)". A change never touches an open match or room: it applies at the next
@@ -425,7 +566,7 @@ async fn check_rules(s: &AppState) -> Res<Option<String>> {
     let data = with_shell(s, |shell| Ok(shell.data.clone()))?;
     match fetch(&data, None).await {
         Err(e) if e == UPDATE => Ok(Some(e)),
-        Err(_) => Ok(None),
+        Err(e) => Err(e),
         Ok(Some(notice)) => {
             with_shell(s, |shell| {
                 shell.pending_release = true;
@@ -444,6 +585,15 @@ pub(crate) mod tests {
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::json;
     use tcggym_app::dto::{PackSource, ReplaySource};
+
+    #[test]
+    fn feed_failures_do_not_mask_installed_updates_or_report_current() {
+        assert_eq!(check_summary([Ok(None), Ok(None), Ok(None)]).unwrap(), None);
+        assert!(check_summary([Ok(None), Err("offline".into()), Ok(None)]).is_err());
+        let cards = "New card list 1.1.0";
+        let result = check_summary([Ok(Some(UPDATE.into())), Ok(Some(cards.into())), Err("offline".into())]);
+        assert_eq!(result.unwrap(), Some(format!("{cards} · {UPDATE}")));
+    }
 
     fn signed(minimum: &str) -> (PublicKey, Vec<u8>, Vec<u8>) {
         let mut tar = tar::Builder::new(Vec::new());
@@ -570,6 +720,28 @@ pub(crate) mod tests {
                 sha256: format!("{:x}", sha2::Sha256::digest(tar)),
             }).unwrap())
         }
+    }
+
+    #[test]
+    fn beta_description_uses_verified_notes_without_installing_or_enabling_rules() {
+        let data = tempfile::tempdir().unwrap();
+        let signer = TestSigner::new();
+        let public = signer.public();
+        let notes = |feed: Option<&[u8]>| beta_release(data.path(), &public, feed).map(|r| r.notes);
+        let beta = signer.release("0.1.2-beta.1", b"rules");
+        assert_eq!(notes(Some(&beta)).as_deref(), Some("Preview cards"));
+        assert!(!beta_enabled(data.path()) && !data.path().join("game-releases").exists());
+        assert_eq!(notes(Some(&signer.release("0.1.2", b"rules"))), None);
+        let altered = String::from_utf8(beta.clone()).unwrap().replace("Preview cards", "Other notes");
+        assert_eq!(notes(Some(altered.as_bytes())), None);
+        let cache = data.path().join("game-releases/0.1.2-beta.1");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("signed.json"), beta).unwrap();
+        assert_eq!(notes(None).as_deref(), Some("Preview cards"));
+        let stable = data.path().join("game-releases/0.1.2");
+        fs::create_dir_all(&stable).unwrap();
+        fs::write(stable.join("signed.json"), signer.release("0.1.2", b"rules")).unwrap();
+        assert_eq!(notes(None), None);
     }
 
     #[test]
@@ -801,6 +973,56 @@ pub(crate) mod tests {
         );
         let next = app.hub.start(request("after"), || 11).unwrap();
         assert_eq!(next["hub"]["rules_version"], "0.2.0");
+    }
+}
+
+/// Supply per-version release directories. The first release shipped as a pinned
+/// bundle. Its original archive hash and the current retained-games digest must agree.
+#[tokio::test]
+#[ignore = "requires the three legacy rules archives"]
+async fn legacy_releases_open_rooms() {
+    use tcggym_server::{Deck, host::LocalRoom};
+    let root = std::path::PathBuf::from(std::env::var_os("TCGGYM_LEGACY_ROOMS_DIR").unwrap());
+    let public = key().unwrap();
+    for version in ["0.1.0", "0.1.1", "0.1.2-beta.1"] {
+        let dir = root.join(version);
+        let bytes = fs::read(dir.join(format!("tcggym-onepiece-v{version}.tar"))).unwrap();
+        let files = if version == "0.1.0" {
+            let files = archive::unpack(&bytes, "66ab0f8073b8840e12759fac65c17fa0d8e1bac2ec2ff2fdffd8c5698a1fb9c6").unwrap();
+            archive::check_contents(&files, &pin()["bundled_sha256"][version]).unwrap();
+            files
+        } else {
+            let signed = fs::read(dir.join("onepiece.json")).unwrap();
+            let release = verify(&signed, &public).unwrap();
+            assert_eq!(release.version, version);
+            if is_beta(version) {
+                // First opt-in on a fresh profile, then the download completes.
+                // Reload through the desktop command path in the same process.
+                let data = tempfile::tempdir().unwrap();
+                let mut shell = crate::DesktopApp::new(data.path().to_owned());
+                let source = tcggym_app::dto::PackSource::Onepiece;
+                shell.install(&source).unwrap();
+                let before = apply_channel(&mut shell, Some(true), false).unwrap();
+                assert_ne!(before["version"], version);
+                install(data.path(), &signed, &bytes, &public).unwrap();
+                shell.pending_release = true;
+                let pack = shell.install(&source).unwrap();
+                assert_eq!(pack["pack_version"], version);
+                assert!(pack["formats"].as_array().unwrap().iter().any(|f| f["beta"] == true));
+                assert!(!shell.pending_release);
+                let off = apply_channel(&mut shell, Some(false), false).unwrap();
+                assert_eq!(off["version"], before["version"]);
+            }
+            checked(&release, &bytes).unwrap()
+        };
+        let game = tcggym_engine::Game::load(&files).unwrap();
+        let info = tcggym_app::pack_info(&game, true);
+        assert!(info.online_rooms && info.life_tiebreaks);
+        let format = game.formats.iter().find(|f| f.beta).map(|f| f.id.as_str());
+        assert_eq!(format.is_some(), is_beta(version));
+        let files = tcggym_server::for_format(&files, format).unwrap();
+        let (_room, seat) = LocalRoom::open(files, Deck::Registered("test-red".into())).await.unwrap();
+        assert_eq!(seat.status().await.unwrap().manifest.pack_version, version);
     }
 }
 

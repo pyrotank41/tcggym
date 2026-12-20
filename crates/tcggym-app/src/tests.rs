@@ -508,6 +508,27 @@ fn a_saved_game_resumes_exactly_and_finishes() {
 }
 
 #[test]
+fn equal_seeds_and_deck_names_do_not_retire_another_games_saves() {
+    let mut a = app("save-pack");
+    a.load_pack(&PackSource::Onepiece).unwrap();
+    let mut other = bundled_files(ONEPIECE_FILES);
+    let manifest = &mut other.iter_mut().find(|(p, _)| p == "manifest.json").unwrap().1;
+    *manifest = manifest.replace("onepiece-ruleset", "another-game");
+    a.load_pack_files(&other, false).unwrap();
+    let first = a.start_game(&req(0)).unwrap().game_id;
+    let second = a.start_game(&StartRequest { pack_id: "another-game".into(), ..req(0) }).unwrap().game_id;
+    for id in [first, second, first] { a.save_game(id).unwrap(); }
+    a.concede(first).unwrap();
+    let saves = a.list_saves().unwrap();
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0].pack_id, "another-game");
+    a.export_replay(first, None).unwrap();
+    assert!(a.load_game(&saves[0].id).is_err());
+    a.close_game(second);
+    a.load_game(&saves[0].id).unwrap();
+}
+
+#[test]
 fn saves_die_with_the_game_so_a_replay_cannot_reveal_a_resumable_game() {
     let mut a = app("save-then-concede");
     a.load_pack(&PackSource::Onepiece).unwrap();
@@ -1128,6 +1149,33 @@ fn the_play_screen_layout_fields_are_accepted_and_checked() {
         r#"{"layout_version":1,"hand_style":"row","columns":[1],"rows":[1,1],"zones":[{"zone":"field","col":0,"row":0,"draw":"row"},{"zone":"hand","col":0,"row":1,"draw":"fan"}]}"#.to_string(),
         "hand_style",
     );
+}
+
+#[test]
+fn unofficial_is_optional_display_metadata_for_any_game() {
+    for mut files in [example_files(), bundled_files(GIN_RUMMY_FILES), bundled_files(ONEPIECE_FILES)] {
+        let original = Game::load(&files).unwrap();
+        let at = files.iter().position(|(p, _)| p == "manifest.json").unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_str(&files[at].1).unwrap();
+        if manifest.get("unofficial").is_none() {
+            assert!(!pack_info(&original, true).unofficial);
+        }
+        for value in [true, false] {
+            manifest["unofficial"] = value.into();
+            files[at].1 = manifest.to_string();
+            let game = Game::load(&files).unwrap();
+            assert_eq!(game.pack_hash, original.pack_hash);
+            assert_eq!(game.supports_online_rooms(), original.supports_online_rooms());
+            assert_eq!(game.manifest.title, original.manifest.title);
+            let info = serde_json::to_value(pack_info(&game, false)).unwrap();
+            assert_eq!(info.get("unofficial").and_then(|v| v.as_bool()), value.then_some(true));
+        }
+        for invalid in [serde_json::json!("true"), serde_json::json!(1), serde_json::Value::Null] {
+            manifest["unofficial"] = invalid;
+            files[at].1 = manifest.to_string();
+            assert!(Game::load(&files).is_err());
+        }
+    }
 }
 
 #[test]

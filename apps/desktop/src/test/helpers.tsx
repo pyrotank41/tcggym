@@ -31,7 +31,7 @@ export function renderApp(opts: { path?: string; client?: EngineClient; platform
 
 /** Open the selected game's settings, including after a rules or card list refresh. */
 export function renderGameSettings(platform: Partial<Platform> = {}, pack: PackInfo = {
-  ...FAKE_PACK, game: "onepiece", title: "One Piece", pack_id: "onepiece-ruleset",
+  ...FAKE_PACK, life_tiebreaks: true, game: "onepiece", title: "One Piece", pack_id: "onepiece-ruleset",
 }) {
   const client = new FakeClient();
   client.loadPack = async () => pack;
@@ -41,7 +41,7 @@ export function renderGameSettings(platform: Partial<Platform> = {}, pack: PackI
 }
 
 export async function managePictures() {
-  await userEvent.click(await screen.findByRole("button", { name: /· Manage$/ }));
+  await userEvent.click(await screen.findByText("Card pictures"));
 }
 
 export function renderWith(ui: React.ReactNode, services?: Services) {

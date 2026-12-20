@@ -33,44 +33,49 @@ impl DesktopApp {
             let path = self.access.replay_file(path)?;
             let bytes = files::read_capped(&path, download::MAX_BYTES as u64)?;
             if bytes.starts_with(br#"{"kind":"tcggym-online""#) {
-                let replay = download::Replay::open(&bytes)?;
-                let d = &replay.details;
-                let id = replay.pack_id();
-                let last = replay.frame(replay.steps(), d.seat)?;
-                let result = &d.result;
-                let reason = match result["reason"].as_str() {
-                    Some("time ran out") => {
-                        json!({"kind":"timeout","cutoff":result["cutoff"],"comparison":result["comparison"]})
-                    }
-                    Some("conceded") => json!({"kind":"conceded"}),
-                    Some("abandoned") => json!({"kind":"abandoned"}),
-                    _ => json!(
-                        last.observation
-                            .view
-                            .result
-                            .as_ref()
-                            .ok_or(download::INVALID_FILE)?
-                            .reason
-                    ),
-                };
-                // Histories stay native. Send only the selected seat's
-                // prefix when the viewer requests a particular frame.
-                let mut board = d.board.clone();
-                if let Some(fields) = board.as_object_mut() {
-                    fields.remove("match_logs");
-                    fields.remove("messages");
-                }
-                let info = json!({
-                    "replay_id":FILE_ID,"pack_id":id,"decks":[],"players":2,
-                    "onlineSeat":d.seat,"fullRoom":replay.both_sides(),"total_steps":replay.steps(),
-                    "downloaded": {"manifest":d.manifest,"timer":d.timer,"finished_at":d.finished_at,"board":board},
-                    "outcome":{"winner":result["winner"],"reason":reason,"turn":last.observation.view.turn,"decks":[]}
-                });
-                self.downloaded = Some(replay);
-                return Ok(info);
+                return self.open_download(&bytes);
             }
         }
         Ok(json!(self.open(source)?))
+    }
+
+    /// Stats opens the same validated bytes in memory as a chosen replay file.
+    pub fn open_download(&mut self, bytes: &[u8]) -> Res<Value> {
+        let replay = download::Replay::open(bytes)?;
+        let d = &replay.details;
+        let id = replay.pack_id();
+        let last = replay.frame(replay.steps(), d.seat)?;
+        let result = &d.result;
+        let reason = match result["reason"].as_str() {
+            Some("time ran out") => {
+                json!({"kind":"timeout","cutoff":result["cutoff"],"comparison":result["comparison"]})
+            }
+            Some("conceded") => json!({"kind":"conceded"}),
+            Some("abandoned") => json!({"kind":"abandoned"}),
+            _ => json!(
+                last.observation
+                    .view
+                    .result
+                    .as_ref()
+                    .ok_or(download::INVALID_FILE)?
+                    .reason
+            ),
+        };
+        // Histories stay native. Send only the selected seat's
+        // prefix when the viewer requests a particular frame.
+        let mut board = d.board.clone();
+        if let Some(fields) = board.as_object_mut() {
+            fields.remove("match_logs");
+            fields.remove("messages");
+        }
+        let info = json!({
+            "replay_id":FILE_ID,"pack_id":id,"decks":[],"players":2,
+            "onlineSeat":d.seat,"fullRoom":replay.both_sides(),"total_steps":replay.steps(),
+            "downloaded": {"manifest":d.manifest,"timer":d.timer,"finished_at":d.finished_at,"board":board},
+            "outcome":{"winner":result["winner"],"reason":reason,"turn":last.observation.view.turn,"decks":[]}
+        });
+        self.downloaded = Some(replay);
+        Ok(info)
     }
 
     pub fn downloaded_frame(&self, step: usize, seat: usize) -> Res<Value> {
@@ -173,6 +178,7 @@ mod tests {
             drop(app);
             let mut app = DesktopApp::new(tmp.path().join("fresh"));
             let info = open(&mut app, &dest).unwrap();
+            assert_eq!(app.open_download(&bytes).unwrap(), info);
             assert_eq!(info["onlineSeat"], expected.details.seat);
             assert!(info["downloaded"]["board"].get("match_logs").is_none());
             assert_eq!(info["fullRoom"], kind == "both");

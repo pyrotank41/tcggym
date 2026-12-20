@@ -84,7 +84,13 @@ pub fn do_delete_save(s: &AppState, save_id: String) -> Res<()> {
     with(s, |a| a.delete_save(&save_id))
 }
 pub fn do_load_game(s: &AppState, save_id: String) -> Res<GameSnapshot> {
-    with(s, |a| a.load_game(&save_id))
+    with_shell(s, |shell| {
+        let pack = shell.app.saved_pack_id(&save_id)?;
+        if shell.app.pack_info(&pack).is_err() {
+            shell.ensure_pack(&pack)?;
+        }
+        shell.app.load_game(&save_id)
+    })
 }
 pub fn do_export_replay(s: &AppState, game_id: u32, dest: Option<String>) -> Res<String> {
     with(s, |a| a.export_replay(game_id, dest.as_deref()))
@@ -106,6 +112,22 @@ pub fn do_close_replay(s: &AppState, replay_id: u32) -> Res<()> {
 }
 pub fn do_card_art(s: &AppState, pack_id: String, folder: String, card_id: String) -> Res<Option<String>> {
     with_shell(s, |shell| {
+        if let Some(game) = shell.app.picture_game(&pack_id, &card_id) {
+            if let Some(order) = art_package::sources::read(&shell.data, game)? {
+                for source in order {
+                    if source.id == "hosted" {
+                        if pack_id == game_updates::ID {
+                            if let Some(images) = &mut shell.card_images {
+                                if let Some(url) = images.picture(&card_id)? { return Ok(Some(url)); }
+                            }
+                        }
+                    } else if let Some(dir) = source.directory(&shell.data, game) {
+                        if let Some(url) = App::picture_in(&[dir], &card_id)? { return Ok(Some(url)); }
+                    }
+                }
+                return Ok(None);
+            }
+        }
         let local = shell.app.card_art(&pack_id, &folder, &card_id);
         if pack_id == game_updates::ID && !matches!(&local, Ok(Some(_))) {
             if let Some(images) = &mut shell.card_images {
@@ -113,21 +135,6 @@ pub fn do_card_art(s: &AppState, pack_id: String, folder: String, card_id: Strin
             }
         }
         local
-    })
-}
-
-pub fn do_art_status(s: &AppState, pack_id: String, folder: String) -> Res<ArtStatus> {
-    with_shell(s, |shell| {
-        if pack_id == game_updates::ID {
-            if let Some(images) = &shell.card_images {
-                if let Some((_, _, ids)) = shell.app.art_catalog(Some(&pack_id)) {
-                    if ids.iter().all(|id| images.contains(id)) {
-                        return Ok(ArtStatus { total: ids.len(), present: ids.len() });
-                    }
-                }
-            }
-        }
-        shell.app.art_status(&pack_id, &folder)
     })
 }
 
@@ -143,10 +150,15 @@ async fn art_download_start(
     again: bool,
     on_progress: tauri::ipc::Channel<art::Progress>,
 ) -> Res<art::Outcome> {
-    if with(&s, |a| a.pack_info(&pack_id))?.game == "onepiece" {
+    let info = with(&s, |a| a.pack_info(&pack_id))?;
+    if info.game == "onepiece" {
         accounts.require_one_piece().await?;
     }
-    let plan = with(&s, |a| a.art_plan(&pack_id, &folder))?;
+    let mut plan = with(&s, |a| a.art_plan(&pack_id, &folder))?;
+    let (root, source, stage, replace) = with_shell(&s, |shell| {
+        art_package::sources::game_target(&shell.data, &info.game, &info.art_source.as_ref().ok_or("No picture source.")?.title)
+    })?;
+    plan.folder = stage.path().to_owned();
     let flag = Arc::new(AtomicBool::new(false));
     {
         let mut cur = run.0.lock().map_err(|_| "the download state is unavailable".to_string())?;
@@ -166,10 +178,16 @@ async fn art_download_start(
     if let Ok(mut cur) = run.0.lock() {
         *cur = None;
     }
-    out.map(|mut o| {
-        o.default_folder = plan.default_folder;
-        o
-    })
+    let mut result = out?;
+    if result.downloaded > 0 && !result.cancelled {
+        if replace.is_some() && result.failed > 0 {
+            return Err("Could not update every picture. The previous copy is still in use.".into());
+        }
+        result.folder = root.join(&source.id).display().to_string();
+        art_package::sources::publish(&root, source, stage, replace)?;
+    }
+    result.default_folder = false;
+    Ok(result)
 }
 #[tauri::command]
 fn art_download_cancel(run: State<'_, art::ArtState>) {
@@ -180,8 +198,8 @@ fn art_download_cancel(run: State<'_, art::ArtState>) {
     }
 }
 #[tauri::command]
-fn art_status(s: State<AppState>, pack_id: String, folder: String) -> Res<ArtStatus> {
-    do_art_status(&s, pack_id, folder)
+async fn art_status(s: State<'_, AppState>, pack_id: String, folder: String) -> Res<ArtStatus> {
+    art_package::status(s, pack_id, folder).await
 }
 
 // ----- file dialogs: owned by Rust -----
@@ -371,10 +389,7 @@ fn delete_save(s: State<AppState>, save_id: String) -> Res<()> {
 }
 #[tauri::command]
 fn load_game(s: State<AppState>, save_id: String) -> Res<GameSnapshot> {
-    with_shell(&s, |shell| {
-        shell.ensure_pack(game_updates::ID)?;
-        shell.app.load_game(&save_id)
-    })
+    do_load_game(&s, save_id)
 }
 #[tauri::command]
 fn export_replay(s: State<AppState>, game_id: u32, dest: Option<String>) -> Res<String> {
@@ -437,6 +452,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             accounts::account,
             accounts::account_methods,
+            accounts::picture_notice,
+            accounts::head_to_head,
             links::open_link,
             links::open_program_link,
             links::apps_directory,
@@ -449,6 +466,8 @@ pub fn run() {
             load_pack,
             game_updates::check_game_updates,
             game_updates::rules_channel,
+            game_updates::beta_description,
+            game_updates::release_pages,
             game_updates::report_preview_card,
             list_private_packs,
             pack_info,
@@ -478,6 +497,7 @@ pub fn run() {
             close_replay,
             card_art,
             art_package::library_status,
+            art_package::sources::picture_sources,
             art_package::card_package,
             art_download_start,
             art_download_cancel,
@@ -517,6 +537,21 @@ mod tests {
         assert_eq!(r, ReplaySource::Saved { id: "replay-1".into() });
         let q: StartRequest = serde_json::from_str(r#"{"pack_id":"onepiece-ruleset","decks":["test-red","test-green"],"human_seat":0,"seed":null}"#).unwrap();
         assert_eq!(q.decks.len(), 2);
+    }
+
+    #[test]
+    fn reopening_a_save_loads_its_own_game_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = || AppState(std::sync::Mutex::new(DesktopApp::new(dir.path().to_owned())));
+        let s = fresh();
+        let pack = do_load_pack(&s, PackSource::GinRummy).unwrap();
+        let request = StartRequest { pack_id: pack.pack_id.clone(), decks: vec!["standard".into(); 2], human_seat: 0, seed: None };
+        let snap = do_start_game(&s, request).unwrap();
+        let save = do_save_game(&s, snap.game_id).unwrap();
+        drop(s);
+        let s = fresh();
+        assert_eq!(do_load_game(&s, save.id).unwrap().pack_id, pack.pack_id);
+        assert!(with(&s, |a| a.pack_info(game_updates::ID)).is_err());
     }
 
     #[test]

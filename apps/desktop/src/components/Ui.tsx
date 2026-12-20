@@ -27,6 +27,10 @@ export function Page({ title, children, actions }: { title: string; children: Re
   );
 }
 
+export function UnofficialBadge({ unofficial }: { unofficial: boolean | undefined }) {
+  return unofficial === true ? <span className="unofficial-badge">Unofficial</span> : null;
+}
+
 export function Button({ kind = "plain", ...p }: React.ButtonHTMLAttributes<HTMLButtonElement> & { kind?: "primary" | "plain" | "danger"; ref?: React.Ref<HTMLButtonElement> }) {
   const k = kind === "primary" ? "bg-accent text-accent-ink" : kind === "danger" ? "bg-bad text-accent-ink" : "border border-line bg-surface text-ink";
   return <button type="button" {...p} className={`room-button rounded-md px-3.5 py-2 text-sm font-semibold hover:opacity-90 disabled:opacity-50 ${k} ${p.className ?? ""}`} />;

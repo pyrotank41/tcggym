@@ -19,7 +19,7 @@ export function usePrograms(pack?: PackInfo, channel: "main" | "beta" | "all" = 
   const { client, platform } = useServices();
   const advanced = useSettings(s => s.advanced);
   const signedIn = useAccount(s => !!s.status);
-  const enabled = !!(pack?.bundled && !pack.family && pack.players === 2 && platform.native &&
+  const enabled = !!(pack?.online_rooms && platform.native &&
     signedIn && client.enterRoom && client.roomPosition && client.registeredPrograms &&
     (import.meta.env.VITE_TCGGYM_ONLINE === "1" || (import.meta.env.DEV && advanced)));
   // Before a format is chosen, show the union once. At the opponent step only the
@@ -39,5 +39,5 @@ export function usePrograms(pack?: PackInfo, channel: "main" | "beta" | "all" = 
   }, [enabled, client, platform, lookup]);
   if (!enabled || !pack) return [];
   if (!directory || directory.lookup !== lookup) return null;
-  return programsFor(directory.ids, directory.apps, pack.game, advanced);
+  return programsFor(directory.ids, directory.apps, pack.game, advanced && !client.sessionCatalog);
 }

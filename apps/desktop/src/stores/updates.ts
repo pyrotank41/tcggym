@@ -7,15 +7,19 @@ export interface UpdateInfo {
   notes: string | null;
   date: string | null;
 }
+export interface PictureOffer { packId: string; installed: string; version: string }
+export type GameCheck = string | { notice: string | null; pictures: PictureOffer };
 export interface PreviewChannel { beta: boolean; waiting: boolean; version: string | null }
 export type UpdateProgress = { event: "started"; total: number | null } | { event: "chunk"; downloaded: number } | { event: "finished" };
 
 /** What the shell offers for updates. The installed app implements it with Tauri's updater; nothing else has one. */
 export interface Updater {
   appVersion(): Promise<string>;
-  checkGames?(): Promise<string | null>;
+  checkGames?(): Promise<GameCheck | null>;
   /** "Beta rules (test formats)" (formerly "Preview cards (beta)"): read it, or turn it on or off. A change waits for the current match or room. */
   previewCards?(beta?: boolean): Promise<PreviewChannel>;
+  betaDescription?(pack: string, online: boolean): Promise<{ notes: string; url: string | null } | null>;
+  releasePages?(pack: string, version: string): Promise<{ rules: string | null; cards: string | null } | null>;
   /** Open a pre-filled public report for a preview card that plays wrong. */
   reportPreviewCard?(card: string, version: string): Promise<void>;
   /** Asks the server at `endpoint`; null means "already on the newest version". Rejects with a plain-language message. */
@@ -41,6 +45,12 @@ export interface UpdatesState {
   startupOffer: boolean;
   /** Block installation while connecting or waiting in a room. */
   roomActive: boolean;
+  gameNotice: string | null;
+  pendingGameRefresh: boolean;
+  pictureCheck: number;
+  pictureOffer: PictureOffer | null;
+  checkGameFeeds(): Promise<GameCheck | null>;
+  gameUpdateFound(result: GameCheck, automatic: boolean): void;
   dismissed: string | null;
   restartRequested: boolean;
   loadVersion(): Promise<void>;
@@ -54,6 +64,7 @@ export interface UpdatesState {
 const message = (e: unknown) => typeof e === "string" ? e : e instanceof Error ? e.message : "The update failed.";
 
 export function createUpdatesStore(updater: Updater | undefined, endpoint: () => string, automaticChecks = () => true) {
+  let feeds: Promise<GameCheck | null> | undefined;
   return createStore<UpdatesState>((set, get) => ({
     status: updater ? "idle" : "unsupported",
     version: null,
@@ -66,6 +77,24 @@ export function createUpdatesStore(updater: Updater | undefined, endpoint: () =>
     confirming: !!updater,
     startupOffer: false,
     roomActive: false,
+    gameNotice: null,
+    pendingGameRefresh: false,
+    pictureCheck: 0,
+    pictureOffer: null,
+    checkGameFeeds() {
+      if (!updater?.checkGames) return Promise.reject(new Error("Game updates are unavailable."));
+      return feeds ??= updater.checkGames().finally(() => { feeds = undefined; });
+    },
+    gameUpdateFound(result, automatic) {
+      const notice = typeof result === "string" ? result : result.notice;
+      const pictures = typeof result === "string" ? null : result.pictures;
+      set(s => ({
+        gameNotice: automatic && notice ? notice : s.gameNotice,
+        pendingGameRefresh: s.pendingGameRefresh || !!notice?.startsWith("New "),
+        pictureCheck: s.pictureCheck + (pictures ? 1 : 0),
+        pictureOffer: pictures ?? s.pictureOffer,
+      }));
+    },
     dismissed: null,
     restartRequested: false,
     async loadVersion() {
@@ -141,27 +170,61 @@ export function createUpdatesStore(updater: Updater | undefined, endpoint: () =>
   }));
 }
 
-/** Check at launch and daily until the shared preference changes or the shell unmounts. */
+/** Webviews can suspend timers during sleep without emitting a resume event.
+ * Compare wall-clock time on the next tick so even a short nap prompts a check. */
 export function scheduleGameChecks(
-  check: () => Promise<string | null>,
+  check: () => Promise<GameCheck | null>,
   enabled: () => boolean,
-  notify: (message: string) => void,
+  notify: (message: GameCheck) => void,
 ) {
   let live = true;
   let running = false;
+  let reconnect = false;
   const run = async () => {
     if (!live || running || !enabled()) return;
     running = true;
+    reconnect = false;
     try {
       const notice = await check();
       if (live && enabled() && notice) notify(notice);
     } catch {
-      // Play offline with the last verified version.
+      // An offline request may fail just after the connection returns.
+      if (reconnect) queueMicrotask(run);
     } finally {
       running = false;
     }
   };
+  const hour = 60 * 60_000;
+  const tick = 15_000;
+  let lastTick = Date.now();
+  let next = lastTick + hour;
+  const resume = () => {
+    lastTick = Date.now();
+    next = lastTick + hour;
+    void run();
+  };
+  const poll = () => {
+    const now = Date.now();
+    if (now >= next || now - lastTick > 2 * tick || now < lastTick) resume();
+    else lastTick = now;
+  };
+  const online = () => {
+    if (running) reconnect = true;
+    else resume();
+  };
   const launch = setTimeout(run, 0);
-  const daily = setInterval(run, 24 * 60 * 60_000);
-  return () => { live = false; clearTimeout(launch); clearInterval(daily); };
+  const timer = setInterval(poll, tick);
+  window.addEventListener("online", online);
+  document.addEventListener("resume", resume);
+  window.addEventListener("focus", poll);
+  document.addEventListener("visibilitychange", poll);
+  return () => {
+    live = false;
+    clearTimeout(launch);
+    clearInterval(timer);
+    window.removeEventListener("online", online);
+    document.removeEventListener("resume", resume);
+    window.removeEventListener("focus", poll);
+    document.removeEventListener("visibilitychange", poll);
+  };
 }

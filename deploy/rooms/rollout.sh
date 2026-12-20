@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Build and push the immutable image separately. Never run a rolling deploy
+# over these machines. Their ownership is tied to their individual IDs.
+set -euo pipefail
+umask 077
+: "${TCGGYM_PSQL:?Set the path of the migration-owner psql wrapper}"
+case "${1:-}" in
+  main) app=tcggym-rooms; schema=game; mem=1024;;
+  beta) app=tcggym-rooms-beta; schema=game_beta; mem=512;;
+  *) echo "Expected main or beta" >&2; exit 2;;
+esac
+sql() { "$TCGGYM_PSQL" -qXAt -v ON_ERROR_STOP=1 -c "$1"; }
+fleet() { fly machine list -a "$app" --json; }
+active=$(sql "select slot from $schema.deployments where phase='active'")
+[[ "$active" =~ ^[0-9]+$ ]]
+owner=$(sql "select machine from $schema.deployments where slot=$active")
+[[ "$owner" =~ ^[a-f0-9]{14}$ ]]
+case "${2:-}" in
+  status)
+    sql "select d.slot,d.phase,d.machine,now()-d.heartbeat as age,
+         count(m.id) filter(where m.started_at is null),count(m.started_at),d.draining_since,d.retired_at
+         from $schema.deployments d left join $schema.matches m
+         on m.slot=d.slot and m.finished_at is null and m.abandoned_at is null
+         group by d.slot order by d.slot"
+    fleet | jq -r '.[]|[.id,.state,.checks[0].status,.config.image]|@tsv'
+    exit;;
+  stage|promote) n=${3:?Expected candidate slot}; [[ "$n" =~ ^[1-9][0-9]{0,7}$ ]];;
+  *) echo "Expected status, stage SLOT IMAGE, or promote SLOT EXPECTED_CURRENT" >&2; exit 2;;
+esac
+if [[ "$2" == stage ]]; then
+  image=${4:?Expected registry.fly.io/app@sha256 digest}
+  [[ "$image" =~ ^registry\.fly\.io/$app@sha256:[0-9a-f]{64}$ ]]
+  test "$(sql "select count(*) from $schema.deployments where slot=$n")" = 0
+  tmp=$(mktemp -d)
+  trap 'rm -f "$tmp/config.json"; rmdir "$tmp"' EXIT
+  # Preserve this channel's service, limits, rules, and feature switches.
+  # No credentials are copied. Fly injects the existing app secrets.
+  fleet | jq -e --arg owner "$owner" --arg slot "$n" '
+    .[]|select(.id==$owner and .state=="started" and .checks[0].status=="passing")
+    | .config | select(.env.TCGGYM_ROOM_HOSTED=="1" and (.services|length)==1)
+    | {env:(.env+{TCGGYM_RELEASE_SLOT:$slot}),services:(.services
+        | .[0].autostop=false | .[0].autostart=false | .[0].min_machines_running=0),
+        restart:{policy:"on-failure",max_retries:10}}' > "$tmp/config.json"
+  fly machine create "$image" --name "referee-$n" -a "$app" -r ord --vm-size shared-cpu-1x \
+    --vm-memory "$mem" --machine-config "$tmp/config.json" --restart on-failure --autostart=false --autostop=off
+  id=$(fleet | jq -er --arg image "$image" --arg n "$n" '
+    [.[]|select(.name=="referee-"+$n and .state=="created" and .config.image==$image
+      and .config.env.TCGGYM_RELEASE_SLOT==$n and .config.services[0].autostart==false
+      and .config.services[0].autostop==false and .config.restart.policy=="on-failure")]
+    |select(length==1)|.[0].id')
+  [[ "$id" =~ ^[a-f0-9]{14}$ ]]
+  sql "begin;select $schema.prepare_release($n);update $schema.deployments set machine='$id' where slot=$n;commit;"
+  fly machine start -a "$app" "$id"
+  exit
+fi
+test "$active" = "${4:?Expected current slot}"
+id=$(sql "select machine from $schema.deployments where slot=$n and phase in ('warming','draining') and heartbeat>now()-interval '15 seconds'")
+[[ "$id" =~ ^[a-f0-9]{14}$ ]]
+fleet | jq -e --arg id "$id" --arg n "$n" 'any(.[];.id==$id and .state=="started" and
+    .config.env.TCGGYM_RELEASE_SLOT==$n and .checks[0].status=="passing")' >/dev/null
+test "$(curl -fsS --max-time 8 -H "fly-force-instance-id: $id" "https://$app.fly.dev/healthz")" = true
+if [[ "$active" != 0 ]]; then
+  sql "select $schema.promote($active,$n)"
+  exit
+fi
+# The pre-rollout image cannot forward traffic or retire itself. Bootstrap
+# once at an empty window. The function rechecks occupancy under its lock.
+test "$(sql "select count(*) from $schema.matches where finished_at is null and abandoned_at is null")" = 0
+fly machine cordon -a "$app" "$owner"
+if ! sql "select $schema.promote(0,$n)"; then
+  if [[ "$(sql "select slot from $schema.deployments where phase='active'")" == 0 ]]; then
+    fly machine uncordon -a "$app" "$owner"
+  fi
+  exit 1
+fi
+echo "Legacy owner cordoned. Verify live health and sign-in before stopping it."

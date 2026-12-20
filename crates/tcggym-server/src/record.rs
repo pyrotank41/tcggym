@@ -61,9 +61,40 @@ pub(crate) fn append_reveals(
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Restoration {
+    pub revision: u64,
+    pub step: usize,
+    pub before: String,
+    pub after: String,
+}
+
+pub(crate) enum RecordStep {
+    Choose(Choice),
+    Restore(Restoration),
+}
+impl RecordStep {
+    pub fn apply(&self, state: &mut State) -> Result<(), String> {
+        match self {
+            Self::Choose(choice) => state.apply(*choice).map_err(|_| BAD.to_string()),
+            Self::Restore(r) => {
+                if state.state_hash() != r.before {
+                    return Err(BAD.into());
+                }
+                *state = state.at_play_step(r.step).map_err(|_| BAD)?;
+                if state.state_hash() != r.after {
+                    return Err(BAD.into());
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 pub struct RecordReplay {
     initial: State,
-    choices: Vec<Choice>,
+    choices: Vec<RecordStep>,
     pub messages: Vec<Annotation>,
     pub match_logs: Option<[Vec<MatchLine>; 2]>,
 }
@@ -85,10 +116,12 @@ impl RecordReplay {
         let mut observation = state.observe(seat);
         let mut log = Vec::new();
         append_reveals(&mut log, None, &observation);
-        for &choice in self.choices.get(..step).ok_or(BAD)? {
-            state.apply(choice).map_err(|_| BAD)?;
+        for choice in self.choices.get(..step).ok_or(BAD)? {
+            choice.apply(&mut state)?;
             let next = state.observe(seat);
-            append_reveals(&mut log, Some(&observation), &next);
+            if matches!(choice, RecordStep::Choose(_)) {
+                append_reveals(&mut log, Some(&observation), &next);
+            }
             observation = next;
         }
         if step == self.steps() {
@@ -101,8 +134,8 @@ impl RecordReplay {
 
     pub fn state(&self, step: usize) -> Result<State, String> {
         let mut state = self.initial.clone();
-        for &choice in self.choices.get(..step).ok_or(BAD)? {
-            state.apply(choice).map_err(|_| BAD)?;
+        for choice in self.choices.get(..step).ok_or(BAD)? {
+            choice.apply(&mut state)?;
         }
         Ok(state)
     }
@@ -151,6 +184,19 @@ pub fn for_format(
     Ok(files)
 }
 
+pub(crate) fn recipe_file(
+    id: &str,
+    format: &Option<String>,
+    cards: &[(String, u32)],
+) -> (String, String) {
+    let entries = cards
+        .iter()
+        .map(|(card, count)| serde_json::json!({"id":card,"count":count}))
+        .collect::<Vec<_>>();
+    let recipe = serde_json::json!({"id":id,"name":"Player deck","format":format,"cards":entries});
+    (format!("decks/{id}.json"), recipe.to_string())
+}
+
 // Use the same recipe loader for admission, recovery and the recipient.
 pub(crate) fn match_game(
     base: &Arc<Game>,
@@ -173,13 +219,7 @@ pub(crate) fn match_game(
                 }
             }
             Some(Deck::List { cards }) => {
-                let id = CUSTOM_IDS[seat];
-                let entries = cards
-                    .iter()
-                    .map(|(card, count)| serde_json::json!({"id":card,"count":count}))
-                    .collect::<Vec<_>>();
-                let recipe = serde_json::json!({"id":id,"name":"Player deck","format":format,"cards":entries});
-                additions.push((format!("decks/{id}.json"), recipe.to_string()));
+                additions.push(recipe_file(CUSTOM_IDS[seat], format, cards));
             }
         }
     }
@@ -215,7 +255,10 @@ impl PostGameRecord {
         let prepared = for_format(files, self.manifest.format_id())?;
         let files = prepared.as_slice();
         let base = Arc::new(Game::load(files).map_err(|_| BAD)?);
-        if self.version != 1 || !self.manifest.matches(&base) {
+        if !matches!(self.version, 1 | 2)
+            || !self.manifest.matches(&base)
+            || (self.version == 2) != (self.result["rewind_enabled"] == true)
+        {
             return Err(BAD.into());
         }
         let game = match_game(
@@ -240,20 +283,42 @@ impl PostGameRecord {
             State::new(game, self.seed.parse().map_err(|_| BAD)?, &ids).map_err(|_| BAD)?;
         let mut state = initial.clone();
         let mut choices = Vec::new();
-        for (i, c) in self.commands.iter().enumerate() {
-            if c.revision != i as u64 + 1 || c.seat > 1 {
+        let restorations: Vec<Restoration> = if self.version == 2 {
+            let events: Vec<Restoration> =
+                serde_json::from_value(self.result["restorations"].clone()).map_err(|_| BAD)?;
+            if self.result["rewound"].as_u64() != Some(events.len() as u64) {
                 return Err(BAD.into());
             }
-            match (c.decision, c.engine_choice) {
-                (Decision::Choose(_), Some(choice)) if state.decision_maker() == Some(c.seat) => {
-                    state.apply(choice).map_err(|_| BAD)?;
-                    choices.push(choice);
+            events
+        } else {
+            Vec::new()
+        };
+        let n = (self.commands.len() + restorations.len()) as u64;
+        let mut restores = restorations.into_iter().peekable();
+        let mut commands = self.commands.iter();
+        for revision in 1..=n {
+            let step = if restores.peek().is_some_and(|e| e.revision == revision) {
+                RecordStep::Restore(restores.next().unwrap())
+            } else {
+                let c = commands.next().ok_or(BAD)?;
+                if c.revision != revision || c.seat > 1 {
+                    return Err(BAD.into());
                 }
-                (Decision::Concede | Decision::Abandon, None) if c.revision == self.revision => {}
-                _ => return Err(BAD.into()),
-            }
+                match (c.decision, c.engine_choice) {
+                    (Decision::Choose(_), Some(choice))
+                        if state.decision_maker() == Some(c.seat) =>
+                    {
+                        RecordStep::Choose(choice)
+                    }
+                    (Decision::Concede | Decision::Abandon, None) if revision == self.revision => {
+                        continue;
+                    }
+                    _ => return Err(BAD.into()),
+                }
+            };
+            step.apply(&mut state)?;
+            choices.push(step);
         }
-        let n = self.commands.len() as u64;
         if (self.revision != n
             && !(self.revision == n + 1 && self.result["reason"] == "time ran out"))
             || state.state_hash() != self.final_hash

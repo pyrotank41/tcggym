@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { EngineClient } from "./client.ts";
-import type { OnlineHistoryEntry, RoomAdmission, RoomGame, RoomDeck, RoomStatus, RoomTimer, DeckRulesInfo, LocalDeck, HubRequest, HubUpdate, Choice, GameSnapshot, PackInfo, PackSource, PrivatePackListing, ReplayFrame, ReplayInfo, ReplayListing, ReplaySource, SaveInfo, StartRequest } from "./types.ts";
+import type { OpponentsPage, HeadToHead, RewindAction, RoomPreview, SessionAction, SessionView, RoomManifest, OnlineHistoryEntry, RoomAdmission, RoomGame, RoomDeck, RoomStatus, RoomTimer, DeckRulesInfo, LocalDeck, HubRequest, HubUpdate, Choice, GameSnapshot, PackInfo, PackSource, PrivatePackListing, ReplayFrame, ReplayInfo, ReplayListing, ReplaySource, SaveInfo, StartRequest } from "./types.ts";
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
@@ -52,14 +52,35 @@ export class TauriClient implements EngineClient {
   loadHub(saveId: string) {
     return call<HubUpdate>("load_hub", { saveId });
   }
-  connectProgram(pack: string, deck: RoomDeck, format?: string) {
-    return room<RoomAdmission>("connect", { pack, deck, format });
+  connectProgram(pack: string, deck: RoomDeck, format?: string, rewindLimit?: number | null) {
+    return room<RoomAdmission>("connect", { pack, deck, format, ...(rewindLimit !== undefined && { rewind_limit: rewindLimit }) });
+  }
+  programDecks(program: string, manifest: RoomManifest, beta: boolean) {
+    return room<import("./types.ts").ProgramDeck[]>("program_decks", { program, manifest, beta });
   }
   registeredPrograms(beta = false) { return room<string[]>("programs", { beta }); }
   onlinePrograms(beta = false) { return room<string[]>("programs", { beta, online_only: true }); }
-  enterRoom(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat = false, selection?: RoomGame) {
-    return room<RoomAdmission>("enter", { address, pack, deck, code: code ?? null, has_program_seat: hasProgramSeat, ...(selection && { selection }) });
+  previewRoom(address: string, code: string) { return room<RoomPreview>("preview_room", { address, code }); }
+  rewindRoom(id: number, op: RewindAction) { return room<void>("rewind_room", { id, op }); }
+  restoreRoom() { return room<(RoomAdmission & { status: RoomStatus }) | null>("restore", {}); }
+  enterRoom(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat = false, selection?: RoomGame, rewind = false, sessionName?: string, rewindLimit?: number | null, reviewedTimer?: RoomTimer) {
+    return room<RoomAdmission>("enter", { address, pack, deck, code: code ?? null, has_program_seat: hasProgramSeat, ...(rewind && { rewind, rewind_limit: rewindLimit }), ...(reviewedTimer && { reviewed_timer: reviewedTimer }), ...(selection && { selection }), ...(sessionName !== undefined && { session_name: sessionName }) });
   }
+  editSession(id: number, generation: number, setup: import("./types.ts").SessionSetup, beta: boolean, deck: RoomDeck) {
+    return room<RoomAdmission>("edit_session", { id, generation, setup, beta, deck });
+  }
+  newSession(id: number, deck: RoomDeck, name?: string) { return room<RoomAdmission>("new_session", { id, deck, name }); }
+  sessionRead(id: number, beta: boolean, known?: number) { return room<SessionView>("session_read", { id, beta, known }); }
+  sessionAct(id: number, change: SessionAction, beta: boolean, manifest?: RoomManifest) {
+    return room<void>("session_act", { id, change, beta, manifest });
+  }
+  sessionNext(id: number, next: string, beta: boolean, manifest: RoomManifest) {
+    return room<RoomAdmission>("session_next", { id, next, beta, manifest });
+  }
+  sessionCatalog(pack: string, beta: boolean) { return room<RoomManifest[]>("session_catalog", { pack, beta }); }
+  stayLobby(id: number) { return room<RoomStatus>("stay_lobby", { id }); }
+  leaveLobby(id: number) { return room<void>("leave_lobby", { id }); }
+  abandonRoom(id: number, revision: number) { return room<GameSnapshot>("abandon", { id, revision }); }
   sendRoomMessage(id: number, messageId: number, text: string, name?: string) {
     return room<void>("message", { id, message_id: messageId, text, name });
   }
@@ -128,8 +149,17 @@ export class TauriClient implements EngineClient {
   onlineHistory(before?: string) {
     return room<OnlineHistoryEntry[]>("history", { before: before ?? null });
   }
-  downloadReplay(code: string, dest: string) {
-    return room<void>("download", { code, dest });
+  opponents(pack: string, before?: string) {
+    return call<OpponentsPage>("head_to_head", { pack, opponent: null, before: before ?? null });
+  }
+  headToHead(pack: string, opponent: string, before?: string) {
+    return call<HeadToHead>("head_to_head", { pack, opponent, before: before ?? null });
+  }
+  watchHistory(code: string, beta: boolean) {
+    return room<ReplayInfo>("download", { code, beta, dest: null });
+  }
+  downloadReplay(code: string, dest: string, beta?: boolean) {
+    return room<void>("download", { code, dest, ...(beta !== undefined && { beta }) });
   }
   listReplays() {
     return call<ReplayListing[]>("list_replays");

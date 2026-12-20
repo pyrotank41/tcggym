@@ -9,13 +9,14 @@ import { appsSearch } from "../AppsScreen.tsx";
 import { PlayExtras, useSelectedPack } from "../GameHub.tsx";
 import { ProgramLabel } from "./ProgramLabel.tsx";
 import { useProgramUpdate } from "./ProgramUpdate.tsx";
+import { localOnly } from "../../lib/games.ts";
 import { usePrograms } from "./usePrograms.ts";
 import "../../play.css";
 
 function ModeCard({ icon, title, detail, locked, soon, onOpen }: {
   icon: GymIconName; title: string; detail: string; locked?: string; soon?: boolean; onOpen?: () => void;
 }) {
-  return <button type="button" className="play-mode" aria-disabled={locked || soon ? true : undefined}
+  return <button type="button" className="play-mode" disabled={!!locked} aria-disabled={locked || soon ? true : undefined}
     onClick={() => { if (!locked && !soon) onOpen?.(); }}>
     <span className="mode-icon" aria-hidden="true"><GymIcon name={locked ? "lock" : icon} /></span>
     <span><strong>{title}{soon && <><span className="app-tag">Online</span><span className="mode-soon">Coming soon</span></>}</strong>
@@ -35,10 +36,11 @@ export function PlayTab() {
   const signedIn = useAccount((s) => !!s.status);
   const [friend, setFriend] = useState(false);
   const open = (mode: PlayModeId) => void nav({ to: "/play/$mode", params: { mode } });
-  const onlineFor = !!pack && !pack.family;
+  const onlineFor = pack?.online_rooms === true;
+  const sessions = !!(onlineFor && signedIn && client.sessionCatalog && platform.native && (import.meta.env.VITE_TCGGYM_ONLINE === "1" || (import.meta.env.DEV && advanced)));
   const update = useProgramUpdate();
   const programs = usePrograms(pack ?? undefined);
-  const local = onlineFor && pack.bundled && pack.players === 2 && platform.native && advanced && client.connectProgram;
+  const local = onlineFor && platform.native && advanced && client.connectProgram;
   return <>
     <section className="play-tab" aria-label="Ways to play">
       <h2 className="sr-only">Ways to play</h2>
@@ -47,7 +49,7 @@ export function PlayTab() {
           locked={signedIn ? undefined : "Sign in to play online"} soon />
         <ModeCard icon="quick" title="Quick match" detail="See who is ready, pick an opponent, or get paired at random. No bounty."
           locked={signedIn ? undefined : "Sign in to play online"} soon />
-        <ModeCard icon="friend" title="Play a friend" detail={signedIn && onlineFor ? "Send a friend a room code, or play together on this computer." : onlineFor ? "On this computer (sign in for online rooms)" : "Take turns on this computer."} onOpen={() => setFriend(true)} />
+        <ModeCard icon="friend" title="Play a friend" detail={sessions ? "Share a session code, join a friend or play on this computer." : signedIn && onlineFor ? "Send a friend a room code, or play together on this computer." : onlineFor ? "On this computer (sign in for online rooms)" : "Take turns on this computer."} onOpen={() => sessions ? open("friend-online") : setFriend(true)} />
         <ModeCard icon="solo" title={PLAY_MODE_INFO.solo.title} detail="Play both sides yourself to test lines and how your deck draws." onOpen={() => open("solo")} />
       </div>
       <section className="gym-panel">
@@ -77,8 +79,9 @@ export function PlayTab() {
     </section>
     {friend && <Sheet title="Play a friend" onClose={() => setFriend(false)}>
       <div className="play-friend-choices">
-        {onlineFor ? <ModeCard icon="online" title="Online room" detail="Make a room and share its code" locked={signedIn ? undefined : "Sign in to play online"}
-          onOpen={() => open("friend-online")} /> : <ModeCard icon="online" title="Online room" detail="Make a room and share its code" soon />}
+        <ModeCard icon="online" title="Online room" detail="Make a room and share its code"
+          locked={!onlineFor ? localOnly : signedIn ? undefined : "Sign in to play online"}
+          onOpen={() => open("friend-online")} />
         <ModeCard icon="local" title="On this computer" detail="Take turns on this computer" onOpen={() => open("friend-local")} />
       </div>
       <button className="sheet-cancel" onClick={() => setFriend(false)}>Cancel</button>

@@ -1,3 +1,4 @@
+import type { DonPayment } from "./DonPayment.tsx";
 import { createPortal } from "react-dom";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { CardView, FinalZones, Choice, Handle, LayoutPlacement, LayoutSection, MoveView, PackInfo, PendingObs, PlayerView, View, ZoneView } from "@tcggym/engine-client";
@@ -13,18 +14,21 @@ import { useCoarsePointer } from "../lib/viewport.ts";
 import { TouchTapContext, type TouchTap } from "./Touch.tsx";
 import { PreviewPanel, CardReader, type Previewed } from "./Preview.tsx";
 import { DeckStock, SolidTable, useReducedMotion } from "./CardDepth.tsx";
+import { Button } from "./Ui.tsx";
 import { CardButton, type CardAction } from "./CardButton.tsx";
 import { CardBack, CardFace } from "./CardFace.tsx";
-import { FinalCards, type PileSelection } from "./FinalCards.tsx";
+import { FinalCards, TrashCards, type PileSelection } from "./FinalCards.tsx";
 import { glassStyle } from "../lib/glass.ts";
 import { TableBackdrop, useSolidSurfaces } from "./TableBackdrop.tsx";
 import { useCardAnimations } from "./AnimationLayer.tsx";
 import { useAttackArrow } from "./AttackArrow.tsx";
 
 interface Props {
+  payment?: DonPayment | null;
   view: View;
   pack: PackInfo;
   sharedPlaymat?: boolean;
+  hoveredCard?: Previewed | null;
   /** Optional terminal projection, deliberately separate from the observation. */
   finalZones?: FinalZones[];
   mode?: "live" | "replay" | "finished";
@@ -160,7 +164,7 @@ function counterText(p: PlayerView, pack: PackInfo) {
     .map((c) => ({ name: c.name, text: maxes.has(c.name) ? `${c.value}/${maxes.get(c.name)}` : String(c.value), max: pack.counters.find((x) => x.name === c.name)?.max }));
 }
 
-function Pile({ label, zone, pack, top }: { label: string; zone: ZoneView | undefined; pack: PackInfo; top?: boolean }) {
+function Pile({ label, zone, pack, top, action }: { action?: CardAction | undefined; label: string; zone: ZoneView | undefined; pack: PackInfo; top?: boolean }) {
   const n = zone?.count ?? 0;
   const faceUp = zone?.face_up ?? [];
   const last = top && zone?.cards && zone.cards.length > 0 ? zone.cards[zone.cards.length - 1] : undefined;
@@ -168,7 +172,7 @@ function Pile({ label, zone, pack, top }: { label: string; zone: ZoneView | unde
     <div className="flex flex-col items-center gap-0.5" aria-label={`${label}: ${n} card${n === 1 ? "" : "s"}`} role="group">
       {last ? (
         <div className="relative">
-          <CardButton info={infoOf(pack, last.id)} view={last} pack={pack} size="xs" />
+          <CardButton info={infoOf(pack, last.id)} view={last} pack={pack} size="xs" action={action ?? null} />
         </div>
       ) : n > 0 && !top ? (
         <div role="img" aria-label={`${label} (face down)`} className="flex h-[56px] w-[40px] items-center justify-center rounded-md border-2 border-dashed border-accent bg-accent-soft text-sm font-bold text-ink">
@@ -235,9 +239,10 @@ function Picker({ anchor, choices, view, pack, onPick, onClose, below }: { ancho
   );
 }
 
-export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "live", onChoose, onGiveRested, onGiveMany, busy, turn, slots, moves, blindPick, pending, format }: Props) {
+export function Table({ view, payment, pack, finalZones, sharedPlaymat = false, hoveredCard, mode = "live", onChoose, onGiveRested, onGiveMany, busy, turn, slots, moves, blindPick, pending, format }: Props) {
   const final = mode !== "live" && finalZones?.length === 2 && view.players.length === 2 ? finalZones : undefined;
   const revealedHand = final?.[1 - view.viewer]?.hand;
+  const [trashSeat, setTrashSeat] = useState<number | null>(null);
   const [pile, setPile] = useState<PileSelection | null>(null);
   const [selected, setSelected] = useState<Handle | null>(null);
   const [picker, setPicker] = useState<{ anchor: string; choices: Choice[] } | null>(null);
@@ -310,8 +315,9 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   const legalKeys = useMemo(() => new Set(view.legal_choices.map(choiceKey)), [view]);
   const live = !!onChoose && !busy;
   const restedGift = onGiveRested && live ? boardRestedGift(view, pack) : null;
-  const [restedSelection, setRestedSelection] = useState<{ view: View; cards: Handle[] } | null>(null);
+  const [restedSelection, setRestedSelection] = useState<{ view: View; cards: Handle[]; confirming?: boolean } | null>(null);
   const restedCards = restedSelection?.view === view ? restedSelection.cards : [];
+  const confirmingGift = restedGift && restedSelection?.view === view && restedSelection.confirming;
   const glass = useSettings(s => s.glass);
   const cardDepth = useSettings(s => s.cardDepth);
   const animateCards = useSettings(s => s.cardAnimations);
@@ -321,6 +327,9 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   const frosted = sharedPlaymat && glass.enabled && !solid;
   const showPhaseStrip = useSettings((s) => s.showPhaseStrip);
   const upsideDown = useSettings((s) => s.opponentSide) === "upside-down";
+  const adjustable = useSettings(s => sharedPlaymat && s.logLayout === "adjustable");
+  const logHeight = useSettings(s => adjustable ? s.logHeight : "full");
+  const split = useSettings(s => sharedPlaymat && s.logLayout === "split" && !s.splitLogExpanded);
   const logExpanded = useSettings((s) => s.logExpanded);
   // `fit: natural`: the page measures itself and the board, the side columns and the card size follow from its size.
   const pageEl = useRef<HTMLDivElement>(null);
@@ -367,7 +376,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
         setPicker(null);
         setSelected(null);
         setPool(null);
-        setRestedSelection(null);
+        setRestedSelection(s => s?.confirming ? { ...s, confirming: false } : null);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -410,7 +419,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   const activates = new Map<Handle, Extract<Choice, { type: "activate" }>[]>();
   for (const c of view.legal_choices) {
     if (c.type === "play") plays.set(c.card, [...(plays.get(c.card) ?? []), c]);
-    else if (c.type === "select") select.set(c.card, c);
+    else if (c.type === "select" && !payment) select.set(c.card, c);
     else if (c.type === "redirect" || c.type === "counter" || c.type === "counter-to" || c.type === "trigger") responses.set(c.card, [...(responses.get(c.card) ?? []), c]);
     else if (c.type === "attack") attacks.set(c.attacker, [...(attacks.get(c.attacker) ?? []), c]);
     else if (c.type === "attach") attaches.set(c.target, [...(attaches.get(c.target) ?? []), c]);
@@ -455,9 +464,9 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   };
   // The pool cards (DON!!) the engine offers for what is being asked right now: the rested ones of a "give rested" question,
   // the ones with an attach choice while one is chosen to be given, or any pool card a pending selection names.
-  const poolOffered = (h: Handle) => (restedGift?.cards.includes(h) ?? false) || (restedGift === null && (poolRep.has(h) || select.has(h) || responses.has(h)));
-  const poolPicking = live && (restedGift !== null || giving !== null || poolCards.some((c) => select.has(c.handle) || responses.has(c.handle)));
-  const picking = live && (restedGift !== null || attacker !== null || giving !== null || [...select.keys()].some(onBoard) || [...responses.keys()].some(onBoard));
+  const poolOffered = (h: Handle) => payment ? payment.cards.includes(h) : (restedGift?.cards.includes(h) ?? false) || (restedGift === null && (poolRep.has(h) || select.has(h) || responses.has(h)));
+  const poolPicking = live && (!!payment || restedGift !== null || giving !== null || poolCards.some((c) => select.has(c.handle) || responses.has(c.handle)));
+  const picking = live && (!!payment || restedGift !== null || attacker !== null || giving !== null || [...select.keys()].some(onBoard) || [...responses.keys()].some(onBoard));
   const ownMain = !!onChoose && view.prompt === null && view.active === view.viewer && view.phase.toLowerCase() === "main";
   const cannotAttack = (card: CardView, own: boolean) => {
     const zone = idx.get(card.handle)?.zone;
@@ -556,6 +565,20 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
     stage: pack.roles.support_zone ?? pack.roles.stage,
   };
 
+  // Only inspect cards present in this viewer's current public trash, even during replay.
+  const publicTrash = pack.zones.some(z => z.name === zoneName.trash && z.visibility === "public");
+  const trashOf = (seat: number) => publicTrash
+    ? view.players.find(p => p.seat === seat)?.zones.find(z => z.name === zoneName.trash)?.cards : null;
+  const trashTitle = (seat: number) => `${seat === view.viewer ? "Your" : view.players.length === 2 ? "Opponent’s" : `Player ${seat + 1}’s`} ${zoneName.trash}`;
+  const inspectTrash = (seat: number): CardAction | undefined => trashOf(seat)?.length
+    ? { label: `View ${trashTitle(seat).toLowerCase()}`, direct: true, onActivate: () => setTrashSeat(seat) } : undefined;
+  const trash = trashSeat === null ? null : trashOf(trashSeat);
+  useEffect(() => {
+    if (trashSeat !== null && !trash?.length) setTrashSeat(null);
+  }, [trashSeat, trash?.length]);
+  const trashDialog = trashSeat !== null && trash?.length
+    ? <TrashCards cards={trash} title={trashTitle(trashSeat)} pack={pack} onDismiss={() => setTrashSeat(null)} /> : null;
+
   const cardId = (h: Handle) => idx.get(h)?.card.id ?? "";
   /** Attach choices with plain resource cards first (a button labelled by its first choice never names the Double DON!!). */
   const plainFirst = (cs: Extract<Choice, { type: "attach" }>[]) => [...cs].sort((a, b) => Number(isVariant(cardId(a.card))) - Number(isVariant(cardId(b.card))));
@@ -564,6 +587,11 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
 
   const cardAction = (handle: Handle, zone: "hand" | "field" | "leader" | "pool", name: string, own: boolean): CardAction | null => {
     if (!live) return null;
+    if (payment) {
+      if (!own || zone !== "pool" || !payment.cards.includes(handle)) return null;
+      return { label: payment.selected.includes(handle) ? `Deselect ${name}` : `Select ${name} for payment`,
+        direct: true, onActivate: () => payment.toggle(handle) };
+    }
     if (restedGift?.cards.includes(handle)) {
       return {
         label: restedCards.includes(handle) ? `Deselect ${name}` : `Give rested ${name} to ${cardLabel(restedGift.target)}`,
@@ -581,7 +609,14 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
       };
     }
     if (restedGift?.target === handle && restedCards.length > 0) {
-      return { label: `Attach ${restedCards.length} selected DON!!`, direct: true, onActivate: () => onGiveRested?.(restedCards) };
+      return { label: `Attach ${restedCards.length} selected DON!!`, direct: true, onActivate: () => {
+        // The amount closes this recipient's choice. Keep the first card local until confirmed.
+        if (pack.game === "onepiece" && restedGift.max === 2 && restedCards.length === 1) {
+          setRestedSelection({ view, cards: restedCards, confirming: true });
+        } else {
+          onGiveRested?.(restedCards);
+        }
+      } };
     }
     const selection = select.get(handle);
     const available = [...(selection ? [selection] : []), ...(responses.get(handle) ?? [])];
@@ -850,7 +885,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
           {renderStage(p)}
           <div className="flex shrink-0 flex-nowrap items-center justify-center gap-x-1.5">
             <Pile label={zoneName.library} zone={p.zones.find((z) => z.name === zoneName.library)} pack={pack} />
-            <Pile label={zoneName.trash} zone={p.zones.find((z) => z.name === zoneName.trash)} pack={pack} top />
+            <Pile label={zoneName.trash} zone={p.zones.find((z) => z.name === zoneName.trash)} pack={pack} top action={inspectTrash(p.seat)} />
             <div className="contents" aria-label={`${title} other zones`} role="group">
             {extra.map((z) => (
               <div key={z.name} data-zone={z.name}>
@@ -909,7 +944,11 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
       return top ? [{ key: `p${top.handle}`, card: top, rested: top.rested }] : [{ key: "pile", rested: false, backLabel: `${who} ${pl.zone} (face down)` }];
     }
     if (visible) {
-      const items = visible.map((c) => ({ key: String(c.handle), card: c, rested: c.rested }));
+      // The rules provisionally rest a subset. Keep eligible cards upright until Pay.
+      const items = visible.map((c) => {
+        const card = c.rested && payment?.cards.includes(c.handle) ? { ...c, rested: false } : c;
+        return { key: String(c.handle), card, rested: card.rested };
+      });
       if (pl.zone !== poolName || pl.draw !== "row" || !hasVariant(p)) return items;
       // The Double DON!! spot comes first in the row, empty (an outline) while the Double is elsewhere.
       const doubles = items.filter((it) => isVariant(it.card.id)).map((it) => ({ ...it, double: true }));
@@ -926,7 +965,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   const unitZoneKind = (zone: string): "field" | "leader" | null => (zone === zoneName.leader ? "leader" : zone === zoneName.board || zone === zoneName.stage ? "field" : null);
 
   /** A card drawn in a slot, filling the box it is given (CardButton `fill`). Units get their attack, give and activate behaviour. */
-  const cardNode = (c: CardView, own: boolean, zone: string, g: ZoneGeom): ReactNode => {
+  const cardNode = (c: CardView, own: boolean, zone: string, g: ZoneGeom, inspect?: CardAction): ReactNode => {
     const info = infoOf(pack, c.id);
     const kind = unitZoneKind(zone);
     if (!kind) {
@@ -940,10 +979,10 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
           pack={pack}
           size="fill"
           compactResource={pack.game !== "onepiece" ? undefined : isPool ? "pool" : zone === zoneName.resource_deck ? "deck" : undefined}
-          action={cardAction(c.handle, isPool ? "pool" : "hand", info?.name ?? c.id, own)}
-          selected={restedCards.includes(c.handle) || isPool && picked.includes(c.handle)}
-          targetable={live && (restedGift?.cards.includes(c.handle) || select.has(c.handle) || responses.has(c.handle))}
-          checked={restedCards.includes(c.handle) || isPool && picked.includes(c.handle)}
+          action={cardAction(c.handle, isPool ? "pool" : "hand", info?.name ?? c.id, own) ?? inspect ?? null}
+          selected={payment?.selected.includes(c.handle) || restedCards.includes(c.handle) || isPool && picked.includes(c.handle)}
+          targetable={live && (payment?.cards.includes(c.handle) || restedGift?.cards.includes(c.handle) || select.has(c.handle) || responses.has(c.handle))}
+          checked={payment?.selected.includes(c.handle) || restedCards.includes(c.handle) || isPool && picked.includes(c.handle)}
           dimmed={isPool && own && poolPicking && !poolOffered(c.handle)}
           muted={isPool && own && poolPicking && !poolOffered(c.handle)}
           offered={isPool && own && poolPicking && poolOffered(c.handle)}
@@ -1097,6 +1136,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
           })
         : null;
       const card = it.card;
+      const inspect = s.draw === "pile" && pl.zone === zoneName.trash ? inspectTrash(p.seat) : undefined;
       let body: ReactNode;
       const zone = pl.zone === pack.damage_zone ? "life" : pl.zone === zoneName.library ? "deck" : null;
       // The last Life slot is painted on top. The engine stores the top at index zero.
@@ -1112,7 +1152,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
           {s.draw === "pile" && <span className="z-count">{count}</span>}
         </div>;
       } else if (card) {
-        body = cardNode(card, own, pl.zone, g);
+        body = cardNode(card, own, pl.zone, g, inspect);
       } else {
         body = (
           <div className="relative h-full w-full">
@@ -1122,7 +1162,10 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
         );
       }
       if (!reviewedId && card && s.draw === "pile" && !s.captioned && count > 1) {
-        body = <div className="relative h-full w-full">{body}<span className="z-count">{count}</span></div>;
+        body = <div className="relative h-full w-full">{body}
+          {inspect ? <button type="button" className="z-count cursor-pointer" aria-label={inspect.label}
+            onClick={() => inspect.onActivate()}>{count}</button> : <span className="z-count">{count}</span>}
+        </div>;
       }
       const anchor = card ? `c${card.handle}` : undefined;
       const dropProps = card && (own
@@ -1185,12 +1228,14 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
         )}
         {pack.game === "onepiece" && pl.zone === poolName && z?.cards?.length === count && (
           <span className="don-count" aria-live="polite">
+            {payment && own ? <b className="don-selected">{payment.selected.length} of {payment.total} selected</b> : <>
             {/* The Double DON!! has its own spot: the plain DON!! counts leave it out. */}
             {z.cards.filter(card => !isVariant(card.id)).length} DON!! · {z.cards.filter(card => !card.rested && !isVariant(card.id)).length} active
             {z.cards.filter((card) => isVariant(card.id)).map((card) => <Fragment key={card.handle}> · Double {card.rested ? "rested" : "active"}</Fragment>)}
             {own && ((restedGift !== null && restedGift.max > 1) || picked.length > 0) && (
               <b className="don-selected"> · {restedGift !== null ? `${restedCards.length} of ${restedGift.max} selected` : `${picked.length} selected`}</b>
             )}
+            </>}
           </span>
         )}
       </div>
@@ -1294,6 +1339,15 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   };
 
   const sideTurn = pack.game === "onepiece" && (sharedPlaymat || (layout?.sidebars?.right ?? DEFAULT_SIDEBARS.right).length > 0);
+  const leaderActions = sharedPlaymat && live && giving === null
+    ? me.zones.find((z) => z.name === zoneName.leader)?.cards?.flatMap((card) =>
+        (activates.get(card.handle) ?? []).map((action) => (
+          <button key={choiceKey(action)} type="button" className="leader-action"
+            title={cardRules(infoOf(pack, card.id))} onClick={() => fire(action)}>
+            {describeChoice(action, view, pack)}
+          </button>
+        )))
+    : undefined;
   const tableStatus = (
       <div className={sideTurn ? "turn-summary" : "mat-strip"} style={natural && !sideTurn ? { height: natural.strip, minHeight: 0, flexWrap: "nowrap" } : undefined}>
         {turn}
@@ -1330,14 +1384,6 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
           <span role="status" data-testid="pool-spent" title={`All your ${poolName?.replace(/-/g, " ")} cards are used this turn`} className="rounded-full border border-border bg-surface px-2.5 text-xs font-semibold">
             All your {poolName?.replace(/-/g, " ")} cards are used this turn
           </span>
-        )}
-        {sharedPlaymat && live && giving === null && me.zones.find((z) => z.name === zoneName.leader)?.cards?.map((card) =>
-          activates.get(card.handle)?.map((action) => (
-            <button key={choiceKey(action)} type="button" className="leader-action"
-              title={cardRules(infoOf(pack, card.id))} onClick={() => fire(action)}>
-              {describeChoice(action, view, pack)}
-            </button>
-          ))
         )}
         {(!sideTurn || sharedPlaymat) && stripChips}
       </div>
@@ -1631,9 +1677,35 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
     const left = sb.left ?? [];
     const right = sb.right ?? [];
     const inPreview = left.includes("preview") || right.includes("preview");
-    const fallback = inPreview ? null : selection;
+    // A selection may outlive its card. Resolve it only from this seat's current visible cards.
+    const focus = split ? attacker ?? giving ?? sel : null;
+    const card = focus !== null ? idx.get(focus)?.card : undefined;
+    const printed = hoveredCard ? { info: hoveredCard.info, id: hoveredCard.id } :
+      card ? { info: infoOf(pack, card.id), id: card.id } : null;
+    const giftConfirmation = confirmingGift && (
+      <section className="prompt-box gift-guard" aria-label="Confirm DON!! attachment">
+        <span className="gift-target">{cardLabel(restedGift.target)} · 1 of 2</span>
+        <h2 role="status">Attach only 1 DON!!?</h2>
+        <p>You can still give this {idx.get(restedGift.target)?.zone === (pack.roles.primary_unit ?? pack.roles.leader) ? "Leader" : "Character"} one more.</p>
+        <Button kind="primary" autoFocus onClick={() => {
+          setRestedSelection({ view, cards: restedCards });
+          const next = restedGift.cards.find(h => !restedCards.includes(h));
+          pageEl.current?.querySelector<HTMLButtonElement>(`button[data-card-handle="${next}"]`)?.focus();
+        }}>Choose another</Button>
+        <Button onClick={() => {
+          setRestedSelection(null);
+          onGiveRested?.(restedCards);
+        }}>Attach only 1</Button>
+      </section>
+    );
+    const fallback = giftConfirmation && !left.includes("prompt") && !right.includes("prompt")
+      ? giftConfirmation : inPreview ? null : selection;
     const showRight = right.length > 0 || !!fallback;
     const part = (name: LayoutSection): ReactNode => (
+      giftConfirmation && name === "prompt" ? giftConfirmation :
+      giftConfirmation && name === "controls" ? null :
+      sharedPlaymat && name === "preview" ? <PreviewPanel key={name} card={printed} pack={pack} stacked
+        emptyHint={touchOn ? "Tap a card to preview it." : "Hover over a card to preview it."} enlargeHint={!touchOn} /> :
       sharedPlaymat && name === "log" ? <div className="shared-log" key={name}>{slots?.log}</div> :
       name === "opponent_hand" ? renderOpponentHand() : name === "hand" ? renderYourHand() :
         <Fragment key={name}>{(!sharedPlaymat && name === "preview" && selection) || slots?.[name] || null}</Fragment>
@@ -1645,7 +1717,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
     return (
       <div ref={pageEl} className={`page ${natural ? "page-natural" : ""} ${sharedPlaymat ? "page-shared" : ""}`} style={frosted ? { ...pageStyle, ...glassStyle(glass) } : pageStyle} data-glass={frosted || undefined} data-card-depth={cardDepth} data-page="true" data-touch-table={touchOn || undefined}>
         <TableBackdrop glass={frosted} />
-        {left.length > 0 && <aside className="bar bar-left" aria-label="Left bar">
+        {left.length > 0 && <aside className="bar bar-left" aria-label="Left bar" data-adjustable={adjustable || undefined} data-log={split ? "split" : logHeight === "full" ? undefined : logHeight}>
           {sharedPlaymat && others[0] && seatSummary(others[0])}
           {left.map(part)}
           {sharedPlaymat && seatSummary(me)}
@@ -1665,11 +1737,18 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
           {sideTurn && !sharedPlaymat && tableStatus}
           {sharedPlaymat ? <>
             {slots?.session ?? <div />}
-            <div className="shared-turn">{selection}{tableStatus}{part("prompt")}{part("controls")}</div>
+            <div className="shared-turn">
+              {tableStatus}
+              {selection}
+              {part("prompt")}
+              {!!leaderActions?.length && <div className="leader-actions">{leaderActions}</div>}
+              {part("controls")}
+            </div>
           </> : <>{right.map(part)}{fallback}</>}
         </aside>}
         {animations}
         {attackArrow}
+        {trashDialog}
         {pile && final && <FinalCards piles={final} viewer={view.viewer} pack={pack} selection={pile} onDismiss={() => setPile(null)} />}
         {reading && <CardReader reading={reading} pack={pack} onClose={() => setReading(null)} />}
         {zoomed && (
@@ -1688,6 +1767,7 @@ export function Table({ view, pack, finalZones, sharedPlaymat = false, mode = "l
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
       {attackArrow}
+      {trashDialog}
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
         {others.map(renderMat)}
         <div {...fieldDrop} className="flex flex-col gap-2">

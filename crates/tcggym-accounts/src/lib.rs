@@ -36,6 +36,8 @@ pub struct Status {
     /// this. Older databases omit it.
     #[serde(default)]
     pub card_notice: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_notice_version: Option<String>,
     pub community_stats: bool,
 }
 
@@ -107,6 +109,13 @@ impl Project {
             s if s.is_success() => Ok(reply),
             _ => Err(Error::Unavailable),
         }
+    }
+
+    /// Version only, for signed-out players adding pictures from a local source.
+    pub async fn picture_notice(&self) -> Option<String> {
+        self.http.post(format!("{}/rest/v1/rpc/card_notice_version", self.origin))
+            .header("apikey", &self.publishable).json(&serde_json::json!({}))
+            .send().await.ok()?.error_for_status().ok()?.json().await.ok()
     }
 
     pub async fn status(&self, access: &str) -> Result<Status, Error> {

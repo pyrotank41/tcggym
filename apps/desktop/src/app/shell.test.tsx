@@ -11,7 +11,7 @@ import { BUNDLED_APPS, loadApps } from "../lib/apps.ts";
 import { renderApp } from "../test/helpers.tsx";
 import { hubSearch, isGamePage, isPlayMode, parseHubTab } from "./nav.ts";
 
-const ONE_PIECE: PackInfo = { ...FAKE_PACK, game: "onepiece", title: "One Piece" };
+const ONE_PIECE: PackInfo = { ...FAKE_PACK, life_tiebreaks: true, game: "onepiece", title: "One Piece" };
 const GIN: PackInfo = { ...FAKE_PACK, pack_id: "gin", game: "gin-rummy", title: "Gin Rummy", family: "gin-rummy" };
 const karan: AccountStatus = {
   public_id: "a".repeat(64), accepted: true, invited: false, online: true, one_piece: true, community_stats: true,
@@ -77,7 +77,7 @@ describe("routing", () => {
     const toggle = await screen.findByRole("switch", { name: /official clock in Solo practice/ });
     expect(toggle).not.toBeChecked();
     await userEvent.click(toggle);
-    expect(JSON.parse(localStorage.getItem("tcggym.settings")!).soloClock).toBe(true);
+    expect(JSON.parse(localStorage.getItem("tcggym.settings.game.fake-pack")!).soloClock).toBe(true);
     for (const mode of ["solo", "builtin"]) {
       await act(() => ui.router.navigate({ to: "/play/$mode", params: { mode } }));
       await userEvent.click(await screen.findByRole("button", { name: /^Open/ }));
@@ -116,6 +116,16 @@ describe("routing", () => {
       await act(() => ui.router.navigate({ to }));
       expect(await screen.findByRole("navigation", { name: "Main" })).toBeInTheDocument();
     }
+  });
+
+  it("keeps the publisher note in the Home header and the dock below the entire game shelf", async () => {
+    app("/");
+    const dock = await screen.findByRole("navigation", { name: "More" });
+    const header = screen.getByRole("navigation", { name: "Main" });
+    expect(header).toHaveTextContent("Unofficial; not affiliated with any card game publisher.");
+    const shelf = screen.getByRole("heading", { name: "Your games" }).closest(".home-library")!;
+    expect(shelf.nextElementSibling).toContainElement(dock);
+    expect(dock.closest(".home-library")).toBeNull();
   });
 
   it("keeps Settings and Apps reachable from Home", async () => {
@@ -316,6 +326,15 @@ describe("Apps", () => {
     expect(openLink).not.toHaveBeenCalled();
     await userEvent.click(links[1]!);
     expect(openLink).toHaveBeenCalledWith("https://tools.example.org/");
+  });
+
+  it("uses the app directory's game IDs for packs outside the included games", async () => {
+    renderApp({ path: "/apps?from=hub&game=pebble", platform: {
+      appsDirectory: async () => [listing, { ...listing, id: "pebble-1", name: "Pebble helper", games: ["pebble"] }],
+    } });
+    expect(await screen.findByRole("heading", { name: /Pebble helper/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: "pebble", pressed: true })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: /Example/ })).toBeNull();
   });
 
   it("starts the filter on the game you came from, opens the listing's link natively, and goes back there", async () => {

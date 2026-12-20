@@ -44,6 +44,11 @@ describe("TauriClient", () => {
     }
   });
 
+  it("asks native code to reconnect without a player or a seat credential", async () => {
+    await new TauriClient().restoreRoom();
+    expect(invoke.lastCall()).toEqual(["online_room", { action: { type: "restore" } }]);
+  });
+
   it("sends displayed room revisions without a viewer, seed or seat token", async () => {
     const c = new TauriClient();
     const id = 0x100000000;
@@ -92,4 +97,17 @@ describe("TauriClient", () => {
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toBe("it is not your move");
   });
+});
+
+it("scopes history to a pack and routes replay actions to the recorded channel", async () => {
+  invoke.mockReset();
+  const c = new TauriClient();
+  await c.opponents("p");
+  expect(invoke.lastCall()).toEqual(["head_to_head", { pack: "p", opponent: null, before: null }]);
+  await c.headToHead("p","player","session");
+  expect(invoke.lastCall()).toEqual(["head_to_head", { pack: "p", opponent: "player", before: "session" }]);
+  await c.watchHistory("code",true);
+  expect(invoke.lastCall()).toEqual(["online_room", { action: { type: "download", code: "code", beta: true, dest: null } }]);
+  await c.downloadReplay("code","path",false);
+  expect(invoke.lastCall()).toEqual(["online_room", { action: { type: "download", code: "code", beta: false, dest: "path" } }]);
 });

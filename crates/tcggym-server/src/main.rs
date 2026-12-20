@@ -16,8 +16,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let address = rest.first().map_or("127.0.0.1:8787", String::as_str);
         let packs = Server::public_packs()?;
         let access = std::env::var("TCGGYM_PROGRAM_ACCESS").ok();
-        let required =
-            Seat::room_manifest(address, &code.to_uppercase(), access.as_deref()).await?;
+        let preview = Seat::room_preview(address, &code.to_uppercase(), access.as_deref()).await?;
+        let required = preview.manifest;
         let game = packs
             .matching_game(&required)
             .filter(|g| &g.manifest.pack_id == pack)
@@ -32,7 +32,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 level: "rookie".into(),
             }),
             access.as_deref(),
-            RoomOptions::default(),
+            RoomOptions {
+                rewind: preview.rewind,
+                rewind_limit: preview.rewind_limit,
+                ..Default::default()
+            },
         )
         .await?;
         println!("Connection ID {}", program.code());
@@ -49,8 +53,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if position.finished() {
                 return Ok(());
             }
-            if !position.observation.view.legal_choices.is_empty() {
-                program.program_step(&position, &mut rng).await?;
+            if preview.rewind
+                && let Some(proposal) = program.status().await?.take_back.and_then(|s| s.pending)
+            {
+                if !proposal.mine
+                    && let Ok(frame) = program.frame(proposal.target_revision).await
+                {
+                    let op = if frame.finished() {
+                        tcggym_server::RewindAction::Decline {
+                            request: proposal.request,
+                            reason: Some("The position is no longer available.".into()),
+                        }
+                    } else {
+                        tcggym_server::RewindAction::Accept {
+                            request: proposal.request,
+                            reason: Some(
+                                "This practice program allows a return to any earlier play.".into(),
+                            ),
+                        }
+                    };
+                    // The other seat may have withdrawn the proposal during preview.
+                    let _ = program.rewind(op, access.as_deref()).await;
+                }
+            } else if !position.observation.view.legal_choices.is_empty() {
+                if let Err(e) = program.program_step(&position, &mut rng).await
+                    && (!preview.rewind || !e.starts_with("Room full or position changed"))
+                {
+                    return Err(e.into());
+                }
             }
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
@@ -91,6 +121,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Records::Beta
     } else {
         Records::Main
+    };
+    let server = server
+        .with_sessions(std::env::var("TCGGYM_SESSIONS").as_deref() == Ok("1") && !records_off);
+    let server = if let Some(slot) = std::env::var_os("TCGGYM_RELEASE_SLOT") {
+        if !hosted || records_off {
+            return Err("Release slots require hosted records.".into());
+        }
+        server.with_release(
+            slot.to_str().ok_or("Invalid release slot")?.parse()?,
+            std::env::var("FLY_MACHINE_ID")?,
+        )?
+    } else {
+        server
     };
     let server = if records_off {
         if !hosted || std::env::var_os("TCGGYM_DATABASE_URL").is_some() {

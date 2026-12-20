@@ -4,8 +4,12 @@ mod capacity;
 mod clock;
 mod limits;
 mod local;
+mod program_decks;
+mod sessions;
 pub use local::LocalRoom;
 mod refs;
+mod rewind;
+mod rollout;
 mod store;
 use super::*;
 use clock::Clock;
@@ -68,36 +72,58 @@ fn token() -> Result<String> {
 struct Stream {
     first: usize,
     frames: Vec<Arc<Position>>,
+    rewind_events: Vec<RewindEvent>,
     // The engine step is private. Only a released two-sided record uses it.
     lines: Vec<(u64, MatchLine)>,
     refs: refs::References,
     receipts: HashMap<u64, Receipt>,
 }
 
+fn on_channel(game: &Game, beta: bool) -> bool {
+    // The beta rules can also contain stable formats. Those rooms must use
+    // the stable release instead. Check both rules and card versions.
+    crate::beta_format(game) == beta
+        && (beta
+            || (!game.manifest.pack_version.contains("-beta.")
+                && !played_format(game)
+                    .is_some_and(|f| f.allow_preview || !f.resource_variants.is_empty())))
+}
+
 impl PostGameReveal {
-    fn from_opponent(state: &State, opponent: usize) -> Self {
+    fn from_opponent(state: &State, opponent: usize) -> Option<Self> {
         let game = state.game();
-        let recipe = &game.decks[game.deck_index(&state.deck_names()[opponent]).unwrap()];
-        let mut deck: Vec<_> = recipe
+        if !game.supports_online_rooms() || game.family_name().is_some() {
+            return None;
+        }
+        let recipe = game
+            .decks
+            .get(game.deck_index(state.deck_names().get(opponent)?)?)?;
+        let mut deck = recipe
             .cards
             .iter()
-            .map(|&i| game.cards[i].id.clone())
-            .collect();
+            .map(|&i| Some(game.cards.get(i)?.id.clone()))
+            .collect::<Option<Vec<_>>>()?;
         deck.sort_unstable();
         let save = state.save();
+        let player = save.players.get(opponent)?;
         let ids = |zone: usize| {
-            let mut cards: Vec<_> = save.players[opponent].zones[zone]
+            let mut cards: Vec<_> = player
+                .zones
+                .get(zone)?
                 .iter()
                 .map(|card| card.card.clone())
                 .collect();
             cards.sort_unstable();
-            cards
+            Some(cards)
         };
-        Self {
+        Some(Self {
             deck,
-            hand: ids(game.ruleset.roles.hand),
-            life: game.ruleset.damage_zone.map(ids).unwrap_or_default(),
-        }
+            hand: ids(game.ruleset.roles.hand)?,
+            life: match game.ruleset.damage_zone {
+                Some(zone) => ids(zone)?,
+                None => Vec::new(),
+            },
+        })
     }
 }
 
@@ -188,8 +214,12 @@ impl Stream {
         // Keep the legacy reveal list and its chat offsets for older clients.
         let previous = self.frames.last();
         let mut reveals = previous.map_or_else(Vec::new, |last| last.reveals.clone());
-        record::append_reveals(&mut reveals, previous.map(|p| &p.observation), &observation);
         let revision = (self.first + self.frames.len()) as u64;
+        // A restore preserves the reveal history. Returning to an earlier
+        // turn must not announce its old reveals as new information.
+        if !self.rewind_events.last().is_some_and(|e| e.to_revision == revision) {
+            record::append_reveals(&mut reveals, previous.map(|p| &p.observation), &observation);
+        }
         let mut push = |seat, text| {
             self.lines.push((
                 meta.private_revision,
@@ -229,7 +259,8 @@ impl Stream {
         self.refs = references;
         self.frames.push(Arc::new(Position {
             post_game_reveal: (finished && meta.post_game_reveal && meta.program_seat.is_none())
-                .then(|| PostGameReveal::from_opponent(state, 1 - viewer)),
+                .then(|| PostGameReveal::from_opponent(state, 1 - viewer))
+                .flatten(),
             reveals,
             revision,
             observation,
@@ -295,6 +326,22 @@ struct SavedMessage {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Meta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program_deck: Option<Deck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edited_from: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rewind: bool,
+    #[serde(default = "disabled_rewind_limit")]
+    rewind_limit: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    take_backs: Option<rewind::Journal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    #[serde(default)]
+    names: [Option<String>; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accepted_offer: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     messages: Vec<SavedMessage>,
     #[serde(default)]
@@ -333,6 +380,7 @@ impl Meta {
 
 #[derive(Clone)]
 struct Room {
+    points: Vec<rewind::Point>,
     files: PackFiles,
     game: Arc<Game>,
     meta: Meta,
@@ -354,6 +402,14 @@ impl Room {
         now: u64,
     ) -> Result<Self> {
         let meta = Meta {
+            rewind: false,
+            rewind_limit: Some(0),
+            session_id: None,
+            program_deck: None,
+            edited_from: None,
+            names: Default::default(),
+            accepted_offer: None,
+            take_backs: None,
             messages: Vec::new(),
             message_refill: [0; 2],
             target: None,
@@ -381,6 +437,7 @@ impl Room {
             timeout: None,
         };
         Ok(Self {
+            points: Vec::new(),
             game,
             files,
             meta,
@@ -402,7 +459,9 @@ impl Room {
     fn old_reply(&self, viewer: usize, request: &Request) -> Result<Option<usize>> {
         let stream = &self.streams[viewer];
         let frame = match request {
-            Request::Frame { revision, .. } if self.ended() => {
+            Request::Frame { revision, .. }
+                if self.ended() || self.previewable(viewer, *revision) =>
+            {
                 usize::try_from(*revision).map_err(|_| INVALID)?
             }
             Request::Receipt { id, .. } => stream.receipts.get(id).ok_or(Status::NOT_FOUND)?.frame,
@@ -475,12 +534,17 @@ impl Room {
             t.pending = false;
             t.reply = None;
         }
+        if m.program_seat == Some(seat)
+            && m.program_deck.as_ref().is_some_and(|d| *d != member.deck)
+        {
+            return Err(Status::CONFLICT);
+        }
         m.members[seat] = Some(member);
         m.match_game(&self.game, &self.files)?;
         if m.members.iter().all(Option::is_some) {
             m.invite = None;
         }
-        if m.program_seat.is_some() {
+        if m.program_seat.is_some() && m.session_id.is_none() {
             m.clock = Clock::new(Timer::Off, now);
         }
         self.reset(now);
@@ -501,6 +565,19 @@ impl Room {
             None
         };
         RoomStatus {
+            rewind: m.rewind,
+            rewind_limit: m.rewind_limit,
+            session_id: m.session_id.clone(),
+            program_deck: if viewer == 0 {
+                m.program_deck.clone()
+            } else {
+                None
+            },
+            names: m.names.clone(),
+            lobby_ms: None,
+            peer_away: false,
+            take_back: self.rewind_view(viewer),
+            rewind_events: self.streams[viewer].rewind_events.clone(),
             chat_enabled: me.owner.is_some() && (me.program.is_none() || me.program_id.is_some()),
             messages: self.messages(Some(viewer)),
             match_log: self
@@ -516,7 +593,13 @@ impl Room {
             post_game_reveal: m.post_game_reveal,
             program_id: m.members[1 - viewer]
                 .as_ref()
-                .and_then(|p| p.program_id.clone()),
+                .and_then(|p| p.program_id.clone())
+                .or_else(|| {
+                    m.target
+                        .as_ref()
+                        .filter(|_| viewer == 0 && m.session_id.is_some())
+                        .map(|t| t.id.clone())
+                }),
             own_deck: m.members[viewer].as_ref().unwrap().deck.clone(),
             manifest: m.manifest.clone(),
             generation: m.generation,
@@ -537,6 +620,14 @@ impl Room {
         }
     }
     fn deal(&mut self, seed: u64) -> Result<()> {
+        if self.meta.rewind {
+            if !matches!(self.meta.rewind_limit, Some(2 | 5) | None) || !self.game.supports_rewind()
+            {
+                return Err(INVALID);
+            }
+            self.points.clear();
+            self.meta.take_backs = Some(rewind::Journal::new());
+        }
         let m = &self.meta;
         let game = m.match_game(&self.game, &self.files)?;
         if m.members.iter().any(Option::is_none) {
@@ -562,14 +653,18 @@ impl Room {
         {
             return Err(Status::CONFLICT);
         }
-        // Older clients choose whether to share at Ready, even in a named room.
-        m.ready[viewer] = true;
-        if viewer == 0
-            && let Some(target) = &m.target
-            && target.shares_on_ready
-        {
-            m.chosen_program = Some(target.id.clone());
+        // Named games require finished-record access. A session or older
+        // client must authenticate the choice. Never upgrade a private Ready.
+        if let Some(target) = &m.target {
+            if viewer == 0 && m.session_id.is_none() && target.shares_on_ready {
+                m.chosen_program = Some(target.id.clone());
+            }
+            // Also check a restored lobby where the person was already ready.
+            if (viewer == 0 || m.ready[0]) && m.chosen_program.as_ref() != Some(&target.id) {
+                return Err(Status::FORBIDDEN);
+            }
         }
+        m.ready[viewer] = true;
         m.ready_until.get_or_insert(now + 90_000);
         if m.ready == [true; 2] {
             m.clock = Clock::new(m.clock.view.timer, now);
@@ -583,14 +678,25 @@ impl Room {
         if self.ended() {
             return Ok(());
         }
+        if self.advance_proposal(now) {
+            return Ok(());
+        }
         if let Some(state) = &self.state {
             if let Some(end) = self.meta.clock.advance(state, now) {
+                self.cancel_request();
                 self.meta.timeout = Some(end);
                 self.meta.changed = now;
                 self.meta.private_revision += 1;
                 self.record(None);
             }
         } else if self.meta.ready_until.is_some_and(|limit| now >= limit) {
+            if self.meta.session_id.is_some() {
+                self.meta.ready_until = None;
+                self.meta.chosen_program = None;
+                self.meta.ready = [false; 2];
+                self.meta.generation += 1;
+                return Ok(());
+            }
             let missed = usize::from(self.meta.ready[0]);
             self.meta.invite = Some(code()?);
             self.meta.members[missed] = None;
@@ -615,10 +721,18 @@ impl Room {
         self.record_step(actor, None);
     }
     fn record_step(&mut self, actor: Option<usize>, played: Option<&Played>) {
+        let force = self.proposal_open();
         let state = self.state.as_ref().unwrap();
         for (viewer, stream) in self.streams.iter_mut().enumerate() {
-            stream.record(state, viewer, actor == Some(viewer), &self.meta, played);
+            stream.record(
+                state,
+                viewer,
+                actor == Some(viewer) || force,
+                &self.meta,
+                played,
+            );
         }
+        self.mark_point();
     }
     fn play(
         &mut self,
@@ -634,6 +748,9 @@ impl Room {
                 return Err(Status::CONFLICT);
             }
             return stream.receipt(command.id);
+        }
+        if self.proposal_open() && matches!(command.decision, Decision::Choose(_)) {
+            return Err(Status::CONFLICT);
         }
         let pos = stream.frames.last().ok_or(Status::CONFLICT)?;
         if pos.revision != command.revision || pos.finished() {
@@ -675,6 +792,7 @@ impl Room {
             }
             Decision::Concede | Decision::Abandon => self.meta.conceded_by = Some(viewer),
         }
+        self.cancel_request();
         self.meta.changed = now;
         self.meta.private_revision += 1;
         self.record_step(Some(viewer), played.as_ref());
@@ -683,6 +801,7 @@ impl Room {
             command.id,
             Receipt {
                 command,
+                engine_choice: played.as_ref().map(|p| p.choice),
                 fingerprint,
                 private_revision: self.meta.private_revision,
                 elapsed_ms: self.meta.clock.view.elapsed_ms,
@@ -694,12 +813,14 @@ impl Room {
 
     // Shared allowlist for the in-memory referee and the durable online record.
     fn record_bytes(&self) -> Result<Vec<u8>> {
+        if !self.game.supports_online_rooms() {
+            return Err(Status::UNSUPPORTED_MEDIA_TYPE);
+        }
         if !self.ended() || self.meta.program_seat.is_none() {
             return Err(Status::NOT_FOUND);
         }
         let meta = &self.meta;
         let state = self.state.as_ref().ok_or(FULL)?;
-        let mut choices = state.replay().choices.into_iter();
         let mut receipts = self
             .streams
             .iter()
@@ -709,10 +830,6 @@ impl Room {
         receipts.sort_by_key(|(_, r)| r.private_revision);
         let mut commands = Vec::with_capacity(receipts.len());
         for (seat, r) in receipts {
-            let engine_choice = match r.command.decision {
-                Decision::Choose(_) => Some(choices.next().ok_or(FULL)?),
-                _ => None,
-            };
             commands.push(RecordedCommand {
                 revision: r.private_revision,
                 seat,
@@ -720,11 +837,8 @@ impl Room {
                 decision_revision: r.command.revision,
                 elapsed_ms: r.elapsed_ms,
                 decision: r.command.decision,
-                engine_choice,
+                engine_choice: r.engine_choice,
             });
-        }
-        if choices.next().is_some() {
-            return Err(FULL);
         }
         let decks = meta
             .members
@@ -745,8 +859,13 @@ impl Room {
         }
         result["match_logs"] =
             serde_json::json!(self.streams.each_ref().map(|s| s.match_log(true)));
+        if let Some(journal) = &meta.take_backs {
+            result["rewind_enabled"] = serde_json::json!(true);
+            result["rewound"] = serde_json::json!(journal.count());
+            result["restorations"] = serde_json::json!(journal.restorations());
+        }
         let body = json(&PostGameRecord {
-            version: 1,
+            version: if meta.rewind { 2 } else { 1 },
             manifest: meta.manifest.clone(),
             timer: meta.clock.view.timer,
             seed: state.seed().to_string(),
@@ -849,11 +968,14 @@ impl Room {
     fn request(&mut self, viewer: usize, req: Request, now: u64) -> Result<Vec<u8>> {
         let due = self.state.as_ref().and_then(State::decision_maker);
         self.meta.clock.contact(viewer, now, due);
+        if self.proposal_open() {
+            self.meta.clock.view.paused = true;
+        }
         let stream = &self.streams[viewer];
         match req {
             Request::Read { .. } => json(&stream.frames.last().map(Arc::as_ref)),
             Request::Frame { revision, .. } => {
-                if !self.ended() {
+                if !self.ended() && !self.previewable(viewer, revision) {
                     return Err(Status::CONFLICT);
                 }
                 json(
@@ -871,10 +993,24 @@ impl Room {
             }
             Request::Play { command, .. } => json(self.play(viewer, command, now, None)?.as_ref()),
             Request::Receipt { id, .. } => json(stream.receipt(id)?.as_ref()),
+            Request::RewindAct { op, .. } => {
+                self.rewind_act(viewer, op, now)?;
+                json(&self.status(viewer))
+            }
             Request::Replace { mut key } => {
+                self.cancel_request();
                 key.token = token()?;
                 self.meta.members[viewer].as_mut().unwrap().digest = digest(&key.token);
                 json(&key)
+            }
+            Request::StayLobby { .. } => {
+                if self.state.is_some() || self.meta.session_id.is_none() {
+                    return Err(Status::CONFLICT);
+                }
+                self.meta.changed = now;
+                let mut status = self.status(viewer);
+                status.lobby_ms = Some(LOBBY_IDLE_MS);
+                json(&status)
             }
             Request::Status { .. } => {
                 // Only the creator can keep a queue place. Persist their last
@@ -882,7 +1018,14 @@ impl Room {
                 if viewer == 0 && self.meta.target.as_ref().is_some_and(Target::queued) {
                     self.meta.changed = now;
                 }
-                json(&self.status(viewer))
+                let mut status = self.status(viewer);
+                if self.state.is_none() && self.meta.session_id.is_some() {
+                    status.peer_away =
+                        self.meta.members[1 - viewer].is_some() && !self.meta.clock.connected(now);
+                    status.lobby_ms =
+                        Some(LOBBY_IDLE_MS.saturating_sub(now.saturating_sub(self.meta.changed)));
+                }
+                json(&status)
             }
             Request::Ready {
                 chosen_program,
@@ -918,18 +1061,43 @@ impl Room {
                 if matches!(timer,Timer::Custom{minutes} if !(1..=180).contains(&minutes)) {
                     return Err(INVALID);
                 }
+                if self.meta.session_id.is_some()
+                    && timer != self.meta.clock.view.timer
+                    && (viewer != 0 || self.meta.members[1].is_some())
+                {
+                    return Err(Status::CONFLICT);
+                }
+                if self.meta.program_seat == Some(viewer)
+                    && self
+                        .meta
+                        .program_deck
+                        .as_ref()
+                        .is_some_and(|expected| expected != &deck)
+                {
+                    return Err(Status::CONFLICT);
+                }
                 self.meta.members[viewer].as_mut().unwrap().deck = deck;
                 self.meta.match_game(&self.game, &self.files)?;
                 self.meta.clock = Clock::new(timer, now);
                 self.reset(now);
                 json(&self.status(viewer))
             }
-            Request::ShowMessage { .. }
+            Request::EditSession { .. }
+            | Request::SessionEnter { .. }
+            | Request::SessionRead { .. }
+            | Request::SessionAct { .. }
+            | Request::SessionClaim { .. }
+            | Request::LeaveLobby { .. }
+            | Request::SessionCatalog { .. }
+            | Request::ShowMessage { .. }
             | Request::Programs
             | Request::OnlinePrograms
+            | Request::ProgramDecks { .. }
+            | Request::SetProgramDecks { .. }
             | Request::ProgramInvites
             | Request::SetInviteStatus { .. }
             | Request::CancelInvite { .. }
+            | Request::RoomPreview { .. }
             | Request::RoomManifest { .. }
             | Request::Enter { .. }
             | Request::Rematch { .. }
@@ -947,6 +1115,7 @@ fn json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
 
 #[derive(Clone)]
 struct Receipt {
+    engine_choice: Option<Choice>,
     command: Command,
     fingerprint: [u8; 32],
     private_revision: u64,
@@ -1014,7 +1183,10 @@ impl Gate {
 impl Request {
     fn key(&self) -> Option<&Key> {
         match self {
-            Self::ShowMessage { key, .. }
+            Self::StayLobby { key }
+            | Self::LeaveLobby { key }
+            | Self::RewindAct { key, .. }
+            | Self::ShowMessage { key, .. }
             | Self::CancelInvite { key }
             | Self::Status { key }
             | Self::Configure { key, .. }
@@ -1025,10 +1197,19 @@ impl Request {
             | Self::Replace { key }
             | Self::Play { key, .. }
             | Self::Rematch { key } => Some(key),
-            Self::Programs
+            Self::EditSession { .. }
+            | Self::SessionEnter { .. }
+            | Self::SessionRead { .. }
+            | Self::SessionAct { .. }
+            | Self::SessionClaim { .. }
+            | Self::SessionCatalog { .. }
+            | Self::Programs
             | Self::OnlinePrograms
+            | Self::ProgramDecks { .. }
+            | Self::SetProgramDecks { .. }
             | Self::ProgramInvites
             | Self::SetInviteStatus { .. }
+            | Self::RoomPreview { .. }
             | Self::RoomManifest { .. }
             | Self::Enter { .. }
             | Self::Download { .. }
@@ -1071,11 +1252,15 @@ pub struct Server {
     start: Instant,
     base: u64,
     store: Option<Arc<store::Store>>,
+    release: Option<rollout::Release>,
     /// Records off: a hosted referee keeps rooms in memory only (the beta server). A restart or an idle
     /// stop ends its rooms, and it keeps no game records, history or replays.
     memory_only: bool,
     catalogs: Arc<Vec<Catalog>>,
     rooms: Arc<AsyncMutex<HashMap<String, Room>>>,
+    sessions: bool,
+    presence: sessions::Presence,
+    deck_publisher: Arc<Semaphore>,
     invite_polls: Arc<Mutex<HashMap<String, u64>>>,
     budget: Arc<Mutex<Budget>>,
     line: Arc<Mutex<capacity::Line>>,
@@ -1113,7 +1298,7 @@ pub fn card_releases(
 }
 
 /// Each rules version alone and with each card release, through the same combine as the desktop,
-/// so `pack_hash` and the room Manifest agree. An operator-supplied catalog with the same version wins.
+/// so `pack_hash` and the room Manifest agree. Only exact catalog duplicates are omitted.
 pub fn with_cards(
     rules: Vec<Vec<(String, String)>>,
     cards: &[tcggym_app::cards::Cards],
@@ -1138,16 +1323,36 @@ pub fn with_cards(
             files
         })
         .collect();
+    let mut known = std::collections::HashSet::new();
+    let identity = |game: Game| {
+        (
+            game.manifest.pack_id.clone(),
+            game.manifest.pack_version.clone(),
+            game.pack_hash.clone(),
+        )
+    };
+    for files in &all {
+        if version(files).contains('+') {
+            known.insert(identity(Game::load(files).map_err(|e| e.to_string())?));
+        }
+    }
     let mut combined = Vec::new();
     for files in all.iter().filter(|f| !version(f).contains('+')) {
         for release in cards {
             // Like the desktop: a combination below `min_rules` or one that doesn't load is skipped, not fatal.
             match release.combine(files) {
-                Ok(Some(files)) if Game::load(&files).is_ok() => {
-                    if !all.iter().any(|f| version(f) == version(&files)) {
-                        combined.push(files);
+                Ok(Some(candidate)) => match Game::load(&candidate) {
+                    Ok(game) => {
+                        if known.insert(identity(game)) {
+                            combined.push(candidate);
+                        }
                     }
-                }
+                    Err(_) => eprintln!(
+                        "card release {} does not load with rules {}; skipped",
+                        release.manifest.version,
+                        version(files)
+                    ),
+                },
                 Ok(None) => eprintln!(
                     "card release {} needs newer rules than {}; skipped",
                     release.manifest.version,
@@ -1196,13 +1401,14 @@ impl Server {
         Self::from_catalogs_where(versions, false)
     }
 
-    /// `beta_only`: keep only games in a beta format; rooms in any other format are refused.
+    /// Keep only the selected channel, including when the default format is a variant.
     pub fn from_catalogs_where(
         versions: impl IntoIterator<Item = Vec<(String, String)>>,
         beta_only: bool,
     ) -> std::result::Result<Self, String> {
-        let keep = |game: &Game| !beta_only || crate::beta_format(game);
+        let keep = |game: &Game| on_channel(game, beta_only);
         let mut catalogs = Vec::new();
+        let mut unsupported = false;
         for mut files in versions {
             // Match the desktop archive reader for unpacked releases.
             for (name, _) in &mut files {
@@ -1215,8 +1421,11 @@ impl Server {
                 return Err("Duplicate file in game release.".into());
             }
             let game = Game::load(&files).map_err(|e| e.to_string())?;
-            if game.ruleset.players != 2 {
-                return Err("Expected a two-seat game.".into());
+            if !game.supports_online_rooms() {
+                // An extra operator folder must not disable an installed, ready game.
+                eprintln!("Skipping {}. {UNSUPPORTED_GAME}", game.manifest.pack_id);
+                unsupported = true;
+                continue;
             }
             let manifest = Manifest::new(&game);
             if catalogs.iter().any(|c: &Catalog| manifest.matches(&c.game)) {
@@ -1226,9 +1435,9 @@ impl Server {
                 .formats
                 .iter()
                 .filter(|f| {
-                    f.effective_on.is_some()
+                    (f.beta || f.effective_on.is_some())
                         && Some(&f.id) != manifest.format.as_ref()
-                        && (f.beta || !beta_only)
+                        && f.beta == beta_only
                 })
                 .map(|f| f.id.clone())
                 .collect();
@@ -1253,16 +1462,25 @@ impl Server {
             }
         }
         if catalogs.is_empty() {
-            return Err("No games installed.".into());
+            return Err(if unsupported {
+                UNSUPPORTED_GAME
+            } else {
+                "No games installed."
+            }
+            .into());
         }
         Ok(Self {
             gate: Gate::Closed,
             start: Instant::now(),
             base: 0,
             store: None,
+            release: None,
             memory_only: false,
             catalogs: Arc::new(catalogs),
             rooms: Arc::default(),
+            sessions: false,
+            presence: Default::default(),
+            deck_publisher: Arc::new(Semaphore::new(1)),
             invite_polls: Default::default(),
             line: Default::default(),
             metrics: Default::default(),
@@ -1383,7 +1601,7 @@ impl Server {
                 self.metrics.lock().unwrap().write(start, result.is_ok());
             }
             // A failed save is trouble, not capacity: the desktop says so.
-            result.map_err(|_| Status::INTERNAL_SERVER_ERROR)?;
+            result.map_err(sessions::write_error)?;
         }
         Ok(())
     }
@@ -1551,6 +1769,18 @@ impl Server {
                 _ => {}
             }
         }
+        match request {
+            Request::ProgramDecks { program, manifest } => {
+                owner.ok_or(Status::UNAUTHORIZED)?;
+                return self.program_decks(&program, &manifest).await;
+            }
+            Request::SetProgramDecks { manifest, decks } => {
+                let owner = owner.ok_or(Status::UNAUTHORIZED)?;
+                let program = program_id.ok_or(Status::FORBIDDEN)?;
+                return self.publish_decks(&owner, &program, manifest, decks).await;
+            }
+            _ => {}
+        }
         if matches!(
             request,
             Request::ProgramInvites | Request::Programs | Request::OnlinePrograms
@@ -1592,22 +1822,35 @@ impl Server {
                         && t.person == *person
                         && r.meta.members[1].is_none()
                         && !r.expired(now))
-                    .then_some((t.created, code, person, &r.meta.manifest, &t.reply))
+                    .then_some((t.created, code, person, &r.meta, &t.reply))
                 })
                 .collect::<Vec<_>>();
             list.sort_unstable_by_key(|&(created, code, ..)| (created, code));
-            return json(
-                &list
-                    .into_iter()
-                    .take(25)
-                    .map(|(_, code, person, m, reply)| ProgramInvite {
-                        invite_status: reply.as_ref().map(|(_, status)| status.clone()),
-                        code: code.clone(),
-                        public_id: person.clone(),
-                        manifest: m.clone(),
-                    })
-                    .collect::<Vec<_>>(),
-            );
+            let mut pending = list
+                .into_iter()
+                .take(25)
+                .map(|(_, code, person, m, reply)| ProgramInvite {
+                    session_id: m.session_id.clone(),
+                    program_deck: m.program_deck.clone(),
+                    timer: m.session_id.as_ref().map(|_| m.clock.view.timer),
+                    rewind: m.rewind,
+                    rewind_limit: m.rewind_limit,
+                    invite_status: reply.as_ref().map(|(_, status)| status.clone()),
+                    code: code.clone(),
+                    public_id: person.clone(),
+                    manifest: m.manifest.clone(),
+                })
+                .collect::<Vec<_>>();
+            drop(rooms);
+            if self.sessions && pending.len() < 25 {
+                pending.extend(
+                    self.program_offers(&program, account)
+                        .await?
+                        .into_iter()
+                        .take(25 - pending.len()),
+                );
+            }
+            return json(&pending);
         }
         // Records off: no post-game records, history or replays are kept.
         if self.memory_only
@@ -1642,16 +1885,103 @@ impl Server {
                 .archive(self, request, &owner)
                 .await;
         }
+        let (request, joining) = match request {
+            Request::EditSession {
+                key,
+                generation,
+                setup,
+                deck,
+            } => {
+                if !self.sessions || program_id.is_some() {
+                    return Err(Status::FORBIDDEN);
+                }
+                return self
+                    .edit_session(
+                        key,
+                        owner.ok_or(Status::UNAUTHORIZED)?,
+                        generation,
+                        setup,
+                        deck,
+                    )
+                    .await;
+            }
+            Request::SessionEnter {
+                requested_program,
+                program_deck,
+                rewind,
+                rewind_limit,
+                timer,
+                manifest,
+                deck,
+                code,
+                name,
+            } => {
+                if !self.sessions || self.store.is_none() {
+                    return Err(Status::BAD_REQUEST);
+                }
+                if owner.is_none() || program_id.is_some() {
+                    return Err(Status::FORBIDDEN);
+                }
+                sessions::validate_name(name.as_deref())?;
+                if program_deck.is_some() && requested_program.is_none() {
+                    return Err(INVALID);
+                }
+                (
+                    Request::Enter {
+                        rewind,
+                        rewind_limit,
+                        manifest,
+                        deck,
+                        code,
+                        program: None,
+                        // Sessions use signed Ready after the app terms check.
+                        app_version: None,
+                        has_program_seat: requested_program.is_some(),
+                        requested_program,
+                        post_game_reveal: None,
+                    },
+                    Some((name, timer, program_deck)),
+                )
+            }
+            // A registered app can inspect installed versions before publishing.
+            Request::SessionCatalog { .. } => return self.session_request(request, owner, None).await,
+            Request::SessionAct { .. }
+            | Request::SessionRead { .. }
+            | Request::SessionClaim { .. } => {
+                if program_id.is_some() {
+                    return Err(Status::FORBIDDEN);
+                }
+                return self.session_request(request, owner, None).await;
+            }
+            other => (other, None),
+        };
         let _turns = self.turns(&request).await?;
         let mut rooms = self.rooms.lock().await;
         let now = self.now();
         if self.store.as_ref().is_some_and(|s| s.closed()) {
             return Err(FULL);
         }
+        if self.release.is_some()
+            && let Some(key) = request.key()
+            && let Some(room) = rooms.get_mut(&key.code).filter(|r| r.ended())
+        {
+            // Finished seats follow admission across a switch and a rollback.
+            // A different release may have transferred the seat since caching.
+            self.store.as_ref().ok_or(FULL)?.refresh_seats(&key.code, room).await?;
+        }
         let mut target = None;
         let (id, mut room, seat, mut member) = match request {
             Request::SetInviteStatus { code, status } => {
                 let account = owner.as_deref().ok_or(Status::UNAUTHORIZED)?;
+                if self.sessions
+                    && let Some(program) = program_id.as_deref()
+                    && !rooms
+                        .values()
+                        .any(|r| r.meta.invite.as_ref() == Some(&code))
+                {
+                    drop(rooms);
+                    return self.program_reply(program, account, &code, status).await;
+                }
                 let (id, room) = rooms
                     .iter()
                     .find(|(_, r)| r.meta.invite.as_ref() == Some(&code) && !r.expired(now))
@@ -1686,6 +2016,31 @@ impl Server {
                 rooms.insert(id, next);
                 return json(&());
             }
+            Request::LeaveLobby { key } => {
+                let room = rooms.get(&key.code).ok_or(Status::NOT_FOUND)?;
+                let viewer = room.seat(&key)?;
+                if room.state.is_some() || room.meta.program_seat.is_some() {
+                    return Err(Status::CONFLICT);
+                }
+                if viewer == 0 {
+                    self.store
+                        .as_ref()
+                        .ok_or(FULL)?
+                        .checkpoint(&[], &[&key.code], now)
+                        .await
+                        .map_err(|_| FULL)?;
+                    rooms.remove(&key.code);
+                } else {
+                    let mut next = room.clone();
+                    next.meta.members[viewer] = None;
+                    next.meta.names[viewer] = None;
+                    next.meta.invite = Some(key.code.clone());
+                    next.reset(now);
+                    self.persist(&key.code, Some(room), &next, now).await?;
+                    rooms.insert(key.code, next);
+                }
+                return json(&());
+            }
             Request::CancelInvite { key } => {
                 let room = rooms.get(&key.code).ok_or(Status::NOT_FOUND)?;
                 if room.seat(&key)? != 0 || room.meta.target.is_none() || room.state.is_some() {
@@ -1700,14 +2055,40 @@ impl Server {
                 rooms.remove(&key.code);
                 return json(&());
             }
-            Request::RoomManifest { code } => {
-                let room = rooms
+            Request::RoomPreview { ref code } | Request::RoomManifest { ref code } => {
+                let preview = if let Some(room) = rooms
                     .values()
-                    .find(|r| r.meta.invite.as_ref() == Some(&code) && !r.expired(now))
-                    .ok_or(Status::NOT_FOUND)?;
-                return json(&room.meta.manifest);
+                    .find(|r| r.meta.invite.as_ref() == Some(code) && !r.expired(now))
+                {
+                    RoomPreview {
+                        manifest: room.meta.manifest.clone(),
+                        rewind: room.meta.rewind,
+                        rewind_limit: room.meta.rewind_limit,
+                        timer: Some(room.meta.clock.view.timer),
+                    }
+                } else if self.sessions
+                    && let (Some(program), Some(account)) = (program_id, owner)
+                {
+                    drop(rooms);
+                    let (_, offer) = self.pending_program_offer(code, &program, &account).await?;
+                    RoomPreview {
+                        manifest: offer.setup.manifest,
+                        rewind: offer.setup.rewind,
+                        rewind_limit: offer.setup.rewind_limit,
+                        timer: Some(offer.setup.timer),
+                    }
+                } else {
+                    return Err(Status::NOT_FOUND);
+                };
+                return if matches!(request, Request::RoomManifest { .. }) {
+                    json(&preview.manifest)
+                } else {
+                    json(&preview)
+                };
             }
             Request::Enter {
+                rewind,
+                rewind_limit,
                 app_version,
                 requested_program,
                 has_program_seat,
@@ -1717,7 +2098,24 @@ impl Server {
                 code: invite,
                 program,
             } => {
-                let catalog = self.catalog(&manifest).ok_or(INVALID)?;
+                let catalog = self.catalog(&manifest).ok_or_else(|| {
+                    if self
+                        .catalogs
+                        .iter()
+                        .any(|c| c.game.manifest.pack_id == manifest.pack_id())
+                    {
+                        INVALID
+                    } else {
+                        Status::UNSUPPORTED_MEDIA_TYPE
+                    }
+                })?;
+                let rewind_limit = if rewind { rewind_limit } else { Some(0) };
+                if rewind && !matches!(rewind_limit, Some(2 | 5) | None) {
+                    return Err(INVALID);
+                }
+                if rewind && !catalog.game.supports_rewind() {
+                    return Err(INVALID);
+                }
                 if let Some(b) = &program {
                     for label in [&b.program_name, &b.level] {
                         if label.is_empty()
@@ -1766,6 +2164,18 @@ impl Server {
                     program,
                 };
                 if let Some(invite) = invite {
+                    if self.sessions
+                        && member.program_id.is_some()
+                        && member.program.is_some()
+                        && !rooms
+                            .values()
+                            .any(|r| r.meta.invite.as_ref() == Some(&invite))
+                    {
+                        drop(rooms);
+                        return self
+                            .accept_program(invite, member, manifest, rewind, rewind_limit)
+                            .await;
+                    }
                     let (id, room) = rooms
                         .iter()
                         .find(|(_, r)| r.meta.invite.as_ref() == Some(&invite) && !r.expired(now))
@@ -1780,7 +2190,10 @@ impl Server {
                     {
                         return Err(Status::CONFLICT);
                     }
-                    if room.meta.manifest != manifest {
+                    if room.meta.manifest != manifest
+                        || room.meta.rewind != rewind
+                        || room.meta.rewind_limit != rewind_limit
+                    {
                         return Err(Status::CONFLICT);
                     }
                     let seat = room
@@ -1813,7 +2226,8 @@ impl Server {
                             },
                             post_game_reveal.unwrap_or(true),
                             now,
-                        )?,
+                        )?
+                        .with_rewind(rewind, rewind_limit),
                         0,
                         member,
                     )
@@ -1826,7 +2240,7 @@ impl Server {
                 if owner != member.owner {
                     return Err(Status::FORBIDDEN);
                 }
-                if !old.ended() {
+                if !old.ended() || old.meta.session_id.is_some() {
                     return Err(Status::CONFLICT);
                 }
                 let id = old.meta.rematch_code.clone();
@@ -1846,7 +2260,8 @@ impl Server {
                         old.meta.program_seat,
                         old.meta.post_game_reveal,
                         now,
-                    )?,
+                    )?
+                    .with_rewind(old.meta.rewind, old.meta.rewind_limit),
                 };
                 // Only restore the named pairing when both original seats have returned.
                 if let Some(peer) = &room.meta.members[1 - seat]
@@ -1866,6 +2281,11 @@ impl Server {
                     .filter(|r| !r.expired(now))
                     .ok_or(Status::NOT_FOUND)?;
                 let viewer = room.seat(key)?;
+                if matches!(other, Request::RewindAct { .. })
+                    && room.meta.members[viewer].as_ref().unwrap().owner != owner
+                {
+                    return Err(Status::FORBIDDEN);
+                }
                 if self.hosted
                     && let Some(frame) = room.old_reply(viewer, &other)?
                 {
@@ -1893,7 +2313,10 @@ impl Server {
                 let mut next = room.clone();
                 next.advance(now)?;
                 // Expiry and timeout win even if the incoming action is stale.
-                if next.ended() != room.ended() || next.meta.generation != room.meta.generation {
+                if next.ended() != room.ended()
+                    || next.meta.generation != room.meta.generation
+                    || next.meta.take_backs != room.meta.take_backs
+                {
                     let prior = room.clone();
                     drop(rooms);
                     self.persist(&id, Some(&prior), &next, now).await?;
@@ -1966,6 +2389,41 @@ impl Server {
                 return Err(FULL);
             }
         }
+        if let Some((name, timer, program_deck)) = joining {
+            if let Some(deck) = program_deck {
+                record::match_game(
+                    &room.game,
+                    &room.files,
+                    &room.meta.manifest,
+                    [Some(&member.deck), Some(&deck)],
+                )
+                .map_err(|_| INVALID)?;
+                room.meta.program_deck = Some(deck);
+            }
+            if let Some(timer) = timer {
+                if matches!(timer,Timer::Custom{minutes} if !(1..=180).contains(&minutes)) {
+                    return Err(INVALID);
+                }
+                if seat == 0 {
+                    room.meta.clock = Clock::new(timer, now)
+                } else if room.meta.clock.view.timer != timer {
+                    return Err(Status::CONFLICT);
+                }
+            }
+            if seat == 0 {
+                room.meta.session_id = Some(id.clone());
+            }
+            if room.meta.session_id.is_some() {
+                room.meta.names[seat] = name;
+            }
+        } else if room.meta.session_id.is_some() && room.meta.target.is_none() {
+            // A legacy guest may join an ordinary first game only.
+            if room.meta.rewind {
+                return Err(Status::CONFLICT);
+            }
+            room.meta.session_id = None;
+            room.meta.names = Default::default();
+        }
         let token = token()?;
         member.digest = digest(&token);
         room.join(seat, member, now)?;
@@ -1980,8 +2438,19 @@ impl Server {
         })
     }
 
-    async fn receive(&self, req: hyper::Request<Incoming>) -> Result<Vec<u8>> {
+    async fn receive(
+        &self,
+        req: hyper::Request<Incoming>,
+        target: &mut Option<String>,
+    ) -> Result<Vec<u8>> {
         if self.hosted && req.method() == hyper::Method::GET && req.uri() == "/healthz" {
+            if self
+                .release
+                .as_ref()
+                .is_some_and(|r| r.retired.load(std::sync::atomic::Ordering::Acquire))
+            {
+                return Err(FULL);
+            }
             return if self.memory_only || self.store.as_ref().is_some_and(|s| !s.closed()) {
                 Ok(b"true".to_vec())
             } else {
@@ -2000,18 +2469,48 @@ impl Server {
             return Err(Status::BAD_REQUEST);
         }
         let (head, body) = req.into_parts();
-        let bytes = Limited::new(body, REQUEST_LIMIT)
+        let limit = if self.sessions && head.headers.contains_key("authorization") {
+            PROGRAM_DECK_LIMIT
+        } else {
+            REQUEST_LIMIT
+        };
+        let bytes = Limited::new(body, limit)
             .collect()
             .await
             .map_err(|_| Status::PAYLOAD_TOO_LARGE)?
             .to_bytes();
+        if bytes.len() > REQUEST_LIMIT {
+            #[derive(Deserialize)]
+            struct Action<'a> {
+                action: &'a str,
+            }
+            if !matches!(
+                serde_json::from_slice(&bytes),
+                Ok(Action {
+                    action: "set_program_decks"
+                })
+            ) {
+                return Err(Status::PAYLOAD_TOO_LARGE);
+            }
+        }
+        if let Some(machine) = self.destination(&bytes).await? {
+            *target = Some(machine);
+            return Err(Status::TEMPORARY_REDIRECT);
+        }
         let request = serde_json::from_slice(&bytes).map_err(|_| Status::BAD_REQUEST)?;
         // Reserve space for active seats. Do not queue more admissions or
         // replay reconstruction work behind a full set of pending writes.
         if self.hosted
             && matches!(
                 request,
-                Request::Enter { .. }
+                Request::EditSession { .. }
+                    | Request::SessionEnter { .. }
+                    | Request::ProgramDecks { .. }
+                    | Request::SetProgramDecks { .. }
+                    | Request::SessionCatalog { .. }
+                    | Request::SessionAct { .. }
+                    | Request::Enter { .. }
+                    | Request::RoomPreview { .. }
                     | Request::RoomManifest { .. }
                     | Request::Rematch { .. }
                     | Request::Download { .. }
@@ -2024,11 +2523,20 @@ impl Server {
         }
         let (owner, program) = if matches!(
             request,
-            Request::ProgramInvites
+            Request::EditSession { .. }
+                | Request::SessionEnter { .. }
+                | Request::SessionCatalog { .. }
+                | Request::SessionAct { .. }
+                | Request::SessionClaim { .. }
+                | Request::ProgramDecks { .. }
+                | Request::SetProgramDecks { .. }
+                | Request::ProgramInvites
                 | Request::SetInviteStatus { .. }
+                | Request::RewindAct { .. }
                 | Request::ShowMessage { .. }
                 | Request::Programs
                 | Request::OnlinePrograms
+                | Request::RoomPreview { .. }
                 | Request::RoomManifest { .. }
                 | Request::Enter { .. }
                 | Request::Rematch { .. }
@@ -2119,7 +2627,10 @@ impl Server {
             return Err(std::io::Error::other("Loopback only."));
         }
         let slots = Arc::new(Semaphore::new(self.connections));
+        let mut last_pulse = None;
+        let mut retiring: Option<Instant> = None;
         let mut report = Instant::now();
+        let mut sweep = Instant::now();
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut connections = tokio::task::JoinSet::new();
@@ -2129,6 +2640,26 @@ impl Server {
                 result=listener.accept()=>result?,
                 _ = interval.tick() => {
                     self.tick().await.map_err(|_| std::io::Error::other("Room checkpoint failed."))?;
+                    if self.release.is_some() && retiring.is_none()
+                        && last_pulse.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5))
+                    {
+                        if self.pulse().await.map_err(|_| std::io::Error::other("Release heartbeat failed."))? {
+                            retiring = Some(Instant::now());
+                        }
+                        last_pulse = Some(Instant::now());
+                    }
+                    // Fail readiness first. While Fly removes this backend
+                    // from rotation it can still forward late requests.
+                    if retiring.is_some_and(|t| t.elapsed() >= Duration::from_secs(35)) {
+                        drop(listener);
+                        while connections.join_next().await.is_some() {}
+                        let _all = self.in_flight.acquire_many(self.connections as u32).await;
+                        return Ok(());
+                    }
+                    if self.sessions && sweep.elapsed()>=Duration::from_secs(10) {
+                        self.expire_sessions().await.map_err(|_| std::io::Error::other("Session expiry failed."))?;
+                        sweep=Instant::now();
+                    }
                     if self.hosted && report.elapsed()>=Duration::from_secs(5) {
                         let rooms=self.rooms.lock().await.values().filter(|r| !r.ended()).count();
                         let mut metrics=self.metrics.lock().unwrap();
@@ -2157,18 +2688,31 @@ impl Server {
             // Reuse connections while sockets are plentiful. Near the cap,
             // answer once and close, so idle connections never crowd out
             // players who need a new one.
-            let reuse = slots.available_permits() >= self.connections / 4;
+            let reuse = retiring.is_none() && slots.available_permits() >= self.connections / 4;
             connections.spawn(async move {
                 let _permit = permit;
                 let service = service_fn(|request| async {
                     // A commit finishes in its own task even if this reply
                     // times out, and a retry finds its receipt.
-                    let (status, body) =
-                        match tokio::time::timeout(REQUEST_TIME, server.receive(request)).await {
-                            Ok(Ok(body)) => (Status::OK, body),
-                            Ok(Err(status)) => (status, vec![]),
-                            Err(_) => (FULL, vec![]),
-                        };
+                    let mut target = None;
+                    let (status, body) = match tokio::time::timeout(
+                        REQUEST_TIME,
+                        server.receive(request, &mut target),
+                    )
+                    .await
+                    {
+                        Ok(Ok(body)) => (Status::OK, body),
+                        Ok(Err(status)) => (status, vec![]),
+                        Err(_) => (FULL, vec![]),
+                    };
+                    if let Some(machine) = target {
+                        return Ok(Response::builder()
+                            .status(Status::TEMPORARY_REDIRECT)
+                            .header("fly-replay", format!("instance={machine}"))
+                            .header("Cache-Control", "no-store")
+                            .body(Full::new(Bytes::new()))
+                            .unwrap());
+                    }
                     if server.hosted {
                         let mut counters = server.metrics.lock().unwrap();
                         counters.requests += 1;
@@ -2203,3 +2747,6 @@ impl Server {
 
 #[cfg(all(test, room_dev, debug_assertions))]
 mod tests;
+
+#[cfg(test)]
+mod session_tests;

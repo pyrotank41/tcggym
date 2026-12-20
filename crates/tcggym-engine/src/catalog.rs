@@ -1891,6 +1891,8 @@ impl FormatDef {
 
 #[derive(Clone, Debug)]
 pub struct Manifest {
+    pub online_rooms: bool,
+    pub life_tiebreaks: bool,
     pub game: String,
     pub format: u32,
     pub pack_id: String,
@@ -1901,6 +1903,8 @@ pub struct Manifest {
     pub art: String,
     /// The display name of the game (optional).
     pub title: Option<String>,
+    /// The game maker asks the platform to label this game as unofficial.
+    pub unofficial: bool,
 }
 
 /// A loaded, validated pack: ruleset plus cards plus decks.
@@ -1963,6 +1967,17 @@ impl CardDef {
 }
 
 impl Game {
+    /// Only a two-seat game with player damage zones can use the Life tiebreak sequence.
+    pub fn uses_life_tiebreaks(&self) -> bool {
+        self.manifest.life_tiebreaks && self.ruleset.players == 2
+            && self.family.is_none() && self.ruleset.damage_zone.is_some()
+    }
+
+    /// The room protocol currently has exactly two seats.
+    pub fn supports_online_rooms(&self) -> bool {
+        self.manifest.online_rooms && self.ruleset.players == 2
+    }
+
     /// The name of the rules family the pack plays by (`knock-rummy`), or `None` for an ordinary pack.
     pub fn family_name(&self) -> Option<&'static str> {
         self.family.as_ref().map(|f| f.name())

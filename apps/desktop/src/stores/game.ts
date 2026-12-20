@@ -8,7 +8,7 @@ import { createStore } from "zustand/vanilla";
 import type { Choice, EngineClient, GameSnapshot, Handle, HandOver, HubRequest, HubUpdate, PackInfo, ReplayFrame, StartRequest } from "@tcggym/engine-client";
 import type { createProfileStore } from "./profile.ts";
 import { matchEntries, type MatchEntry } from "../lib/matchLog.ts";
-import { automaticExpiryChoice } from "../lib/choices.ts";
+import { automaticPromptChoice } from "../lib/choices.ts";
 
 /** Whether the position on the table can be resumed later: stored (`saved`), being stored (`pending`), the write failed (`failed`)
  * or this host cannot store it (`unavailable`). A finished game or an online room needs none of it. */
@@ -24,6 +24,7 @@ export interface GameState {
   confirmLeave: boolean;
   /** Leave at once when the position is stored, otherwise raise `confirmLeave` and stay. */
   tryLeave(): Promise<"left" | "asked">;
+  abandonSession(): Promise<boolean>;
   dismissLeave(): void;
   /** Make sure the latest position is stored. True when leaving now loses nothing; false when it would lose progress. */
   autosaved(): Promise<boolean>;
@@ -81,7 +82,8 @@ const replayIdFor = (path: string) => path.split(/[/\\]/).at(-1)!.replace(/\.rep
 
 /** Program pacing reads settings on every move. A seat handover drops the previous observation and log. */
 export function createGameStore(client: EngineClient, delay: () => number, animMs: () => number = () => 0, profile?: ReturnType<typeof createProfileStore>,
-  timer: () => TimerSettings = () => defaultTimer, undoEnabled: () => boolean = () => false) {
+  timer: () => TimerSettings = () => defaultTimer, undoEnabled: () => boolean = () => false,
+  selectPack?: (packId: string) => void) {
   return createStore<GameState>((write, get, api) => {
     let deadline: ReturnType<typeof setTimeout> | undefined;
     let lastBoundary: GameSnapshot | null = null;
@@ -90,7 +92,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
     const seen: { observation: GameSnapshot["observation"]; logLength: number; revision?: number }[] = [];
     let saveSlot: string | null = null;
     // Settle the old interval atomically with each change in input ownership.
-    // Requests, automatic expiry choices and program pacing belong to neither seat.
+    // Requests, automatic choices and program pacing belong to neither seat.
     const set = (patch: Partial<GameState> | ((s: GameState) => Partial<GameState>), stamp?: Pick<MatchClock, "steps"> | null) => write(state => {
       const change = typeof patch === "function" ? patch(state) : patch;
       if (!state.clock || "clock" in change || !("snapshot" in change || "busy" in change || "paused" in change)) return change;
@@ -181,7 +183,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
       lastBoundary = prior && !("handover" in update) && prior.human_seat === update.human_seat &&
         prior.observation.view.turn < update.observation.view.turn ? prior : null;
       const { clock, pack } = get();
-      const elapsed = clock && pack?.game === "onepiece" ? Math.floor(clockAt(clock, performance.now()).elapsed) : null;
+      const elapsed = clock && pack?.life_tiebreaks ? Math.floor(clockAt(clock, performance.now()).elapsed) : null;
       const stamp = step && clock && elapsed !== null ? { steps: [...clock.steps, elapsed] } : null;
       if ("handover" in update) {
         set({ handover: update, snapshot: null, log: [], autosave: autosaveFor(update) }, stamp);
@@ -314,7 +316,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
           if (client.saveRecovery) await protect();
           if (token !== run) return;
           const s = get().snapshot;
-          if (!s) break;
+          if (!s || s.online?.take_back?.pending) break;
           if (s.status === "over") {
             await finish(s);
             break;
@@ -322,8 +324,8 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
           if (get().paused) break;
           if (roundDone()) return;
           if (s.status === "your-move") {
-            // Keep the engine's recorded decisions and leave mixed resolve/expire orders to the player.
-            const choice = automaticExpiryChoice(s.observation.view);
+            // Submit through the normal path so the referee records each automatic choice.
+            const choice = automaticPromptChoice(s.observation.view, s.observation.pending, get().pack);
             if (!choice) break;
             const update = await submit(s, choice);
             if (token === run) show(update);
@@ -347,6 +349,9 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
 
     async function begin(open: () => Promise<HubUpdate>, saveId?: string, selected?: TimerSettings, recover = false, board?: PackInfo, appMatch?: AppMatch): Promise<boolean> {
       if (get().busy) return false;
+      // Direct starts and save loads share the same table as an online match.
+      const current = get().snapshot;
+      if (current?.online && current.status !== "over") return false;
       const old = gameId(get());
       const previousReplay = replayPending;
       const token = ++run;
@@ -380,6 +385,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
         lastBoundary = null;
         recovery.stop();
         saveSlot = saveId ?? null;
+        selectPack?.(pack.pack_id);
         const clock = "online" in snap && snap.online ? null : saveId ? restoreClock(saveId, pack.pack_id, timer()) : freshClock(selected ?? timer());
         const prior = saveId ? reviewSave(saveId, pack.pack_id) : null;
         const allowUndo = !("handover" in snap) && canPause(snap) && pack.game === "onepiece" &&
@@ -402,7 +408,27 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
 
     return {
       autosave: "saved", confirmLeave: false,
+      async abandonSession() {
+        const { snapshot, busy } = get();
+        if (busy || !snapshot?.online?.session_id || snapshot.status === "over" || !client.abandonRoom) return false;
+        const token = run;
+        set({ busy: true, confirmLeave: false });
+        try {
+          await client.abandonRoom(snapshot.game_id, snapshot.online.revision);
+          if (token !== run) return false;
+          await get().leave();
+          return true;
+        } catch (e) {
+          if (token === run) set({ busy: false, error: msg(e) });
+          return false;
+        }
+      },
       async tryLeave() {
+        const s = get().snapshot;
+        if (s?.online?.session_id && s.status !== "over") {
+          set({ confirmLeave: true });
+          return "asked";
+        }
         if (await get().autosaved()) {
           await get().leave();
           return "left";
@@ -455,13 +481,18 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
       },
       async pollRoom() {
         const { snapshot: s, busy, error } = get();
-        if (!s?.online || busy || error || s.status === "over") return;
+        // An incoming proposal can win the race with a gesture. Keep polling
+        // so the answer and clock are reachable without a manual reconnect.
+        if (!s?.online || busy || s.status === "over") return;
+        const proposalRace = s.online.rewind && (s.online.take_back?.pending || error?.startsWith("Room full or position changed"));
+        if (error && !proposalRace) return;
         const token = run;
         try {
           const latest = await client.snapshot(s.game_id);
           // A poll may race a gesture. Never apply its reply to a newer board.
           if (run !== token || get().busy || get().snapshot !== s || !latest.online ||
               latest.online.revision < s.online.revision) return;
+          if (error && proposalRace) set({ error: null });
           if (latest.online.revision === s.online.revision && latest.status !== "over") {
             // Keep the current view object so a clock or chat poll cannot clear a
             // confirmation or change the target of an in-progress gesture.
@@ -471,6 +502,10 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
               const frame = seen.at(-1);
               if (frame?.observation === s.observation) frame.logLength = latest.log.length;
               set({ snapshot: { ...s, online: latest.online, log: latest.log }, log: latest.log });
+              if (s.online.take_back?.pending && !latest.online.take_back?.pending &&
+                  latest.status === "your-move" && automaticPromptChoice(latest.observation.view, latest.observation.pending, get().pack)) {
+                await advance(token);
+              }
             }
             return;
           }
@@ -576,7 +611,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
       },
       async choose(choice, restedCards) {
         const s = get().snapshot;
-        if (!s || get().paused || get().busy || s.status !== "your-move" || roundDone()) return;
+        if (!s || s.online?.take_back?.pending || get().paused || get().busy || s.status !== "your-move" || roundDone()) return;
         const token = run;
         set({ busy: true, error: null });
         try {
@@ -608,7 +643,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
       },
       async chooseAttachRun(first, then) {
         const s = get().snapshot;
-        if (!s || get().paused || get().busy || s.status !== "your-move" || roundDone()) return;
+        if (!s || s.online?.take_back?.pending || get().paused || get().busy || s.status !== "your-move" || roundDone()) return;
         const token = run;
         const poolName = get().pack?.attach?.pool;
         set({ busy: true, error: null });
@@ -703,7 +738,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
         if (!s || s.online) return false;
         if (get().roundResult) return false;
         if (s.hub && client.rematchHub) return begin(() => client.rematchHub!(s.game_id, localId()), undefined,
-          get().pack?.game === "onepiece" ? get().clock?.settings : undefined);
+          get().pack?.life_tiebreaks ? get().clock?.settings : undefined);
         const decks = s.outcome?.decks ?? s.observation.decks.map((deck) => deck ?? "");
         if (decks.some((deck) => !deck)) {
           set({ error: "A rematch needs the finished game's decks; finish this game first." });

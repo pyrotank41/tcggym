@@ -1,3 +1,4 @@
+import { onlineTable, createRoomStore, type RoomState } from "../stores/room.ts";
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { useStore } from "zustand";
 import type { StoreApi } from "zustand/vanilla";
@@ -41,6 +42,7 @@ export interface Services {
   platform: Platform;
   settings: StoreApi<SettingsState>;
   library: StoreApi<LibraryState>;
+  room: StoreApi<RoomState>;
   game: StoreApi<GameState>;
   profile: StoreApi<ProfileState>;
   replay: StoreApi<ReplayState>;
@@ -56,18 +58,55 @@ export function createServices(client: EngineClient, native: Platform, opts: { p
   const settings = createSettingsStore();
   const profile = createProfileStore();
   if (opts.programDelayMs !== undefined) settings.setState({ programDelayMs: opts.programDelayMs });
+  const library = createLibraryStore(client);
+  const replay = createReplayStore(client);
+  const room = createRoomStore();
+  const game = createGameStore(client, () => settings.getState().programDelayMs, () => {
+    const st = settings.getState();
+    return st.cardAnimations ? ANIM_MS[st.animSpeed] : 0;
+  }, profile, () => settings.getState().timer, () => settings.getState().allowUndo, settings.getState().selectPack);
+  const updates = createUpdatesStore(platform.updater, () => settings.getState().updateServer, () => settings.getState().autoCheckUpdates);
+  const syncRoom = () => {
+    const { lobby, connecting, restoring } = room.getState();
+    const active = (!!lobby && !lobby.ended) || connecting || restoring || onlineTable(game.getState());
+    if (active !== updates.getState().roomActive) updates.setState({ roomActive: active });
+  };
+  room.subscribe(syncRoom);
+  game.subscribe((state, old) => {
+    const s = state.snapshot;
+    if (state.pack && s?.status === "over" && s.online?.session_id &&
+        (old.snapshot?.game_id !== s.game_id || old.snapshot.status !== "over")) {
+      room.setState({ lobby: {
+        between: true, modern: true, opponent: state.appMatch, pack: state.pack, invitation: s.online.session_id, automatic: false, status: null,
+        admission: { game_id: s.game_id, code: s.online.session_id, seat: s.human_seat, board: state.pack },
+        deck: s.observation.decks[s.human_seat] ?? "", format: s.online.format ?? undefined,
+      }, attached: false, failed: false });
+    }
+    if (onlineTable(state) !== onlineTable(old)) syncRoom();
+  });
+  // A different account on this computer must never inherit the previous seat.
+  account.store.subscribe((next, previous) => {
+    if (!previous.status?.public_id || previous.status.public_id === next.status?.public_id) return;
+    const lobby = room.getState().lobby;
+    if (lobby && !lobby.onDevice) {
+      room.getState().clear(lobby.admission.game_id);
+      void client.closeGame(lobby.admission.game_id);
+    }
+    if (game.getState().snapshot?.online) void game.getState().leave();
+  });
+  // A save or a replay can be opened directly from Home, without visiting its game page.
+  library.subscribe((state, old) => {
+    if (state.pack && state.pack !== old.pack) settings.getState().selectPack(state.pack.pack_id);
+  });
+  replay.subscribe((state, old) => {
+    if (state.pack !== old.pack) {
+      const pack = state.pack ?? library.getState().pack;
+      if (pack) settings.getState().selectPack(pack.pack_id);
+    }
+  });
   return {
-    client,
-    platform,
-    settings,
-    profile,
-    library: createLibraryStore(client),
-    game: createGameStore(client, () => settings.getState().programDelayMs, () => {
-      const st = settings.getState();
-      return st.cardAnimations ? ANIM_MS[st.animSpeed] : 0;
-    }, profile, () => settings.getState().timer, () => settings.getState().allowUndo),
-    replay: createReplayStore(client),
-    updates: createUpdatesStore(platform.updater, () => settings.getState().updateServer, () => settings.getState().autoCheckUpdates),
+    client, platform, settings, profile, library, game, replay, room,
+    updates,
     art: createArtStore(platform.art, () => settings.getState().artFolder, (f) => settings.getState().set({ artFolder: f })),
     account: account.store,
   };
@@ -117,6 +156,10 @@ export function usePackVisible() {
 export function useVisiblePack() {
   const advanced = useSettings(s => s.advanced);
   return useLibrary(s => advanced || s.pack?.bundled ? s.pack : null);
+}
+
+export function useRoom<T>(sel: (s: RoomState) => T): T {
+  return useStore(useServices().room, sel);
 }
 
 export function useGame<T>(sel: (s: GameState) => T): T {

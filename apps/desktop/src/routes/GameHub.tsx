@@ -78,6 +78,6 @@ export function PlayExtras() {
     {storageError && <ErrorNote message="Local storage is unavailable. Changes will last until you close this window." />}
     {active === pack.pack_id && <Button kind="primary" className="self-start" onClick={() => nav({ to: "/game" })}>Back to your game</Button>}
     {!platform.art?.library && platform.art && pack.art_source && artLocal?.present === 0 && artKind !== "running" &&
-      <p className="text-sm text-muted" data-testid="art-prompt">Card art not downloaded yet. <button type="button" className="underline" onClick={() => nav({ to: "/hub", search: { tab: "settings" } })}>Get it in Game settings</button></p>}
+      <p className="text-sm text-muted" data-testid="art-prompt">Card art not downloaded yet. <button type="button" className="underline" onClick={() => { art.setState({ openPictures: true }); void nav({ to: "/hub", search: { tab: "settings" } }); }}>Get it in Game settings</button></p>}
   </div>;
 }

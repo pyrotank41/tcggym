@@ -249,6 +249,10 @@ do $$begin
   assert (select count(*)=50 from public.invitations);
   assert (select count(*)=2 from tcggym_private.invite_queue);
   assert not exists(select from public.invitations where user_id=md5('wave-51')::uuid);
+  -- PGlite can give both inserts the same clock tick. Make the FIFO
+  -- fixture unambiguous instead of relying on UUID tie-breaking.
+  update tcggym_private.invite_queue set joined_at=joined_at-interval '1 second'
+    where user_id=md5('wave-51')::uuid;
   delete from public.invitations where user_id=md5('wave-1')::uuid;
   assert (select count(*)=50 from public.invitations);
   assert exists(select from public.invitations where user_id=md5('wave-51')::uuid);

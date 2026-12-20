@@ -10,6 +10,9 @@ use crate::Choice;
 use std::sync::Arc;
 
 const DECK: usize = 0;
+const HAND: usize = 1;
+const TRASH: usize = 2;
+const LIFE: usize = 3;
 const LEADER: usize = 4;
 const CHAR: usize = 5;
 const DON_DECK: usize = 7;
@@ -29,6 +32,14 @@ fn cards() -> Vec<String> {
     vec![
         card("TD-PLAIN1", 1, 2000, ""),
         card("TD-PLAIN3", 3, 4000, ""),
+        card("TD-ARRIVE", 2, 3000, r#""effects": [
+            {"trigger": "on-play", "cost": {"discard": {"count": 1}}, "actions": [{"block": "add-to-damage", "from": "deck", "count": 1, "up_to": true}]},
+            {"trigger": "on-taken", "actions": [{"block": "draw", "count": 1}]}
+        ],"#),
+        card("TD-WATCH", 1, 1000, r#""effects": [{"trigger": "on-card-played", "once_per_turn": "card", "optional": true,
+            "when": {"side": "self", "kind": "character", "has_trigger": ["on-taken"]},
+            "actions": [{"block": "give-resource", "count": 2, "up_to": true, "filter": {"side": "self", "zones": ["character", "leader"]},
+                         "chooser": "self", "pick": {"min": 1, "max": 1}}]}],"#),
         // set 1 of your DON!! cards as active
         card("TD-READY", 1, 1000, r#""effects": [{"trigger": "activate", "once_per_turn": "card", "actions": [{"block": "ready-resources", "count": 1}]}],"#),
         // rest 1 of your opponent's DON!! cards
@@ -298,6 +309,117 @@ fn paying_a_cost_asks_which_don_to_rest_only_when_it_matters() {
 }
 
 #[test]
+fn only_the_payer_sees_the_original_active_pool_for_card_selection() {
+    let g = game();
+    for payer in [0, 1] {
+        let mut st = table_in(&g);
+        double(&mut st, payer);
+        dons(&mut st, payer, 3);
+        st.players[payer].zones[COST][1].rested = true;
+        let eligible: Vec<_> = st.players[payer].zones[COST].iter().filter(|c| !c.rested).map(|c| c.handle).collect();
+        st.pay(payer, crate::catalog::Pay::Rest(COST), 2);
+        st.run_tasks();
+        let question = st.view(payer).prompt.unwrap().resource_pick.unwrap();
+        assert_eq!(question.payment_cards, eligible);
+        assert_eq!(question.left, 2);
+        assert!(st.view(1 - payer).prompt.is_none());
+    }
+}
+
+#[test]
+fn resource_payment_survives_save_and_replay_with_a_pending_entry_effect() {
+    let mut pack = files("double-test");
+    let (_, deck) = pack.iter_mut().find(|(path, _)| path == "decks/test-red.json").unwrap();
+    *deck = deck.replace("TC-R02", "TD-ARRIVE");
+    let g = Arc::new(Game::load(&pack).unwrap());
+    let mut st = (0..100).map(|seed| start(&g, seed)).find(|s| {
+        s.active == 0 && s.players[0].zones[HAND].iter().any(|c| c.def == g.card_index["TD-ARRIVE"])
+    }).expect("a starting hand with the test card");
+    for _ in 0..12 {
+        if st.active == 0 && st.phase_name() == "main" && ready_dons(&st, 0) >= 3 { break; }
+        end_phase(&mut st);
+    }
+    let arriving = st.players[0].zones[HAND].iter().find(|c| c.def == g.card_index["TD-ARRIVE"]).unwrap().handle;
+    play(&mut st, arriving);
+    let payment = pick_options(&st)[0].0;
+    let mut loaded = State::load_save_str(g.clone(), &st.save_string()).unwrap();
+    let pick = st.view(0).prompt.unwrap().resource_pick.unwrap();
+    assert_eq!(pick.payment_cards, st.players[0].zones[COST].iter().map(|c| c.handle).collect::<Vec<_>>());
+    assert_eq!(loaded.view(0).prompt.unwrap().resource_pick.unwrap(), pick);
+    assert!(st.view(1).prompt.is_none());
+    assert!(!st.observe(0).resource_picks[0].payment);
+    choose(&mut loaded, payment);
+    assert_eq!(purpose(&loaded), Some(Purpose::PayCost));
+    let replayed = loaded.replay().run(g).unwrap();
+    assert_eq!(replayed.state_hash(), loaded.state_hash());
+}
+
+#[test]
+fn resource_payment_keeps_the_played_cards_optional_effect() {
+    let g = game();
+    for spend_double in [false, true] {
+        let mut st = table_in(&g);
+        double(&mut st, 0);
+        dons(&mut st, 0, 4);
+        let arriving = hand(&mut st, 0, "TD-ARRIVE");
+        let discard = hand(&mut st, 0, "TD-PLAIN1");
+        hand(&mut st, 0, "TD-PLAIN3");
+        let top = st.players[0].zones[DECK][0].handle;
+        play(&mut st, arriving);
+        let opts = pick_options(&st);
+        let payment = opts.iter().find(|(_, d)| *d == spend_double).unwrap().0;
+        choose(&mut st, payment);
+        assert_eq!(purpose(&st), Some(Purpose::PayCost));
+        say(&mut st, true);
+        choose(&mut st, discard);
+        assert_eq!(purpose(&st), Some(Purpose::HowMany));
+        st.apply(Choice::Mode { index: 1 }).unwrap();
+        assert_eq!(where_is(&st, discard), Some((0, TRASH)));
+        assert_eq!(st.players[0].zones[LIFE][0].handle, top);
+        assert_eq!(purpose(&st), None);
+    }
+}
+
+#[test]
+fn resource_payment_keeps_simultaneous_triggers_and_only_offers_rested_cards() {
+    let g = game();
+    for spend_double in [false, true] {
+        let mut st = table_in(&g);
+        let watcher = unit(&mut st, 0, "TD-WATCH");
+        let d = double(&mut st, 0);
+        dons(&mut st, 0, 4);
+        let arriving = hand(&mut st, 0, "TD-ARRIVE");
+        hand(&mut st, 0, "TD-PLAIN1");
+        play(&mut st, arriving);
+        let opts = pick_options(&st);
+        let payment = opts.iter().find(|(_, variant)| *variant == spend_double).unwrap().0;
+        choose(&mut st, payment);
+        assert_eq!(purpose(&st), Some(Purpose::Order));
+        st.apply(Choice::Trigger { card: watcher, effect: 0 }).unwrap();
+        say(&mut st, true);
+        choose(&mut st, arriving);
+        let pool = &st.players[0].zones[COST];
+        let active = pool.iter().find(|c| !c.rested).unwrap().handle;
+        let rested: Vec<_> = pool.iter().filter(|c| c.rested).map(|c| c.handle).collect();
+        assert_eq!(rested.len(), 2);
+        assert_eq!(rested.contains(&d), spend_double);
+        let gift = st.view(0).prompt.unwrap().give_rested.unwrap();
+        assert_eq!(gift.cards, rested);
+        assert_eq!(gift.max, Some(2));
+        st.apply(Choice::Mode { index: 2 }).unwrap();
+        assert_eq!(card_options(&st), rested);
+        assert!(st.apply(Choice::Select { card: active }).is_err());
+        choose(&mut st, rested[0]); // the remaining rested card is forced
+        assert_eq!(inst(&st, arriving).attached.len(), 2);
+        assert_eq!(power(&st, arriving), if spend_double { 6000 } else { 5000 });
+        assert_eq!(ready_dons(&st, 0), 3);
+        assert_eq!(purpose(&st), Some(Purpose::PayCost));
+        say(&mut st, false);
+        assert_eq!(purpose(&st), None);
+    }
+}
+
+#[test]
 fn a_don_minus_cost_offers_the_double_and_counts_it_as_one() {
     let g = game();
     let mut st = table_in(&g);
@@ -378,6 +500,7 @@ fn ready_and_rest_effects_ask_which_don_and_the_effects_controller_decides() {
     settle(&mut st);
     let opts = pick_options(&st);
     assert_eq!(st.prompt.as_ref().unwrap().player, 0, "the controller chooses");
+    assert!(st.view(0).prompt.unwrap().resource_pick.unwrap().payment_cards.is_empty());
     choose(&mut st, opts[0].0);
     assert!(double_in(&st, 1, COST).is_some_and(|c| c.rested));
     assert_eq!(rested_dons(&st, 1), 1);

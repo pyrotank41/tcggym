@@ -4,13 +4,15 @@
 
 Test your deck before locals. Build a list, play it by the rules and step back through the turns that decided the game.
 
+Read [how TCGgym, games and apps work together](docs/PLATFORM.md) to see what each game controls and what stays private.
+
 Made by FinnaTCG and [Karan Kochar](https://karankochar.dev). Published by Solicia LLC.
 
 > **Unofficial.** Not affiliated with, endorsed or sponsored by Bandai or the One Piece rights holders. One Piece Card Game is a trademark of its respective owners. TCGgym is not affiliated with, endorsed or sponsored by them.
 
 ## Get TCGgym
 
-**Version 0.3.4 · One Piece rules 0.1.1 · December 2026**
+**Version 0.3.5 · One Piece rules 0.1.1 · December 2026**
 
 Download the [latest release for Mac or Windows](https://github.com/pyrotank41/tcggym/releases/latest) from GitHub. It's free, with no ads, no paid version and nothing to unlock. We don't sell data.
 
@@ -51,19 +53,25 @@ The classic, with a standard 52-card deck. Play the computer or pass-and-play wi
 
 The full One Piece card list installs and updates by itself when you're online. No sign-in is needed. It comes from the [One Piece card list repository](https://github.com/pyrotank41/tcggym-onepiece-cards), as signed releases. Until it arrives, for example on a first launch without internet, you can play two practice decks of invented cards.
 
-Card pictures are a separate free download (about 400 MB) for signed-in players. Open **One Piece → Game settings → Card pictures**, choose **Manage**, then **Add One Piece pictures**. The first time, you'll confirm that TCGgym is unofficial and that the card pictures are for your personal practice only. There's a daily download limit. Installed pictures keep working offline and after you sign out.
+Card pictures are a separate free download (about 400 MB) for signed-in players. Open **One Piece → Game settings → Card pictures → Add a source**, then choose **Add pictures** under TCGgym. The first time, you'll confirm that TCGgym is unofficial and that the card pictures are for your personal practice only. There's a daily download limit. Installed pictures keep working offline and after you sign out.
+
+**Card pictures** also accepts a .tcgart link, a file or a folder. Drag sources by their handles or use the up and down arrow keys. The first source with a picture for a card wins. **Open folder** shows the local copies. Removing a source leaves your originals and other sources alone. See [How to make your own pictures](docs/CARD_PICTURES.md) for filenames, image limits and package sharing.
+
+In **Game settings → Rules & formats**, choose **Release notes** beside a rules or card list version to open that release in your browser. The link appears when the game supplies a verified release for its pinned repository.
 
 Card text and pictures are never in this repository or on the website. See [One Piece cards](docs/CARD_DOWNLOAD.md) for details.
 
 ## Online play
 
-[Online play](docs/ONLINE_PLAY.md) is open to every signed-in player. Play in the lobby, open a private room with a friend and download your replays. At busy times there may be a short queue, and the app keeps trying for you.
+Every game can use TCGgym’s features, including online rooms, chat, replays, records, apps and beta channels. Each game declares the capabilities it supports. Its maker is responsible for compatibility. To enable rooms, a two-player game sets `"online_rooms": true` in [its manifest](docs/GAME_AUTHORS.md#online-rooms). The referee must have the same release and format.
+
+For [online play](docs/ONLINE_PLAY.md), sign in, open a private room with a friend and download your replays. At busy times there may be a short queue, and the app keeps trying for you.
 
 Sign in with Discord for now. Email sign-in will come back later. There are no passwords. Online play is for players 13 and older, or older where local law requires. See [what we store and share](docs/GAME_STORAGE.md).
 
 ## Preview cards (beta)
 
-Turn on **Beta rules (test formats)** in **One Piece → Game settings** to try cards Bandai has officially revealed but not yet released. They're playable only in the **Preview** format, never in Standard or Extra Regulation. Their text and rules support may change. Each preview card has a link to report a card that plays wrong. Turn the setting off to return new games to the latest official rules.
+Turn on **Beta rules (test formats)** in **One Piece → Game settings → Rules & formats** to try cards Bandai has officially revealed but not yet released. Once the download finishes, you can choose the beta formats without restarting TCGgym. If a match or room is open, the change waits until you finish. Preview cards are playable only in the **Preview** format, never in Standard or Extra Regulation. Their text and rules support may change. Each preview card has a link to report a card that plays wrong. Turn the setting off to return new games to the latest official rules.
 
 ## Coming next
 
@@ -110,7 +118,7 @@ The desktop app, rules engine and online server are open source under the [GNU A
 
 ## Report a problem
 
-- **App bugs:** [open an issue on TCGgym](https://github.com/pyrotank41/tcggym/issues).
+- For app bugs, choose **Report a problem** in Settings or the Match menu. Review the draft before posting on [GitHub](https://github.com/pyrotank41/tcggym/issues). Reports are public.
 - **One Piece rulings:** [open an issue on the One Piece rules](https://github.com/pyrotank41/tcggym-onepiece/issues), with the cards involved, whose turn it was and what happened.
 
 Please include the app and game versions, what you did and what happened. Issues are public, so leave out personal details, private deck lists, saves and replays.

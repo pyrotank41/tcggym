@@ -9,6 +9,7 @@
 //! [`State::legal_choices`], [`State::apply`], [`State::view`], [`State::replay`].
 
 pub(crate) mod cov;
+pub mod audit;
 pub mod art_source;
 pub mod card_face;
 pub mod coverage;
@@ -59,6 +60,8 @@ mod tests_w3m;
 mod tests_w3n;
 #[cfg(test)]
 mod tests_negation;
+#[cfg(test)]
+mod tests_attack_cost;
 #[cfg(test)]
 mod tests_w1p;
 #[cfg(test)]

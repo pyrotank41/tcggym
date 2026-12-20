@@ -13,6 +13,20 @@ import { computeHalf, pageGeometry } from "../lib/board.ts";
 import { renderWith, testPlatform } from "../test/helpers.tsx";
 
 const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+it("overlays a shared table's log without shifting the preview onto the playmat", () => {
+  const room = readFileSync(resolve(process.cwd(), "src/table-room.css"), "utf8");
+  expect(room).toMatch(/:is\(\.shared-log, \.preview-box\)\s*\{[^}]*grid-area: 2 \/ 1/);
+  const reader = room.match(/\.bar-left > \.preview-plate\s*\{([^}]*)\}/)?.[1];
+  expect(reader).toContain("pointer-events: none");
+  expect(reader).not.toMatch(/translate|transform/);
+});
+
+it("lets phase names take their natural width without breaking a word", () => {
+  const room = readFileSync(resolve(process.cwd(), "src/table-room.css"), "utf8");
+  expect(room).toMatch(/\.turn-summary \.turn-panel ol\s*\{[^}]*grid-template-columns: repeat\(3, 1fr\)/);
+  expect(room).toMatch(/\.turn-summary \.turn-panel li\s*\{[^}]*white-space: nowrap/);
+});
+
 const onepiece = JSON.parse(readFileSync(resolve(process.cwd(), "../../tests/fixtures/onepiece/ruleset/layout.json"), "utf8")) as BoardLayout;
 
 // "graveyard" stands in for the Life pile: a stack that hangs out of the mat and has no caption of its own.
@@ -278,6 +292,9 @@ describe("glass appearance", () => {
     const services = createServices(new FakeClient(), testPlatform(), { programDelayMs: 0 });
     const { container } = renderWith(<BoardLookSettings />, services);
     const sample = container.querySelector<HTMLElement>(".glass-preview")!;
+    expect(sample).not.toBeVisible();
+    await userEvent.click(screen.getByText("Advanced appearance"));
+    expect(sample).toBeVisible();
     const saved = () => createSettingsStore().getState();
     expect(sample).toHaveAttribute("data-glass", "true");
     expect(sample.style.getPropertyValue("--glass-mat")).toBe("31%");

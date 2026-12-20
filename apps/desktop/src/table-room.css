@@ -185,6 +185,17 @@ label, summary, select { cursor: pointer; }
   flex: 1 1 auto; padding: 8px 10px; font-size: 14px; line-height: 1.32;
 }
 .page-natural .prompt-box button:not(:disabled):hover { box-shadow: inset 0 0 0 2px var(--accent); }
+.prompt-box.gift-guard { display: grid; gap: 10px; padding: 13px; border: 1px solid var(--accent); overflow-wrap: anywhere; }
+.gift-guard .gift-target { font-size: 12px; font-weight: 650; color: var(--accent); }
+.prompt-box.gift-guard h2 { font-size: 18px; font-weight: 650; margin: 0; }
+.gift-guard p { color: var(--muted); }
+.gift-guard button { width: 100%; min-height: 44px; }
+@media (max-width: 1100px) {
+  .prompt-box.gift-guard { padding: 9px; gap: 7px; }
+  .prompt-box.gift-guard h2 { font-size: 15px; }
+  .prompt-box.gift-guard p { font-size: 12px; }
+  .page-natural .prompt-box.gift-guard button:not(:has(img)) { font-size: 13px; padding: 6px; }
+}
 .page-natural .preview-box { background-color: var(--surface); overflow-wrap: anywhere; }
 .page-natural .log-box { background-color: var(--surface); }
 .page-natural .log-box li { padding-block: 3px; }
@@ -200,7 +211,25 @@ label, summary, select { cursor: pointer; }
 .page-shared .pv-stats h2 { font-size: 16px; }
 .page-shared .pv-text { font-size: 14px; line-height: 1.42; flex: none; }
 .page-shared .pv-id { opacity: 1; color: var(--muted); }
-.page-shared .shared-turn { gap: 10px; }
+/* Keep the turn readout under the menu and the actions beside the player's hand.
+   The gap collapses before the sidebar needs to scroll on short screens. */
+.page-shared .shared-turn { gap: 10px; padding-bottom: 0; }
+.page-shared .shared-turn > .turn-summary { flex: none; margin-bottom: auto; }
+.page-shared .shared-turn > [aria-label="Turn controls"]:empty { display: none; }
+/* Long optional abilities scroll within their list. Keep the turn and phase
+   button visible together, without shrinking required decisions or payments. */
+.page-shared .leader-actions {
+  display: grid; gap: 5px; overflow-y: auto; min-height: 44px; overflow-wrap: anywhere;
+}
+@media (max-height: 720px), (max-width: 1100px) {
+  .page-shared .shared-turn { gap: 6px; }
+  .page-shared .shared-turn .turn-summary { padding: 7px; }
+  .page-shared .shared-turn .turn-panel { gap: 5px; }
+  .page-shared .shared-turn:has(> .leader-actions) .turn-actions { display: none; }
+  .page-shared .leader-action { padding: 6px; font-size: 13px; }
+  .page-shared .shared-turn .end-btn { padding-inline: 4px; font-size: 14px; }
+}
+.page-shared .end-btn { border-radius: 9px; }
 @media (min-width: 960px) and (min-height: 590px) {
   .game-board-screen { --room-edge: 10px; }
   .page-shared > .bar-left { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; }
@@ -219,7 +248,6 @@ label, summary, select { cursor: pointer; }
     font-size: 12px; line-height: 16px; color: var(--muted);
   }
   .page-shared .shared-hand-count { display: none; }
-  .page-shared .shared-turn > [aria-label="Turn controls"] { margin-bottom: 5px; }
   .page-shared .end-btn { min-height: 50px; font-size: 16px; }
 }
 @media (max-width: 999px) {
@@ -290,8 +318,7 @@ label, summary, select { cursor: pointer; }
 .contender-card .cf-features, .contender-card .cf-id { display: none; }
 .setup-actions .bg-accent { font-size: 18px; }
 .room-page > section > h2 { font: 700 26px/1.15 var(--display); }
-/* Keep the reader the size of the log, floating just inside the mat.
-   Pointer events pass through to the cards and targets underneath. */
+/* The reader and log share one grid cell, including in replays. */
 .page-shared > .bar-left:has(.shared-log) {
   display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
   overflow: visible;
@@ -301,12 +328,45 @@ label, summary, select { cursor: pointer; }
 }
 .page-shared .bar-left > .empty-preview { display: none; }
 .page-shared .bar-left > .preview-plate {
-  translate: calc(100% + var(--mat-gap, 10px)) 0;
+  width: 100%; height: 100%; overflow: clip;
   z-index: 45; pointer-events: none; border: 1px solid var(--border); background: var(--surface);
 }
 .page-shared .shared-turn > .touch-card { flex: none; }
+/* Resize the entire panel within its grid cell. Leave the mat and seats in place. */
+.page-shared .bar-left[data-log] > .shared-log {
+  align-self: start; height: calc(50% - 4px);
+}
+.page-shared .bar-left[data-log="three-quarters"] > .shared-log { height: 75%; }
+.page-shared .bar-left[data-log="half"] > .shared-log { height: 50%; }
+.page-shared .bar-left[data-log="split"] > .preview-box {
+  align-self: end; height: calc(50% - 4px);
+}
+.page-shared .bar-left[data-log="split"] > .empty-preview {
+  display: grid; place-items: center; text-align: center; font-size: 12px; line-height: 1.45;
+  border: 1px dashed var(--border); background: transparent;
+}
+/* Keep the height picker visible when a card overlays the history. */
+.page-shared .bar-left[data-adjustable] { --log-header: 36px; }
+.page-shared .bar-left[data-adjustable] .shared-log .log-box h2 {
+  height: var(--log-header); flex: none; padding-block: 5px;
+}
+.page-shared .bar-left[data-adjustable] > .preview-plate {
+  align-self: end; height: calc(100% - var(--log-header));
+}
+.shared-log { container: match-log / inline-size; }
+.shared-log .log-resize {
+  flex: none; font: 500 12px/1.2 var(--body, sans-serif); text-transform: none; letter-spacing: normal;
+  width: 49px; height: 24px; cursor: pointer; background-color: var(--surface); color: inherit;
+}
+.shared-log .log-box h2 > span { margin-right: auto; }
+@container match-log (width < 170px) {
+  .page-shared .shared-log .log-box h2 { padding: 5px 4px 5px 7px; font-size: 12px; }
+  .shared-log .log-prefix { display: none; }
+  .shared-log .log-box h2 > span::first-letter { text-transform: uppercase; }
+  .shared-log .log-box h2 > button:not(.log-resize) { padding-inline: 3px; }
+}
 .shared-log .log-open { height: 100%; min-height: 0; }
-.shared-log .log-open ol { overscroll-behavior: contain; scrollbar-width: thin; }
+.shared-log .log-open ol { overscroll-behavior: contain; overflow-anchor: none; scrollbar-width: thin; }
 .log-reveal {
   display: grid; width: 100%; text-align: left; padding: 7px 9px; gap: 2px;
   border: 1px solid color-mix(in srgb, var(--pink) 32%, transparent); border-radius: 8px; cursor: zoom-in;
@@ -333,16 +393,23 @@ label, summary, select { cursor: pointer; }
 .page-shared .turn-panel > ol { padding-block: 8px; border-block: 1px solid var(--border); }
 .page-shared .turn-panel > [role=status] { font-size: 12px; }
 .page-shared .shared-log .log-box h2 { font: 600 13px/1.4 system-ui, sans-serif; text-transform: none; letter-spacing: normal; }
-.turn-summary .turn-panel ol { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); text-align: center; }
-.turn-summary .turn-panel li { overflow-wrap: anywhere; padding: 3px 0; }
+/* Let longer phase names borrow room from their neighbours. */
+.turn-summary .turn-panel ol { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; }
+.turn-summary .turn-panel li { overflow-wrap: normal; white-space: nowrap; padding: 3px 0; }
 .page-shared .turn-summary .turn-panel ol { font-size: clamp(11px, .9vw, 14px); }
 .page-shared .turn-summary [aria-current=step] { background: var(--accent-soft); color: var(--accent); }
 .page-shared .end-btn:not(:disabled) { font-size: 16px; font-weight: 600; }
+@media (max-width: 1100px) {
+  .page-shared .end-btn:not(:disabled) { font-size: 14px; min-height: 46px; padding-inline: 3px; }
+}
+@media (min-width: 1000px) and (max-width: 1100px) {
+  .page-shared .turn-summary { padding: 9px; }
+}
 .page-shared .bar-left .pv-card { max-width: min(100%, 24vh); margin: auto; }
-@media (min-width: 1020px) and (min-height: 590px) {
+@media (min-width: 1000px) and (min-height: 590px) {
   .page-shared > .bar-right { max-width: 310px; }
   .page-shared .bar-left .preview-plate:not(.is-compact) {
-    padding: 5px; container-type: size; height: 100%; justify-content: center;
+    padding: 5px; container: reader / size; justify-content: center;
   }
   .page-shared .bar-left .pv-card .cf-whole-img { object-fit: contain; }
   .page-shared .bar-left .pv-stats {
@@ -379,6 +446,20 @@ label, summary, select { cursor: pointer; }
   }
   .page-shared .bar-left .preview-plate:not(:has(.cf-whole)) .pv-effects {
     max-height: 12cqh; overflow-y: auto;
+  }
+  /* In short log columns leave space for the card, its name and printed text.
+     Right-click still shows all stats and effects. */
+  @container reader (height < 390px) {
+    .page-shared .bar-left .preview-plate .pv-stats > div,
+    .page-shared .bar-left .preview-plate .pv-effects { display: none; }
+    .page-shared .bar-left .preview-plate:not(.is-compact) .pv-text { margin-inline: 2px; line-height: 1.25; max-height: 5lh; }
+  }
+  @container reader (height < 220px) {
+    .page-shared .bar-left .preview-plate .pv-text { display: none; }
+    .page-shared .bar-left .preview-plate .pv-stats { padding: 0; }
+    .page-shared .bar-left .preview-plate .pv-stats h2 {
+      font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
   }
   .page-shared .seat-summary { padding: 9px 12px; gap: 3px; }
 }
@@ -805,6 +886,11 @@ label, summary, select { cursor: pointer; }
   .seat-clocks > div { flex-direction: column; justify-content: center; }
 }
 
+@container (max-width: 122px) {
+  .seat-clocks { grid-template-columns: 1fr; }
+  .seat-clocks > div { flex-direction: row; justify-content: space-between; padding: 3px; }
+}
+
 .setup-options {
   margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border);
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(275px,100%), 1fr)); gap: 16px 28px;
@@ -949,3 +1035,21 @@ label, summary, select { cursor: pointer; }
 .handover-actions { display: flex; justify-content: center; gap: 12px; font-size: 14px; color: #c6bbd8; }
 .handover-actions button { padding: 12px; }
 .handover-actions button:hover { color: white; text-decoration: underline; }
+
+.rewind-rail { display: grid; gap: 8px; }
+.rewind-rail h2 { margin: 0; font-weight: 700; }
+.rewind-rail p { color: var(--muted); }
+.rewind-time { border-top: 1px solid var(--border); padding-top: 9px; font-variant-numeric: tabular-nums; }
+.rewind-rail .rewind-mute { color: var(--accent); font-size: 13px; font-weight: 600; background: none; }
+.rewind-option, .room-preview { margin-block: 14px; padding-block: 14px; border-block: 1px solid var(--border); }
+.rewind-option { display: flex; align-items: start; gap: 10px; cursor: pointer; }
+.rewind-option input { width: 18px; height: 18px; accent-color: var(--accent); flex: none; margin-top: 2px; }
+.rewind-option span span, .room-preview p { display: block; margin-top: 5px; color: var(--muted); font-size: 14px; }
+.rewind-rail { font-size: 14px; line-height: 1.35; }
+.rewind-rail h2 { font-size: 17px; outline: none; }
+.rewind-rail > strong { color: var(--accent); }
+.rewind-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.rewind-slider { display: flex; align-items: center; gap: 8px; }
+.rewind-slider input { min-width: 0; width: 100%; height: 32px; accent-color: var(--accent); cursor: pointer; }
+.rewind-slider button { flex: 0 0 34px; height: 34px; border: 1px solid var(--border); border-radius: 8px; font-size: 24px; line-height: 1; }
+.rewind-slider button:disabled { opacity: .4; }

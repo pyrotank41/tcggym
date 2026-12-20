@@ -1,3 +1,5 @@
+import { version } from "../../package.json";
+
 /**
  * Fixed web pages the app opens in the system browser. The native `open_link` command holds the same
  * list (`src-tauri/src/links.rs`); it also opens any tcggym.org page and the links of the Apps list it
@@ -8,6 +10,7 @@ export const LINKS = {
   developerGuide: "https://github.com/pyrotank41/tcggym/blob/main/docs/SEAT_API.md",
   /** A small working program to start from. */
   programExample: "https://github.com/pyrotank41/tcggym/blob/main/docs/PROGRAM_EXAMPLE.md",
+  cardPictures: `https://github.com/pyrotank41/tcggym/blob/v${version}/docs/CARD_PICTURES.md`,
   website: "https://tcggym.org/",
 } as const;
 

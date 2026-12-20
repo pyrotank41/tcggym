@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import type { CardInfo, DeckRulesInfo, GameMode, LocalDeck, PackInfo, ProgramLevel } from "@tcggym/engine-client";
-import { useAccount, useGame, useLibrary, useProfile, useServices, useSettings } from "../../app/context.tsx";
+import { useAccount, useGame, useLibrary, useProfile, useRoom, useServices, useSettings } from "../../app/context.tsx";
 import { PLAY_MODE_INFO, type PlayModeId } from "../../app/nav.ts";
 import { ComingSoon } from "../../components/ComingSoon.tsx";
 import { LeaderMark } from "../../components/LeaderMark.tsx";
@@ -16,7 +16,12 @@ import { roundSettings } from "../../lib/matchTimer.ts";
 import { ResumeGame, useSavedGames } from "../SavedGames.tsx";
 import { BUILTIN_OPPONENT, PROGRAM_LEVELS } from "../../stores/profile.ts";
 import { EMPTY_DECKS, FormatNotes, useDeckRules } from "../GameHub.tsx";
+import { StartSession } from "./SessionSetup.tsx";
+import { PlayTab } from "./PlayTab.tsx";
+import { RoomConflict } from "../../components/RoomPresence.tsx";
+import { onlineTable } from "../../stores/room.ts";
 import { OnlineRoom } from "../OnlineRoom.tsx";
+import { localOnly } from "../../lib/games.ts";
 import { usePrograms, type Program } from "./usePrograms.ts";
 import type { AppMatch } from "../../stores/game.ts";
 import "../../play.css";
@@ -117,7 +122,7 @@ function Chips<T extends string>({ label, value, options, onChange }: { label: s
   </div>;
 }
 
-/** Continue: unfinished games of this way to play (local modes; online rooms can't be resumed later). */
+/** Continue shows local saves. The header returns to an open room. */
 function ContinueStrip({ pack, mode }: { pack: PackInfo; mode: GameMode }) {
   const { game, library } = useServices();
   const { saves, active } = useSavedGames();
@@ -139,24 +144,50 @@ function ContinueStrip({ pack, mode }: { pack: PackInfo; mode: GameMode }) {
 const ENGINE_MODE: Partial<Record<PlayModeId, GameMode>> = { builtin: "program", solo: "solo", "friend-local": "friend" };
 
 export function PlayFlow({ mode, pack }: { mode: PlayModeId; pack: PackInfo | null }) {
+  const { client, platform } = useServices();
+  const advancedPlay = useSettings(s => s.advanced);
+  const signedIn = useAccount(s => !!s.status);
+  const [inRoom, setInRoom] = useState(false);
+  const attached = useRoom(s => s.attached);
+  const waiting = useRoom(s => !!s.lobby && !s.lobby.ended);
+  const between = useRoom(s => !!s.lobby?.between && !s.lobby.ended);
+  const starting = useRoom(s => !!s.lobby?.status?.started);
+  const restoring = useRoom(s => s.restoring);
+  const playing = useGame(onlineTable);
+  const online = PLAY_MODE_INFO[mode].online || mode === "app";
   const { program } = useSearch({ from: "/play/$mode" });
   const requested = mode === "app" && program;
   const programs = usePrograms(requested && pack ? pack : undefined);
   const opponent = programs?.find(p => p.id === requested);
   const info = opponent ? { title: opponent.name, subtitle: "Your app" } : PLAY_MODE_INFO[mode];
+  if (!attached && (playing || starting || between || (waiting && online))) {
+    return <>
+      <div inert><PlayTab /></div>
+      <RoomConflict local={!online} />
+    </>;
+  }
+  if (!restoring && signedIn && pack?.online_rooms && platform.native && client.sessionCatalog &&
+      (import.meta.env.VITE_TCGGYM_ONLINE === "1" || (import.meta.env.DEV && advancedPlay)) &&
+      (mode === "friend-online" || opponent)) {
+    return <section className="play-flow" data-mode={mode}>
+      <StartSession key={opponent?.id ?? "friend"} pack={pack} program={opponent} />
+    </section>;
+  }
   return <section className="play-flow" aria-label={mode.startsWith("friend-") ? `${info.title} · ${info.subtitle}` : info.title} data-mode={mode}>
-    <header className="play-flow-head">
+    {!inRoom && <header className="play-flow-head">
       <Link to="/hub" className="play-back">← Play</Link>
       <h2>{info.title}</h2>
       <span className="gym-sub">{info.subtitle}</span>
-    </header>
-    {!pack ? <p className="text-muted">Choose a game first.</p> :
+    </header>}
+    {restoring && online ? <p role="status">Checking for an open room…</p> :
+      !pack ? <p className="text-muted">Choose a game first.</p> :
+      (mode === "friend-online" || mode === "app") && !pack.online_rooms ? <p className="play-locked">{localOnly}</p> :
       requested && !opponent ? <p role="status">{programs ? "This opponent is unavailable." : "Finding opponent…"}</p> :
-      <Flow key={`${pack.pack_id}:${mode}:${opponent?.id ?? ""}`} mode={mode} pack={pack} opponent={opponent} />}
+      <Flow key={`${pack.pack_id}:${mode}:${opponent?.id ?? ""}`} mode={mode} pack={pack} opponent={opponent} inRoom={inRoom} onRoomChange={setInRoom} />}
   </section>;
 }
 
-function Flow({ mode, pack, opponent }: { mode: PlayModeId; pack: PackInfo; opponent?: Program }) {
+function Flow({ mode, pack, opponent, inRoom, onRoomChange }: { inRoom: boolean; onRoomChange(value: boolean): void; mode: PlayModeId; pack: PackInfo; opponent?: Program }) {
   const { profile } = useServices();
   const nav = useNavigate();
   const signedIn = useAccount((s) => !!s.status);
@@ -190,7 +221,6 @@ function Flow({ mode, pack, opponent }: { mode: PlayModeId; pack: PackInfo; oppo
   const selectedDeck = notAllowed ? undefined : mine && !mine.problems.length ? mine.deck.id : undefined;
 
   const online = PLAY_MODE_INFO[mode].online;
-  if (online && fixed) return <ComingSoon label={`Coming soon for ${pack.title ?? "this game"}`}><p>Online play for this game.</p></ComingSoon>;
   if (mode === "bounty" || mode === "quick") return <OnlinePreview bounty={mode === "bounty"} />;
   if (online && !signedIn) return <p className="play-locked">Sign in to play online. <Link to="/profile" className="underline">Sign in</Link></p>;
 
@@ -221,14 +251,14 @@ function Flow({ mode, pack, opponent }: { mode: PlayModeId; pack: PackInfo; oppo
 
   return <>
     {engineMode && (step === 1 || fixed) && <ContinueStrip pack={pack} mode={engineMode} />}
-    <nav className="play-trail" aria-label="Steps">
+    {!inRoom && <nav className="play-trail" aria-label="Steps">
       {!fixed && step > 1 && !(locked?.format && step === 2) && <button type="button" className="play-step-back" onClick={() => go((step - 1) as Step)}>← Back</button>}
       <ol aria-live="polite" aria-atomic="true">
         {trail.map(([to, label]) => <li key={to}><button type="button" className="play-trail-pick" onClick={() => go(to)}>{label}</button><span aria-hidden="true"> › </span></li>)}
         <li aria-current="step">{stepName}{!fixed && <span className="gym-sub">{` · ${step} of 3`}</span>}</li>
       </ol>
-    </nav>
-    <div className={`gym-panel play-step ${back ? "play-step-in-back" : "play-step-in"}`} key={step} data-step={step}>
+    </nav>}
+    <div className={inRoom ? "play-step" : `gym-panel play-step ${back ? "play-step-in-back" : "play-step-in"}`} key={step} data-step={step}>
       {!(step === 3 && mode === "friend-online") && <h3>{step === 1 ? "What do you want to play?" : step === 2 ? "Which deck?" : "Who are you playing?"}</h3>}
       {step === 2 && <p className="gym-sub">{`Pick a deck for ${formatName}.`}</p>}
       {step === 1 && <section aria-label="Pick a format" className="play-formats">
@@ -256,7 +286,7 @@ function Flow({ mode, pack, opponent }: { mode: PlayModeId; pack: PackInfo; oppo
       </section>}
       {step === 3 && again && (!rules?.rules || !mine || mine.problems.length) ?
         <p role="status">{rules?.error ?? (!rules?.rules ? "Checking decks…" : "That deck is no longer available in this format. Go back to pick another deck.")}</p> :
-        step === 3 && <OpponentStep mode={mode} app={opponent} pack={pack} format={format} formatName={formatName} mine={fixed ? undefined : mine}
+        step === 3 && <OpponentStep inRoom={inRoom} onRoomChange={onRoomChange} mode={mode} app={opponent} pack={pack} format={format} formatName={formatName} mine={fixed ? undefined : mine}
         rows={rows} onView={setViewing} joinCode={locked?.code}
         onDeckNotAllowed={(roomFormat, code) => { setFormat(roomFormat); setLocked({ format: roomFormat, code }); go(2); }} />}
     </div>
@@ -270,10 +300,12 @@ function Flow({ mode, pack, opponent }: { mode: PlayModeId; pack: PackInfo; oppo
 }
 
 /** Step 3: the mode's own panel, the clock and the main button. */
-function OpponentStep({ mode, app, pack, format, formatName, mine, rows, onView, joinCode, onDeckNotAllowed }: {
+function OpponentStep({ mode, app, inRoom, onRoomChange, pack, format, formatName, mine, rows, onView, joinCode, onDeckNotAllowed }: {
   mode: PlayModeId; app?: Program; pack: PackInfo; format?: string; formatName: string; mine?: DeckRow; rows: DeckRow[];
   onView: (row: DeckRow) => void;
   joinCode?: string;
+  inRoom: boolean;
+  onRoomChange(value: boolean): void;
   onDeckNotAllowed: (format: string, code: string) => void;
 }) {
   const rules = useDeckRules(pack);
@@ -293,7 +325,7 @@ function OpponentStep({ mode, app, pack, format, formatName, mine, rows, onView,
   const [otherId, setOtherId] = useState<string | undefined>();
   const [name, setName] = useState("");
   const [seed, setSeed] = useState("");
-  const showClock = pack.game === "onepiece" && pack.players === 2;
+  const showClock = pack.life_tiebreaks && pack.players === 2;
   const legal = rows.filter((row) => !row.problems.length);
   const leaders = useMemo(() => {
     const seen = new Map<string, CardInfo>();
@@ -306,11 +338,11 @@ function OpponentStep({ mode, app, pack, format, formatName, mine, rows, onView,
 
   // Release builds turn online rooms on; developer builds only with Advanced.
   const rooms = (import.meta.env.VITE_TCGGYM_ONLINE === "1" || (import.meta.env.DEV && advanced)) &&
-    platform.native && client.enterRoom && client.roomPosition && pack.bundled;
+    platform.native && client.enterRoom && client.roomPosition && pack.online_rooms;
   if (mode === "friend-online") {
     if (!rooms) return <ComingSoon label="Online rooms need the desktop app"><p>Create room</p></ComingSoon>;
-    return <section aria-label="Pick an opponent" className="play-opponent">
-      <OnlineRoom pack={pack} format={format} initialDeck={mine?.deck.id} initialCode={joinCode} onDeckNotAllowed={onDeckNotAllowed}
+    return <section aria-label={inRoom ? undefined : "Pick an opponent"} className={inRoom ? undefined : "play-opponent"}>
+      <OnlineRoom onRoomChange={onRoomChange} pack={pack} format={format} initialDeck={mine?.deck.id} initialCode={joinCode} onDeckNotAllowed={onDeckNotAllowed}
         deckAllowed={(id, roomFormat) => {
           const deck = rows.find((row) => row.deck.id === id)?.deck;
           return !deck || !rules?.rules || deckWarnings(pack, formatRules(pack, rules.rules, roomFormat), deck).length === 0;
@@ -319,9 +351,9 @@ function OpponentStep({ mode, app, pack, format, formatName, mine, rows, onView,
   }
   if (mode === "app") return <section aria-label="Pick an opponent" className="play-opponent">
     {app && <OnlineRoom pack={pack} format={format} initialDeck={mine?.deck.id} opponent={app} />}
-    {!app && advanced && rooms && !fixed && signedIn &&
+    {!app && advanced && rooms && signedIn &&
       <OnlineRoom pack={pack} format={format} initialDeck={mine?.deck.id} programCode />}
-    {!app && advanced && pack.players === 2 && !fixed && client.connectProgram &&
+    {!app && advanced && pack.online_rooms && client.connectProgram &&
       <details className="play-advanced"><summary>Connect a program (Advanced)</summary>
         <OnlineRoom pack={pack} format={format} initialDeck={mine?.deck.id} onDevice />
       </details>}

@@ -1,6 +1,10 @@
+import { PaymentPanel, useDonPayment } from "../components/DonPayment.tsx";
+import { usesSharedPlaymat } from "../lib/shared-playmat.ts";
+import { ReportProblem } from "../components/ReportProblem.tsx";
 import { createPortal } from "react-dom";
 import { Sheet } from "../components/Sheet.tsx";
 import { ActionHistory, MatchPause } from "../components/MatchPause.tsx";
+import { useRewind } from "../components/RewindRail.tsx";
 import { OnlineRoom } from "./OnlineRoom.tsx";
 import { clockText, roomMinutes } from "../lib/matchTimer.ts";
 import type { RoomAdmission } from "@tcggym/engine-client";
@@ -9,13 +13,13 @@ import { playedFormat } from "../lib/formats.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { Choice, View, Handle, Outcome, PackInfo } from "@tcggym/engine-client";
-import { useGame, useServices, useSettings } from "../app/context.tsx";
+import { useGame, useRoom, useServices, useSettings } from "../app/context.tsx";
 import { Banner, TurnLine } from "../components/Banner.tsx";
 import { boardPromptChoices, boardRestedGift, unreachableChoices } from "../lib/reach.ts";
 import { ConfirmSkip } from "../components/AbilityDecision.tsx";
 import { LeaveConfirm } from "../components/LeaveConfirm.tsx";
 import { currentAbility, declineText } from "../lib/ability.ts";
-import { automaticExpiryChoice, cardIndex } from "../lib/choices.ts";
+import { automaticPromptChoice, cardIndex } from "../lib/choices.ts";
 import { variantBonuses } from "../lib/cards.ts";
 import { useCoarsePointer } from "../lib/viewport.ts";
 import { FinalCards } from "../components/FinalCards.tsx";
@@ -93,19 +97,23 @@ export function GameScreen() {
 
 function VisibleGame() {
   const { platform, replay, client } = useServices();
+  const occupied = useRoom(s => !!s.lobby || s.connecting || s.restoring);
   const [nextRoom, setNextRoom] = useState<RoomAdmission | null>(null);
   const [joining, setJoining] = useState(false);
+  const [watching, setWatching] = useState(false);
+  const opening = joining || watching;
   const nav = useNavigate();
   const game = useServices().game;
   const review = useGame(s => s.review);
-  const snapshot = useGame(s => s.review?.snapshot ?? s.snapshot);
+  const rewind = useRewind(useGame(s => s.review?.snapshot ?? s.snapshot));
+  const { snapshot } = rewind;
   const pack = useGame((s) => s.pack);
   const roundResult = useGame(s => s.roundResult);
   const appMatch = useGame(s => s.appMatch);
   const [resultClosed, setResultClosed] = useState(false);
   const allowUndo = useGame(s => s.allowUndo);
   const fullLog = useGame(s => s.log);
-  const log = review ? fullLog.slice(0, review.logLength) : fullLog;
+  const log = rewind.preview?.log ?? (review ? fullLog.slice(0, review.logLength) : fullLog);
   const busy = useGame((s) => s.busy);
   const error = useGame((s) => s.error);
   const savedAs = useGame((s) => s.savedAs);
@@ -120,28 +128,12 @@ function VisibleGame() {
   const touch = useCoarsePointer();
   const confirmEffectSkip = useSettings(s => s.confirmEffectSkip);
   const showAllMovesSetting = useSettings((s) => s.showAllMoves);
+  const view = snapshot?.observation.view;
+  const status = rewind.active ? "preview" : snapshot?.status;
+  const payment = useDonPayment(!review && status === "your-move" ? view : undefined, pack, snapshot?.online?.revision);
   // A pack without a board layout has no board to reach every move from: its list of moves is always there.
   // The knock-rummy table offers every legal choice on the table itself.
-  const showAllMoves = !isGinPack(pack) && (showAllMovesSetting || !pack?.layout);
-  const view = snapshot?.observation.view;
-  const status = snapshot?.status;
-  const room = snapshot?.online && status !== "over" ? snapshot.game_id : null;
-  // While this player decides, the referee updates chat and the clock. The
-  // timer counts locally between checks. Check less often, well inside the
-  // referee's 5-second contact window. Waiting for the opponent, including
-  // right after this player's move, keeps fast updates.
-  const every = status === "your-move" ? 2000 : 750;
-  useEffect(() => {
-    if (room === null) return;
-    let stopped = false;
-    const poll = async () => {
-      await game.getState().pollRoom();
-      if (!stopped) timer = setTimeout(poll, every);
-    };
-    let timer = setTimeout(poll, every);
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [game, room, every]);
-
+  const showAllMoves = !payment && !isGinPack(pack) && (showAllMovesSetting || !pack?.layout);
   useEffect(() => { if (review || status === "over") setMatchOpen(false); }, [review, status]);
   const [skip, setSkip] = useState<{ view: View; choice: Choice; action: string } | null>(null);
   // Every input path (including All moves and its number keys) comes here.
@@ -149,7 +141,7 @@ function VisibleGame() {
   const blindPick = useRef<{ view: View; index: number } | null>(null);
   function choose(c: Choice) {
     const state = game.getState();
-    if (!view || !pack || state.paused || state.busy || state.snapshot?.observation.view !== view || status !== "your-move") return;
+    if (rewind.active || !view || !pack || state.paused || state.busy || state.snapshot?.observation.view !== view || status !== "your-move") return;
     blindPick.current = view.prompt?.purpose === "blind-hand" && c.type === "mode" ? { view, index: c.index } : null;
     const action = confirmEffectSkip && declineText(view, pack, state.snapshot.observation.pending, c);
     if (action) setSkip({ view, choice: c, action });
@@ -183,7 +175,7 @@ function VisibleGame() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (e.repeat || document.querySelector("dialog[open]") || !view || !showAllMoves || status !== "your-move" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.repeat || document.querySelector("dialog[open], .leave-room-confirm, .gift-guard") || !view || !showAllMoves || status !== "your-move" || e.ctrlKey || e.metaKey || e.altKey) return;
       if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
       const c = choiceForKey(view, e.key);
       if (c) {
@@ -208,15 +200,17 @@ function VisibleGame() {
   if (nextRoom) return <main className="mx-auto max-w-xl p-6">
     <OnlineRoom pack={pack} rematch={{ room: nextRoom, deck: snapshot.observation.decks[view.viewer] ?? "", back: () => setNextRoom(null) }} />
   </main>;
-  const onlineRematch = snapshot.online && !appMatch && client.rematchRoom && !snapshot.online.programs?.some(Boolean) && <Button disabled={joining} onClick={async () => {
+  const friendRoom = snapshot.online && !snapshot.online.session_id && !appMatch && !snapshot.online.programs?.some(Boolean);
+  const onlineRematch = friendRoom && !roundResult && client.rematchRoom && !occupied && <Button disabled={opening} onClick={async () => {
     setJoining(true);
+    game.getState().clearError();
     try { setNextRoom(await client.rematchRoom!(snapshot.game_id)); }
     catch (e) { game.setState({ error: String(e) }); }
     finally { setJoining(false); }
   }}>Rematch</Button>;
   const over = snapshot.status === "over";
-  const chat = { messages: snapshot.online?.messages, chatSeat: snapshot.human_seat,
-    roomId: snapshot.online?.chat_enabled ? snapshot.game_id : undefined, over };
+  const chat = { messages: rewind.preview ? rewind.preview.messages : snapshot.online?.messages, chatSeat: snapshot.human_seat,
+    roomId: !rewind.active && snapshot.online?.chat_enabled ? snapshot.game_id : undefined, over };
   const outcome = snapshot.outcome;
   const friend = snapshot.hub?.mode === "friend";
   const back = snapshot.hub || snapshot.online ? "/hub" : "/";
@@ -227,14 +221,14 @@ function VisibleGame() {
   const program = snapshot.online?.programs?.[1 - view.viewer];
   const programName = appMatch?.name ?? (program && `${program.program_name} · ${program.level}`);
   const onlineClock = snapshot.online?.clock;
-  const minutes = pack.layout && pack.game === "onepiece" ? 0 : roomMinutes(onlineClock?.timer);
+  const minutes = pack.layout && pack.life_tiebreaks ? 0 : roomMinutes(onlineClock?.timer);
   const overtime = onlineClock?.overtime_turn != null;
-  const time = onlineClock && minutes ? `${overtime ? "Extra " : ""}${clockText((minutes + (overtime ? 5 : 0)) * 60000 - onlineClock.elapsed_ms, true)}${onlineClock.paused ? " · Reconnecting" : ""}` : null;
-  const statusText = [over ? "Game over" : snapshot.status === "your-move" ? readyText : thinkingText,
+  const time = onlineClock && minutes ? `${overtime ? "Extra " : ""}${clockText((minutes + (overtime ? 5 : 0)) * 60000 - onlineClock.elapsed_ms, true)}${onlineClock.paused ? (rewind.active ? " · Paused" : " · Reconnecting") : ""}` : null;
+  const statusText = [rewind.active ? (rewind.preview ? "Rewind preview" : "Rewind mode") : over ? "Game over" : snapshot.status === "your-move" ? readyText : thinkingText,
     programName, time].filter(Boolean).join(" · ");
   const mat = !!pack.layout;
-  const shared = mat && pack.game === "onepiece" && view.players.length === 2;
-  const endPhase = !over && snapshot.status === "your-move" && !view.prompt && view.legal_choices.some((c) => c.type === "end-phase") ? () => choose({ type: "end-phase" }) : null;
+  const shared = mat && usesSharedPlaymat(pack, view.players.length);
+  const endPhase = !rewind.active && !over && snapshot.status === "your-move" && !view.prompt && view.legal_choices.some((c) => c.type === "end-phase") ? () => choose({ type: "end-phase" }) : null;
 
   const exportReplay = async () => {
     const path = await platform.pickReplaySavePath("my-game.replay.json");
@@ -271,14 +265,26 @@ function VisibleGame() {
 
   const result = roundResult ?? outcome;
   const title = !result || result.winner === null ? "Draw" : result.winner === view.viewer ? "You win" : "You lose";
+  const backToPlay = friendRoom
+    ? <Button className="leave-result" aria-label="Back to Play" aria-description="Leaves the room" disabled={opening} onClick={leave}>
+        Back to Play<small>Leaves the room</small>
+      </Button>
+    : <Button onClick={leave}>Back to Play</Button>;
   const resultBox = over && result && !resultClosed && createPortal(
     <Sheet title={title} className="match-result" onClose={() => setResultClosed(true)}
       actions={<>
-        <Button onClick={leave}>Back to Play</Button>
-        <Button kind="primary" onClick={watch}>Watch replay</Button>
+        {!friendRoom && backToPlay}
+        {onlineRematch}
+        <Button kind="primary" disabled={opening} onClick={async () => {
+          setWatching(true);
+          try { await watch(); } finally { setWatching(false); }
+        }}>Watch replay</Button>
+        {friendRoom && backToPlay}
       </>}>
       <p className="text-muted">{roundResult ? `${roundResult.cutoff} · ${roundResult.reason}` :
         outcome && resultReason(outcome, view.viewer, pack.game === "onepiece")}</p>
+      {snapshot.online && !snapshot.online.session_id && !appMatch && client.sessionRead &&
+        !snapshot.online.programs?.some(Boolean) && <p className="text-muted">Both players need to update TCGgym for sessions</p>}
       {appMatch && <button type="button" className="play-again" onClick={() => {
         void game.getState().leave();
         void nav({ to: "/play/$mode", params: { mode: "app" }, search: { program: appMatch.id }, state: { playAgain: appMatch } });
@@ -287,7 +293,7 @@ function VisibleGame() {
     </Sheet>, document.body);
 
   const finishedActions = <>
-    <Button onClick={leave}>Back to Play</Button>
+    {backToPlay}
     <Button onClick={() => { setMatchOpen(false); setResultClosed(false); }}>Show result</Button>
     {!roundResult && <>
       {onlineRematch}
@@ -297,11 +303,15 @@ function VisibleGame() {
       {!snapshot.online && outcome?.seed && <p className="break-words text-xs text-muted">Deal {outcome.seed}</p>}
     </>}
   </>;
-  const live = !review && !over && snapshot.status === "your-move" && !busy;
+  const live = !rewind.active && !review && !over && snapshot.status === "your-move" && !busy;
+  const rewindButton = rewind.enabled && <Button disabled={busy || !rewind.view || rewind.active}
+    onClick={() => { setMatchOpen(false); rewind.open(); }}>Rewind mode</Button>;
+  const rewindRail = rewind.rail;
   const sessionButtons = (
     <section key="session" aria-label="Game" className="flex shrink-0 flex-col gap-1.5">
       {!over && (
         <>
+          {rewindButton}
           {!snapshot.online && <Button className="session-btn" onClick={() => game.getState().save()} disabled={busy}>
             Save game
           </Button>}
@@ -321,7 +331,7 @@ function VisibleGame() {
         className="session-btn"
         onClick={leave}
       >
-        Leave game
+        {snapshot.online?.session_id ? "Leave session…" : "Leave game"}
       </Button>
       {savedAs && <p role="status" className="text-xs text-good">Saved as {savedAs}. Resume it from Home.</p>}
     </section>
@@ -335,12 +345,14 @@ function VisibleGame() {
             onClick={() => setMatchOpen((open) => !open)}>Match menu</button>
           <div id={matchMenuId} hidden={!matchOpen} className="match-menu" role="group" aria-label="Match actions">
             {!over && <>
+              {rewindButton}
               {snapshot.online ? null : allowUndo ? <Button onClick={() => { setMatchOpen(false); game.getState().pause(); }}>Review options</Button> :
                 <Button disabled={busy} onClick={() => { setMatchOpen(false); matchToggle.current?.focus(); void game.getState().save(); }}>Save game</Button>}
               <Button disabled={busy} onClick={() => { setMatchOpen(false); concedeDialog.current?.showModal(); }}>Concede…</Button>
             </>}
             {over && finishedActions}
-            {!over && <Button onClick={leave}>Leave game</Button>}
+            {!over && <Button onClick={() => { setMatchOpen(false); void leave(); }}>{snapshot.online?.session_id ? "Leave session…" : "Leave game"}</Button>}
+            <ReportProblem match={{ pack, format: playedFormat(snapshot) }} />
             {replayFile && <p role="status" className="text-xs text-good">{replayNote(replayFile)}</p>}
           </div>
           {!over && <dialog ref={concedeDialog} className="match-confirm" aria-label="Concede this match?" onClose={() => matchToggle.current?.focus()}>
@@ -373,23 +385,25 @@ function VisibleGame() {
     : `Pick up to ${restedGift.max} rested DON!!, then ${touch ? "tap" : "click"} the marked card.`) +
     // A format's variant (the Double DON!!) is one of them: it has its own spot and face, so say it is a choice too.
     giftVariantNote(view, pack, restedGift.cards);
-  const clearingExpiries = busy && !!automaticExpiryChoice(view);
+  const clearingPrompt = busy && !!automaticPromptChoice(view, snapshot.observation.pending, pack);
   const onTable = boardPromptChoices(view, pack);
   const extra = mat ? unreachableChoices(view, pack) : [];
-  const prompt = review || over || clearingExpiries ? null : restedGift ? (
+  const prompt = rewind.active || review || over || clearingPrompt ? null : payment ? (
+    <PaymentPanel payment={payment} onPay={choose} disabled={!live} />
+  ) : restedGift ? (
     <section aria-label="Give rested DON!!" className="prompt-box">
       <p className="text-sm font-semibold">{giftHint}</p>
       {skipGift}
     </section>
   ) : <PromptPanel view={view} pack={pack} pending={snapshot.observation.pending} onChoose={live ? choose : undefined} extra={extra} touch={touch} onTable={onTable} />;
-  const moves = !over && showAllMoves ? <MovesList view={view} pack={pack} onChoose={choose} disabled={!live} open /> : null;
+  const moves = !over && !clearingPrompt && showAllMoves ? <MovesList view={view} pack={pack} onChoose={choose} disabled={!live} open /> : null;
   const canEnd = live && !view.prompt && view.legal_choices.some((c) => c.type === "end-phase");
   const endButton = !over && !(mat && pack.game === "onepiece" && view.prompt) ? (
     <button type="button" disabled={!canEnd} onClick={() => choose({ type: "end-phase" })} className="end-btn rounded-md bg-accent px-3 py-2 text-sm font-semibold text-accent-ink hover:opacity-90">
-      {canEnd || view.legal_choices.some((c) => c.type === "end-phase") ? `End ${view.phase} phase` : clearingExpiries ? "Ending turn…" : snapshot.status === "your-move" ? "Answer the question" : "Waiting..."}
+      {canEnd || view.legal_choices.some((c) => c.type === "end-phase") ? `End ${view.phase} phase` : clearingPrompt ? (view.prompt?.purpose === "end-phase-order" ? "Ending turn…" : "Resolving…") : snapshot.status === "your-move" ? "Answer the question" : "Waiting..."}
     </button>
   ) : null;
-  const controls = review ? null : (
+  const controls = rewind.active || review ? null : (
     <section key="controls" aria-label="Turn controls" className="flex shrink-0 flex-col gap-1.5">
       {moves}
       {endButton}
@@ -399,12 +413,12 @@ function VisibleGame() {
   const turn = <TurnLine over={over} view={view} pack={pack} status={review ? "" : statusText} canAct={live} pending={snapshot.observation.pending} ending={snapshot.observation.ending ?? false} />;
 
   if (isGinPack(pack)) {
-    const seatNames = view.players.map((p) => friend ? `Player ${p.seat + 1}` : p.seat === view.viewer ? "You" : snapshot.online ? "Opponent" : "Built-in program");
+    const seatNames = view.players.map((p) => friend ? `Player ${p.seat + 1}` : p.seat === view.viewer ? "You" : snapshot.online ? snapshot.online.names?.[p.seat] || "Opponent" : "Built-in program");
     return (
       <main className="relative h-full min-h-0">
-        <GinTable key={review ? "history" : "live"}
+        <GinTable key={rewind.active ? "rewind" : review ? "history" : "live"}
           view={view}
-          onChoose={!review && !over && snapshot.status === "your-move" ? choose : undefined}
+          onChoose={!rewind.active && !review && !over && snapshot.status === "your-move" ? choose : undefined}
           busy={busy}
           names={seatNames}
           scope={String(snapshot.game_id)}
@@ -436,25 +450,29 @@ function VisibleGame() {
             <ErrorNote message={error} onClose={() => game.getState().clearError()} />
             {error && snapshot.online && !over && !review && <Button disabled={busy} onClick={() => void game.getState().reconnect()}>Reconnect to match</Button>}
             <div className="min-h-0 flex-1">
-              <Table key={review ? "history" : "live"}
+              <Table key={rewind.active ? "rewind" : review ? "history" : "live"}
                 view={view}
                 pack={pack}
-                sharedPlaymat={shared}
+                payment={payment}
+                sharedPlaymat={shared} hoveredCard={previewed}
                 mode={over ? "finished" : "live"}
                 finalZones={over ? snapshot.final_zones : undefined}
-                onChoose={!review && !over && snapshot.status === "your-move" ? choose : undefined}
-                onGiveMany={(first, then) => void game.getState().chooseAttachRun(first, then)}
-                onGiveRested={(cards) => void game.getState().choose({ type: "mode", index: cards.length }, cards)}
+                onChoose={!rewind.active && !review && !over && snapshot.status === "your-move" ? choose : undefined}
+                onGiveMany={rewind.active ? undefined : (first, then) => void game.getState().chooseAttachRun(first, then)}
+                onGiveRested={rewind.active ? undefined : (cards) => {
+                  const state = game.getState();
+                  if (state.snapshot?.observation.view === view) void state.choose({ type: "mode", index: cards.length }, cards);
+                }}
                 busy={busy}
-                moves={review ? undefined : snapshot.moves}
-                blindPick={blindPick.current}
+                moves={review || rewind.active ? undefined : snapshot.moves}
+                blindPick={rewind.active ? null : blindPick.current}
                 pending={snapshot.observation.pending}
                 format={playedFormat(snapshot)}
                 turn={turn}
                 slots={{
-                  log: <LogPanel key="log" log={log} {...chat} viewer={view.viewer} pack={pack} collapsible={!shared} />,
-                  preview: <PreviewPanel key="preview" card={shared && previewed ? { info: previewed.info, id: previewed.id } : previewed} pack={pack} stacked emptyHint={touch ? "Hold a card to read it." : ""} enlargeHint={!touch} />,
-                  prompt,
+                  log: <LogPanel key="log" log={log} {...chat} viewer={view.viewer} pack={pack} collapsible={!shared} resizable={shared} />,
+                  preview: !shared && <PreviewPanel key="preview" card={previewed} pack={pack} stacked emptyHint={touch ? "Hold a card to read it." : ""} enlargeHint={!touch} />,
+                  prompt: rewindRail || prompt,
                   controls,
                   session: shared || over ? matchControls : sessionButtons,
                 }}
@@ -476,9 +494,10 @@ function VisibleGame() {
             {error && snapshot.online && !over && <Button disabled={busy} onClick={() => void game.getState().reconnect()}>Reconnect to match</Button>}
       <div className="grid min-h-0 flex-1 gap-2 lg:grid-cols-[minmax(0,1fr)_300px]">
         <div className="flex min-h-0 flex-col gap-2">
+          {rewindRail}
           {prompt}
           <div className="min-h-0 flex-1">
-            <Table view={view} pack={pack} mode={over ? "finished" : "live"} finalZones={over ? snapshot.final_zones : undefined} onChoose={!over && snapshot.status === "your-move" ? choose : undefined} busy={busy} pending={snapshot.observation.pending} format={playedFormat(snapshot)} />
+            <Table view={view} pack={pack} mode={over ? "finished" : "live"} finalZones={over ? snapshot.final_zones : undefined} onChoose={!rewind.active && !over && snapshot.status === "your-move" ? choose : undefined} busy={busy} pending={snapshot.observation.pending} format={playedFormat(snapshot)} />
           </div>
         </div>
         <aside className="flex min-h-0 flex-col gap-2 overflow-y-auto">

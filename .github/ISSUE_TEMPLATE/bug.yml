@@ -1,0 +1,17 @@
+name: Report a problem
+description: Tell us what went wrong in TCGgym.
+title: "[Bug] Short description"
+body:
+  - type: textarea
+    id: body
+    attributes:
+      label: What happened?
+      description: This report is public. Leave out private details, sign-in links and room codes.
+      placeholder: |
+        What were you trying to do?
+        What happened instead?
+        How can we reproduce it?
+
+        TCGgym version, operating system, game, pack version and format
+    validations:
+      required: true

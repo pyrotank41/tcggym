@@ -23,7 +23,12 @@ export interface ArtOutcome {
 }
 
 /** What the desktop shell offers for card art. The installed app implements it; a browser preview has none. */
-export type PackageAction = "import" | "export" | "download";
+export type PackageAction = "import" | "export" | "download" | "folder";
+export type PictureSource = {
+  id: string; kind: "hosted" | "folder" | "link" | "file" | "library" | "game";
+  name: string; count: number; version: string | null; updated: number;
+};
+export type SourceEdit = { type: "list" | "open" } | { type: "remove"; id: string } | { type: "move"; id: string; to: string };
 export type Transfer = { phase: string; done: number; total: number };
 export type LibraryInfo = { game: string; total: number; present: number; missing: string[]; shared: number };
 /** The public One Piece card list (no sign-in) and the optional community card source. */
@@ -33,10 +38,12 @@ export type CardDataStatus = { version: string | null; community: CommunitySourc
 export type CardDataAction = { type: "status" } | { type: "community_file" } | { type: "community_link"; link: string } | { type: "community_remove" };
 export interface ArtTools {
   /** One Piece card pictures, added after sign-in. They never change a game. */
-  pictures?(action: "status" | "install" | "remove", progress: (p: Transfer) => void): Promise<string | null>;
+  pictures?(action: "status" | "check" | "install" | "stage" | "activate" | "remove", progress: (p: Transfer) => void): Promise<string | null>;
   cardData?(action: CardDataAction): Promise<CardDataStatus>;
+  sources?(pack: string, folder: string, edit: SourceEdit): Promise<PictureSource[]>;
+  noticeVersion?(): Promise<string | null>;
   library?(pack: string | null, folder: string): Promise<LibraryInfo>;
-  transfer?(action: PackageAction, pack: string | null, folder: string, link: string | null, progress: (p: Transfer) => void): Promise<number | null>;
+  transfer?(action: PackageAction, pack: string | null, folder: string, link: string | null, progress: (p: Transfer) => void, replace?: string): Promise<number | null>;
   /** How many of the pack's cards already have an image in `folder` ("" means no folder yet). */
   status(packId: string, folder: string): Promise<{ total: number; present: number }>;
   /** Download after the player confirmed. `again` replaces files that exist. Resolves when finished or cancelled. */
@@ -48,13 +55,17 @@ export type ArtStatusKind = "idle" | "running" | "done" | "error";
 
 export interface ArtState {
   pictureVersion?: string | null;
+  pendingPictures: string | null;
+  openPictures: boolean;
+  changePictures(action: "install" | "stage" | "remove"): Promise<void>;
+  activatePictures(): Promise<void>;
   pictureProgress: Transfer | null;
   pictureMessage: string | null;
   cardData?: CardDataStatus | null;
   transfer: Transfer | null;
   receipt: string | null;
   revision: number;
-  movePackage(action: PackageAction, pack: PackInfo | null, link?: string): Promise<void>;
+  movePackage(action: PackageAction, pack: PackInfo | null, link?: string, replace?: string): Promise<void>;
   kind: ArtStatusKind;
   progress: ArtProgress | null;
   outcome: ArtOutcome | null;
@@ -73,18 +84,45 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : typeof e === "stri
 
 export function createArtStore(tools: ArtTools | undefined, getFolder: () => string, setFolder: (f: string) => void) {
   return createStore<ArtState>((set, get) => ({
+    pendingPictures: null,
+    openPictures: false,
+    async changePictures(action) {
+      if (!tools?.pictures || get().kind === "running") return;
+      set({ kind: "running", pictureMessage: null, pictureProgress: {
+        phase: action === "remove" ? "Removing" : "Connecting", done: 0, total: 0,
+      } });
+      try {
+        const version = await tools.pictures(action, pictureProgress => set({ pictureProgress }));
+        if (action === "remove") set(s => ({ pictureVersion: null, pendingPictures: null, revision: s.revision + 1 }));
+        else set({ pendingPictures: version });
+      } finally {
+        set({ kind: "idle", pictureProgress: null });
+      }
+    },
+    async activatePictures() {
+      if (!tools?.pictures || !get().pendingPictures || get().kind === "running") return;
+      set({ kind: "running" });
+      try {
+        const version = await tools.pictures("activate", () => {});
+        if (version) set(s => ({ pictureVersion: version, pendingPictures: null, revision: s.revision + 1 }));
+      } catch (e) {
+        set({ pictureMessage: msg(e) });
+      } finally {
+        set({ kind: "idle" });
+      }
+    },
     pictureProgress: null,
     pictureMessage: null,
     transfer: null,
     receipt: null,
     revision: 0,
-    async movePackage(action, pack, link) {
+    async movePackage(action, pack, link, replace) {
       if (!tools?.transfer || get().kind === "running") return;
       const phase = action === "download" ? "Connecting" : "Choosing file";
       set({ kind: "running", transfer: { phase, done: 0, total: 0 }, receipt: null, error: null, outcome: null, progress: null });
       try {
         const n = await tools.transfer(action, pack?.pack_id ?? null, getFolder(), link ?? null,
-          (transfer) => { if (get().transfer) set({ transfer }); });
+          (transfer) => { if (get().transfer) set({ transfer }); }, replace);
         const receipt = n === null ? null : action === "export" ? n.toLocaleString() + " images exported." :
           n === 0 ? "Your library already has these images." : n.toLocaleString() + " images added. Ready to play.";
         set({ transfer: null, receipt, kind: "idle", revision: get().revision + 1 });
@@ -113,7 +151,7 @@ export function createArtStore(tools: ArtTools | undefined, getFolder: () => str
         const out = await tools.start(pack.pack_id, getFolder(), !!opts.again, (p) => set({ progress: p }));
         // A folder the app made for the player is remembered as their art folder.
         if (out.default_folder && !getFolder()) setFolder(out.folder);
-        set({ kind: "done", outcome: out, progress: null });
+        set(s => ({ kind: "done", outcome: out, progress: null, revision: s.revision + 1 }));
         await get().refresh(pack);
       } catch (e) {
         set({ kind: "error", error: msg(e), progress: null });

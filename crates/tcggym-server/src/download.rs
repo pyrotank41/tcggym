@@ -44,7 +44,7 @@ impl Replay {
             return Err(INVALID_FILE.into());
         }
         let file: Envelope = serde_json::from_slice(bytes).map_err(|_| INVALID_FILE)?;
-        if file.kind != KIND || file.version != 1 {
+        if file.kind != KIND || !matches!(file.version, 1 | 2) {
             return Err("This online replay format is not supported by this app.".into());
         }
         if format!("{:x}", Sha256::digest(file.data.get().as_bytes())) != file.sha256 {
@@ -52,6 +52,12 @@ impl Replay {
         }
         let replay: Self = serde_json::from_str(file.data.get()).map_err(|_| INVALID_FILE)?;
         let d = &replay.details;
+        let practice = d.board["rewind_enabled"] == true;
+        if practice != (file.version == 2)
+            || (practice && d.board["rewound"].as_u64().is_none())
+        {
+            return Err(INVALID_FILE.into());
+        }
         let n = replay.views.first().map_or(0, Vec::len);
         if d.seat > 1
             || !(1..=2).contains(&replay.views.len())
@@ -173,7 +179,11 @@ impl<T: Serialize> Replay<T> {
         }
         let file = Envelope {
             kind: KIND.into(),
-            version: 1,
+            version: if self.details.board["rewind_enabled"] == true {
+                2
+            } else {
+                1
+            },
             sha256: format!("{:x}", Sha256::digest(data.get().as_bytes())),
             data: &data,
         };

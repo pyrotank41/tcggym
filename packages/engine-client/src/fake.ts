@@ -53,6 +53,7 @@ export const FAKE_PACK: PackInfo = {
   license: "AGPL-3.0-or-later",
   art: "own-faces",
   bundled: true,
+  online_rooms: true,
   players: 2,
   stats: ["cost", "power"],
   zones: [

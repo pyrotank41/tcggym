@@ -80,7 +80,7 @@ it("rounds countdowns up and stops displaying negative time", () => {
 it("shares Store time through handovers and only charges a seat when it can act", async () => {
   const c = new FakeClient();
   const pack = await c.packInfo(req.pack_id);
-  vi.spyOn(c, "packInfo").mockResolvedValue({ ...pack, game: "onepiece" });
+  vi.spyOn(c, "packInfo").mockResolvedValue({ ...pack, life_tiebreaks: true, game: "onepiece" });
   const g = createGameStore(c, () => 0);
   await g.getState().startHub({ ...req, hub: { match_id: "store", mode: "friend", level: "regular", custom_decks: [] } },
     roundSettings(roundSetup(true))!);

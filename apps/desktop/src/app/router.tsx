@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createHashHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useNavigate, useRouterState, type RouterHistory } from "@tanstack/react-router";
+import { RoomHost } from "../components/RoomPresence.tsx";
+import { PictureUpdates } from "../components/PictureUpdates.tsx";
 import { isPrivatePack } from "../stores/library.ts";
 import { interrupted, disarm } from "../lib/recovery.ts";
 import { scheduleGameChecks } from "../stores/updates.ts";
@@ -86,7 +88,8 @@ function Shell() {
   const dismissed = useUpdates(s => s.dismissed);
   const restartRequested = useUpdates(s => s.restartRequested);
   const startupOffer = useUpdates((s) => s.startupOffer);
-  const [gameNotice, setGameNotice] = useState<string | null>(null);
+  const gameNotice = useUpdates(s => s.gameNotice);
+  const pendingGameRefresh = useUpdates(s => s.pendingGameRefresh);
   const checking = useSettings((s) => s.autoCheckUpdates);
   const confirming = useUpdates((s) => s.confirming);
   const updated = useUpdates((s) => s.updated ? s.version : null);
@@ -105,22 +108,25 @@ function Shell() {
   const atHub = pathname === "/hub" && tab === DEFAULT_HUB_TAB;
   const lobby = pathname === "/" || atHub;
   const roomActive = useUpdates(s => s.roomActive);
-  const safe = !restoring && idle && !roomActive && !artBusy && !confirming;
-  const applied = useRef<string | null>(null);
+  const free = !restoring && idle && !roomActive && !confirming && status !== "applying";
+  const safe = free && !artBusy;
+  const gameSettings = pathname === "/hub" && tab === "settings";
   const main = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const check = platform.updater?.checkGames;
-    if (!checking || !check) return;
-    return scheduleGameChecks(check, () => settings.getState().autoCheckUpdates, setGameNotice);
-  }, [platform, checking, settings]);
+    if (!checking || !platform.updater?.checkGames) return;
+    return scheduleGameChecks(updates.getState().checkGameFeeds, () => settings.getState().autoCheckUpdates,
+      notice => updates.getState().gameUpdateFound(notice, true));
+  }, [platform, checking, settings, updates]);
   useEffect(() => {
-    if (!lobby || !safe || !gameNotice?.startsWith("New One Piece") || applied.current === gameNotice) return;
-    applied.current = gameNotice;
-    library.setState(s => ({ gameRevision: s.gameRevision + 1 }));
-    if (atHub && library.getState().pack?.pack_id === "onepiece-ruleset") {
-      void library.getState().loadIncluded();
-    }
-  }, [library, gameNotice, atHub, lobby, safe]);
+    if (!pendingGameRefresh || !safe || (!lobby && !gameSettings)) return;
+    // A later picture-only offer or dismissing the notice must not discard staged rules or cards.
+    if (!updates.getState().pendingGameRefresh) return;
+    updates.setState({ pendingGameRefresh: false });
+    if (atHub || gameSettings) {
+      void library.getState().refreshIncluded().catch(() =>
+        updates.setState({ gameNotice: "Could not load the game update. Reopen the game from Home." }));
+    } else library.setState(s => ({ gameRevision: s.gameRevision + 1 }));
+  }, [library, updates, pendingGameRefresh, atHub, gameSettings, lobby, safe]);
   useEffect(() => { if (main.current) main.current.scrollTop = 0; }, [pathname, tab]);
   useEffect(() => {
     void updates.getState().startupCheck(pathname !== "/settings" && settings.getState().autoCheckUpdates);
@@ -169,14 +175,14 @@ function Shell() {
   );
   return (
     <>
-    {status === "applying" && <div className="update-screen" role="status">Updating TCG Gym…</div>}
+    {status === "applying" && <div className="update-screen" role="status">Updating TCGgym…</div>}
     <div inert={confirming || status === "applying"} className={`app-shell relative flex h-full flex-col${pathname === "/game" || pathname === "/replay" ? "" : " gym-shell"}`}>
       <a href="#main" className="sr-only focus:not-sr-only">
         Skip to content
       </a>
       {!hideNav && <>
         <TopBar>
-          {isGamePage(pathname) && <GameBar name={pack ? displayName(pack) : "Game"} decks={!pack?.family}
+          {isGamePage(pathname) && <GameBar name={pack ? displayName(pack) : "Game"} unofficial={pack?.unofficial} decks={!pack?.family}
             tab={pathname === "/hub" ? availableTab(tab, !!pack?.family) : "play"} />}
         </TopBar>
         {pathname === "/game" && <details ref={menu} className="compact-game-nav">
@@ -186,11 +192,13 @@ function Shell() {
       </>}
       <div ref={main} id="main" className={`min-h-0 flex-1 ${hideNav ? "overflow-hidden" : "overflow-y-auto"}`}>
         {lobby && safe && (gameNotice || updated) && <div className="library-notices">
-          {gameNotice && <button className="update-notice" onClick={() => setGameNotice(null)}>{gameNotice} ×</button>}
+          {gameNotice && <button className="update-notice" onClick={() => updates.setState({ gameNotice: null })}>{gameNotice} ×</button>}
           {updated && <span role="status" className="update-notice">Updated to {updated}</span>}
         </div>}
         <Outlet />
+        <RoomHost />
       </div>
+      <PictureUpdates idle={free && (lobby || gameSettings)} lobby={lobby} />
       {lobby && safe && version && (offer || status === "downloading" || status === "staged" ||
         status === "ready" || (status === "error" && restartRequested)) &&
         <aside className="update-pill" aria-label="App update">
@@ -233,6 +241,7 @@ const toTab = (path: string, tab: HubTab) => createRoute({
 });
 const routeTree = root.addChildren([
   createRoute({ getParentRoute: () => root, path: "/", component: Home }),
+  createRoute({ getParentRoute: () => root, path: "/room", component: () => null }),
   createRoute({ getParentRoute: () => root, path: "/welcome", component: Welcome }),
   createRoute({ getParentRoute: () => root, path: "/profile", component: Profile }),
   apps,

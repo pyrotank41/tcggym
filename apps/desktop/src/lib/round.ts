@@ -23,7 +23,7 @@ export function readRound(value: RoundState | undefined): RoundState | undefined
 
 // §5.2 of the English Tournament Rules Manual, single-game Swiss.
 export function trackRound(clock: MatchClock, pack: PackInfo | null, s: GameSnapshot | null | undefined): MatchClock {
-  if (clock.settings.mode !== "tournament" || pack?.game !== "onepiece" || !s || s.status === "over") return clock;
+  if (clock.settings.mode !== "tournament" || !pack?.life_tiebreaks || !s || s.status === "over") return clock;
   const { turn, players } = s.observation.view;
   if (players.length !== 2) return clock;
   const prior = clock.round;

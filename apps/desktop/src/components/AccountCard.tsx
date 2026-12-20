@@ -5,7 +5,7 @@ import { Button, Card, ErrorNote } from "./Ui.tsx";
  * The signed-in account. `username` (the Discord username, unique, read-only: the name the app shows) and
  * `email` are the player's own, for Profile. Either may be missing (an email-code account has no username).
  */
-export type AccountStatus = { public_id: string; accepted: boolean; invited: boolean; blocked?: boolean; online: boolean; one_piece: boolean; card_notice?: boolean; community_stats: boolean; username?: string | null; email?: string | null };
+export type AccountStatus = { public_id: string; accepted: boolean; invited: boolean; blocked?: boolean; online: boolean; one_piece: boolean; card_notice?: boolean; card_notice_version?: string; community_stats: boolean; username?: string | null; email?: string | null };
 type Status = AccountStatus;
 type Action =
   | { type: "status" | "discord" | "cancel" | "sign_out" }

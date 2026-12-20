@@ -93,6 +93,17 @@ export function PreviewPanel({ card, pack, stacked = false, compact = false, emp
   const rulesText = cardRules(info);
   const power = effectiveStat(info, view, "power", pack.attach, pack);
   const cost = effectiveStat(info, view, "cost");
+  const labels = info?.effects?.flatMap(effect => {
+    const label = effectTriggerText(effect);
+    // An unrecognized timing falls back to its internal ID. Keep the printed rules alone in that case.
+    if (label === effect.trigger) return [];
+    return [effect.trigger === "activate" ? `${label} (${effectCostText(effect)})` : label];
+  });
+  const effectList = labels?.length ? (
+    <ul className={stacked || compact ? "pv-effects" : "mt-1 text-[11px] text-muted"}>
+      {labels.map((label, i) => <li key={i}>{label}</li>)}
+    </ul>
+  ) : null;
   if (stacked || compact) {
     // Shared play keeps the image and printed wording together. Touch uses a compact sheet.
     const stats = Object.entries(info?.stats ?? {}).filter(([k, v]) => k !== "cost" && k !== "power" && v !== 0);
@@ -121,16 +132,7 @@ export function PreviewPanel({ card, pack, stacked = false, compact = false, emp
         <div aria-label="Card text" className="pv-text">
           {rulesText ? <PrintedRules text={rulesText} /> : <span className="text-muted">No rules text.</span>}
         </div>
-        {(info?.effects?.length ?? 0) > 0 && (
-          <ul className="pv-effects">
-            {info!.effects!.map((e, i) => (
-              <li key={i}>
-                {effectTriggerText(e)}
-                {e.trigger === "activate" ? ` (${effectCostText(e)})` : ""}
-              </li>
-            ))}
-          </ul>
-        )}
+        {effectList}
         {enlargeHint && <span className="pv-enlarge">Right-click to enlarge</span>}
       </section>
     );
@@ -147,16 +149,7 @@ export function PreviewPanel({ card, pack, stacked = false, compact = false, emp
         <div aria-label="Card text" className={`mt-1 whitespace-pre-wrap break-words text-xs leading-snug ${stacked ? "" : "max-h-44 overflow-y-auto"}`}>
           {rulesText || <span className="text-muted">No rules text.</span>}
         </div>
-        {(info?.effects?.length ?? 0) > 0 && (
-          <ul className="mt-1 text-[11px] text-muted">
-            {info!.effects!.map((e, i) => (
-              <li key={i}>
-                {effectTriggerText(e)}
-                {e.trigger === "activate" ? ` (${effectCostText(e)})` : ""}
-              </li>
-            ))}
-          </ul>
-        )}
+        {effectList}
       </div>
     </section>
   );

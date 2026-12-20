@@ -52,7 +52,10 @@ fn invite_status_only_accepts_known_states_and_positive_positions() {
     }
 }
 
-async fn listen(server: &Server, port: u16) -> (String, JoinHandle<std::io::Result<()>>) {
+pub(super) async fn listen(
+    server: &Server,
+    port: u16,
+) -> (String, JoinHandle<std::io::Result<()>>) {
     *server.budget.lock().unwrap() = Budget {
         start: Instant::now(),
         left: 20000,
@@ -635,6 +638,8 @@ async fn atomic_join_bounds_and_restart() {
     let mut manifest = Manifest::new(server.game("onepiece-ruleset").unwrap());
     manifest.catalog.push('x');
     let mismatched = Request::Enter {
+        rewind: false,
+        rewind_limit: None,
         app_version: None,
         requested_program: None,
         has_program_seat: false,
@@ -704,7 +709,7 @@ async fn hidden_only_steps_do_not_advance_the_other_cursor_or_change_replay_leng
     assert!(observer.frame(2).await.is_err());
 }
 
-async fn open_postgres(
+pub(super) async fn open_postgres(
     server: Server,
 ) -> std::result::Result<Server, Box<dyn std::error::Error + Send + Sync>> {
     let url = std::env::var("TCGGYM_TEST_DATABASE_URL").expect("Run scripts/test-room-postgres.sh");
@@ -844,6 +849,8 @@ async fn admission_is_closed_without_verification_and_same_owner_cannot_join_twi
     let (addr, _) = listen(&server, 0).await;
     let game = server.game("onepiece-ruleset").unwrap();
     let enter = |code| Request::Enter {
+        rewind: false,
+        rewind_limit: None,
         app_version: None,
         requested_program: None,
         has_program_seat: false,
@@ -1619,7 +1626,7 @@ fn extra_turn_boundary_scores_before_the_next_automatic_draw() {
     panic!("clock did not stop at the end of extra turn three");
 }
 
-fn players() -> Vec<String> {
+pub(super) fn players() -> Vec<String> {
     std::env::var("TCGGYM_TEST_PLAYERS")
         .unwrap()
         .split(',')
@@ -1802,7 +1809,7 @@ async fn beta_records_stay_apart_from_the_main_records() {
     let url = std::env::var("TCGGYM_TEST_BETA_DATABASE_URL").unwrap();
     let ca = std::fs::read(std::env::var_os("TCGGYM_TEST_CA").unwrap()).unwrap();
     let beta = || {
-        let mut server = Server::public_packs().unwrap();
+        let mut server = Server::from_catalogs_where([beta_files()], true).unwrap();
         server.gate = Gate::Fixture(players());
         server
     };
@@ -1828,7 +1835,7 @@ async fn beta_records_stay_apart_from_the_main_records() {
             .is_err()
     );
     let (address, task) = listen(&server, 0).await;
-    let game = server.game("onepiece-ruleset").unwrap();
+    let game = &server.catalogs[0].game;
     // The same account signs in to each referee. Only its beta registration is visible here.
     let program = "program-9";
     assert_eq!(
@@ -2888,6 +2895,7 @@ fn alternate_files() -> Vec<(String, String)> {
         if path == "manifest.json" {
             let mut manifest: serde_json::Value = serde_json::from_str(text).unwrap();
             manifest["pack_version"] = "0.2.0".into();
+            manifest["online_rooms"] = true.into();
             *text = manifest.to_string();
         }
     }
@@ -3090,7 +3098,7 @@ fn only_known_terms_flow_versions_share_on_plain_ready() {
 
 #[tokio::test]
 #[ignore = "run scripts/test-room-postgres.sh"]
-async fn older_and_unversioned_named_invitations_respect_each_ready_choice() {
+async fn older_named_invitations_require_signed_sharing_even_on_rematch() {
     let server = account_server().await;
     let (addr, _task) = listen(&server, 0).await;
     let game = server.game("onepiece-ruleset").unwrap();
@@ -3104,6 +3112,8 @@ async fn older_and_unversioned_named_invitations_respect_each_ready_choice() {
             &client,
             &endpoint,
             Request::Enter {
+                rewind: false,
+                rewind_limit: None,
                 app_version: version.map(str::to_owned),
                 requested_program: Some(target.into()),
                 has_program_seat: true,
@@ -3151,15 +3161,18 @@ async fn older_and_unversioned_named_invitations_respect_each_ready_choice() {
         creator.concede(0).await.unwrap();
         program.post_game_record(Some(account)).await.unwrap();
 
-        // The same pairing gets a fresh choice. Plain Ready must stay private
-        // even when the program confirms last using a newer client.
+        // A legacy client cannot start an unshared named rematch.
         let creator = creator.rematch(Some(person)).await.unwrap();
         let program = program.rematch(Some(account)).await.unwrap();
         let generation = creator.status().await.unwrap().generation;
-        creator.ready(generation).await.unwrap();
-        assert!(program.ready(generation).await.unwrap().chosen_by.is_none());
+        assert!(creator.ready(generation).await.is_err());
+        assert!(!program.ready(generation).await.unwrap().started);
+        creator
+            .ready_with_program(generation, target.into(), Some(person))
+            .await
+            .unwrap();
         creator.concede(0).await.unwrap();
-        assert!(program.post_game_record(Some(account)).await.is_err());
+        program.post_game_record(Some(account)).await.unwrap();
     }
 }
 
@@ -3250,6 +3263,11 @@ async fn targeted_program_invites_bind_the_vacancy_and_share_on_either_ready_req
     assert_eq!(
         invites,
         vec![ProgramInvite {
+            session_id: None,
+            program_deck: None,
+            timer: None,
+            rewind: false,
+            rewind_limit: Some(0),
             invite_status: None,
             code: code.clone(),
             public_id: players()[0].clone(),
@@ -4370,6 +4388,8 @@ async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
     let game = server.game("onepiece-ruleset").unwrap().clone();
     let manifest = Manifest::new(&game);
     let enter = |code| Request::Enter {
+        rewind: false,
+        rewind_limit: None,
         app_version: None,
         requested_program: None,
         has_program_seat: false,
@@ -4507,8 +4527,244 @@ async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
     }
 }
 
+fn gin_files() -> Vec<(String, String)> {
+    tcggym_app::GIN_RUMMY_FILES
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect()
+}
+
+fn change_manifest(files: &mut [(String, String)], edit: impl FnOnce(&mut serde_json::Value)) {
+    let (_, text) = files
+        .iter_mut()
+        .find(|(p, _)| p == "manifest.json")
+        .unwrap();
+    let mut manifest = serde_json::from_str(text).unwrap();
+    edit(&mut manifest);
+    *text = manifest.to_string();
+}
+
+#[tokio::test]
+async fn a_new_game_can_declare_rooms_without_a_bundled_id_or_player_zones() {
+    let mut files = gin_files();
+    change_manifest(&mut files, |m| {
+        m["game"] = "example".into();
+        m["pack_id"] = "example-rules".into();
+        m["online_rooms"] = true.into();
+    });
+    let server = Server::from_catalogs([files.clone()])
+        .unwrap()
+        .loopback_test();
+    let (address, _task) = listen(&server, 0).await;
+    let game = server.game("example-rules").unwrap();
+    let [host, guest] = pair(&address, game, ["standard", "standard"]).await;
+    let end = guest.concede(0).await.unwrap();
+    assert!(end.finished() && end.post_game_reveal.is_none());
+    assert!(
+        host.read()
+            .await
+            .unwrap()
+            .unwrap()
+            .post_game_reveal
+            .is_none()
+    );
+    LocalRoom::open(files, Deck::Registered("standard".into()))
+        .await
+        .unwrap();
+}
+
 #[test]
-fn a_beta_only_referee_keeps_just_the_beta_formats() {
+fn life_tiebreaks_are_declared_independently_and_require_player_damage_zones() {
+    let mut files = one_piece_test_files().unwrap();
+    assert!(Game::load(&files).unwrap().uses_life_tiebreaks());
+    change_manifest(&mut files, |m| {
+        m["game"] = "example".into();
+        m["online_rooms"] = true.into();
+    });
+    assert!(!Game::load(&files).unwrap().uses_life_tiebreaks());
+    change_manifest(&mut files, |m| m["life_tiebreaks"] = true.into());
+    assert!(Game::load(&files).unwrap().uses_life_tiebreaks());
+    let mut shared = gin_files();
+    change_manifest(&mut shared, |m| m["life_tiebreaks"] = true.into());
+    assert!(!Game::load(&shared).unwrap().uses_life_tiebreaks());
+}
+
+#[test]
+fn legacy_declarations_are_exact_and_never_override_explicit_values() {
+    use serde_json::json;
+    for (version, ready) in [
+        ("0.1.0", true),
+        ("0.1.1+cards.1.0.0", true),
+        ("0.1.2-beta.1", true),
+        ("0.1.2-beta.2", false),
+        ("0.1.2", false),
+    ] {
+        let mut files = one_piece_test_files().unwrap();
+        change_manifest(&mut files, |m| m["pack_version"] = version.into());
+        assert_eq!(Game::load(&files).unwrap().supports_online_rooms(), ready);
+    }
+    for (key, value) in [
+        ("game", json!("example")),
+        ("pack_id", json!("other")),
+        ("online_rooms", json!(false)),
+    ] {
+        let mut files = one_piece_test_files().unwrap();
+        change_manifest(&mut files, |m| m[key] = value);
+        assert!(!Game::load(&files).unwrap().supports_online_rooms());
+    }
+    for invalid in [json!(null), json!("true"), json!(1)] {
+        let mut files = gin_files();
+        change_manifest(&mut files, |m| m["online_rooms"] = invalid);
+        assert!(Game::load(&files).is_err());
+    }
+}
+
+#[tokio::test]
+async fn older_client_manifests_join_current_rooms_on_each_channel() {
+    let mut beta = one_piece_test_files().unwrap();
+    change_manifest(&mut beta, |m| m["pack_version"] = "0.1.2-beta.1".into());
+    beta.push((
+        "formats/variant-test.json".into(),
+        r#"{"id":"variant-test","version":"test","name":"Variant test","beta":true,
+            "resource_variants":[{"id":"TX-VARIANT","name":"Test variant","kind":"don","copies":1,
+                "attach_bonus":2000,"first":true,"text":"Invented test variant."}]}"#
+            .into(),
+    ));
+    for (files, variants) in [(one_piece_test_files().unwrap(), false), (beta, true)] {
+        let server = Server::from_catalogs_where([files], variants)
+            .unwrap()
+            .loopback_test();
+        let (address, _task) = listen(&server, 0).await;
+        let game = &server.catalogs[0].game;
+        for client in [
+            "0.2.3", "0.2.4", "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4",
+        ] {
+            let host = Seat::enter(&address, game, "test-red".into(), None)
+                .await
+                .unwrap();
+            let mut manifest = Manifest::new(game);
+            manifest.engine = wire_engine(client, variants).into();
+            let join = Request::Enter {
+                rewind: false,
+                rewind_limit: None,
+                app_version: None,
+                requested_program: None,
+                has_program_seat: false,
+                post_game_reveal: None,
+                manifest,
+                program: None,
+                deck: Deck::Registered("test-green".into()),
+                code: Some(host.code().into()),
+            };
+            let result = server.handle(join, None).await.unwrap();
+            let admission: Admission = serde_json::from_slice(&result).unwrap();
+            assert_eq!(admission.seat, 1, "{client}");
+            assert_eq!(host.status().await.unwrap().joined, [true, true]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_ready_games_can_enter_human_program_and_local_rooms() {
+    assert_eq!(
+        UNSUPPORTED_GAME,
+        "This game doesn't support online rooms yet. You can play it on this computer."
+    );
+    let files = gin_files();
+    let gin = Game::load(&files).unwrap();
+    let mixed = Server::from_catalogs([files.clone(), one_piece_test_files().unwrap()]).unwrap();
+    assert!(mixed.game("onepiece-ruleset").is_some());
+    assert!(mixed.matching_game(&Manifest::new(&gin)).is_none());
+    assert_eq!(
+        Server::from_catalogs([files.clone()]).err().unwrap(),
+        UNSUPPORTED_GAME
+    );
+    assert_eq!(
+        LocalRoom::open(files, Deck::Registered("standard".into()))
+            .await
+            .err()
+            .unwrap(),
+        UNSUPPORTED_GAME
+    );
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (address, _task) = listen(&server, 0).await;
+    for has_program_seat in [false, true] {
+        let options = RoomOptions {
+            has_program_seat,
+            ..Default::default()
+        };
+        let result = Seat::enter_room(
+            &address,
+            &gin,
+            Deck::Registered("standard".into()),
+            None,
+            None,
+            None,
+            options,
+        )
+        .await;
+        assert_eq!(result.err().unwrap(), UNSUPPORTED_GAME);
+    }
+    assert!(server.rooms.lock().await.is_empty());
+}
+
+#[test]
+fn family_endings_skip_disclosure_and_translate_all_visible_piles() {
+    let files = gin_files();
+    let game = Arc::new(Game::load(&files).unwrap());
+    for timeout in [false, true] {
+        let mut room = Room::new(
+            game.clone(),
+            Arc::new(files.clone()),
+            Manifest::new(&game),
+            None,
+            None,
+            true,
+            0,
+        )
+        .unwrap();
+        room.state = Some(State::new(game.clone(), 7, &["standard", "standard"]).unwrap());
+        if timeout {
+            room.meta.timeout = Some(Timeout {
+                winner: None,
+                reason: "time ran out".into(),
+                cutoff: String::new(),
+                comparison: String::new(),
+            });
+        } else {
+            room.meta.conceded_by = Some(0);
+        }
+        room.record_step(None, None);
+        assert_eq!(
+            room.record_bytes().unwrap_err(),
+            Status::UNSUPPORTED_MEDIA_TYPE
+        );
+        assert_eq!(
+            room.download(0, String::new(), true).unwrap_err(),
+            Status::UNSUPPORTED_MEDIA_TYPE
+        );
+        for (viewer, stream) in room.streams.iter().enumerate() {
+            let frame = stream.frames.last().unwrap();
+            assert!(frame.finished() && frame.post_game_reveal.is_none());
+            let view = &frame.observation.view;
+            assert!(view.players[1 - viewer].zones[0].cards.is_none());
+            let hand = view.players[viewer].zones[0].cards.as_ref().unwrap();
+            let melds = view.melds.as_ref().unwrap();
+            for card in melds
+                .melds
+                .iter()
+                .flat_map(|m| &m.cards)
+                .chain(&melds.deadwood)
+            {
+                assert!(hand.contains(card));
+            }
+            let discard = &view.table[1].cards.as_ref().unwrap()[0];
+            assert_eq!(discard.handle.0, hand.len() as u32 + 1);
+        }
+    }
+}
+
+pub(super) fn beta_files() -> Vec<(String, String)> {
     let mut files = one_piece_test_files().unwrap();
     let standard = files
         .iter()
@@ -4523,6 +4779,12 @@ fn a_beta_only_referee_keeps_just_the_beta_formats() {
         "formats/double-test-2026-11-27.json".into(),
         beta.to_string(),
     ));
+    files
+}
+
+#[tokio::test]
+async fn the_catalog_and_records_reject_the_other_channel_in_both_directions() {
+    let files = beta_files();
     let all = Server::from_catalogs_where([files.clone()], false).unwrap();
     assert!(all.catalogs.len() > 1);
     let only = Server::from_catalogs_where([files], true).unwrap();
@@ -4532,6 +4794,30 @@ fn a_beta_only_referee_keeps_just_the_beta_formats() {
         .map(|c| Manifest::new(&c.game).format)
         .collect();
     assert_eq!(formats, [Some("double-test-2026-11-27".to_owned())]);
+    let main = &all.catalogs[0].game;
+    let beta = &only.catalogs[0].game;
+    assert!(all.matching_game(&Manifest::new(beta)).is_none());
+    assert!(only.matching_game(&Manifest::new(main)).is_none());
+    for (server, records) in [(all, Records::Beta), (only, Records::Main)] {
+        let error = server
+            .loopback_test()
+            .postgres_records("", None, records)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("records channel"));
+    }
+    for version in ["0.1.2-beta.1", "0.1.1+cards.1.1.0-beta.1"] {
+        let mut files = beta_files();
+        let text = &mut files
+            .iter_mut()
+            .find(|(p, _)| p == "manifest.json")
+            .unwrap()
+            .1;
+        *text = text.replace("0.1.1", version);
+        assert!(Server::from_catalogs([files.clone()]).is_err());
+        assert!(Server::from_catalogs_where([files], true).is_ok());
+    }
     // Nothing in a beta format: nothing to host.
     assert!(Server::from_catalogs_where([one_piece_test_files().unwrap()], true).is_err());
 }
@@ -4825,4 +5111,778 @@ async fn chat_binds_seats_and_accounts_without_advancing_play() {
         }
     }
     task.abort();
+}
+
+mod rewind_tests {
+    use super::*;
+    use RewindAction::*;
+
+    async fn practice() -> (Server, [Seat; 2], State) {
+        practice_room(false).await
+    }
+    async fn practice_room(program: bool) -> (Server, [Seat; 2], State) {
+        let server = Server::public_packs().unwrap().loopback_test();
+        let (addr, _) = listen(&server, 0).await;
+        let game = server.game("onepiece-ruleset").unwrap();
+        let enter = |code: Option<String>| {
+            let host = code.is_none();
+            Seat::enter_room(
+                &addr,
+                game,
+                Deck::Registered("test-red".into()),
+                code,
+                (program && !host).then(|| Program {
+                    program_name: "random".into(),
+                    level: "rookie".into(),
+                }),
+                None,
+                RoomOptions {
+                    rewind: true,
+                    has_program_seat: program && host,
+                    ..Default::default()
+                },
+            )
+        };
+        let host = enter(None).await.unwrap();
+        let invite = host.code().to_owned();
+        assert!(
+            Seat::room_preview(&addr, &invite, None)
+                .await
+                .unwrap()
+                .rewind
+        );
+        // A legacy join cannot consume the invitation.
+        assert!(
+            Seat::enter(&addr, game, "test-red".into(), Some(invite.clone()))
+                .await
+                .is_err()
+        );
+        let guest = enter(Some(invite.clone())).await.unwrap();
+        let generation = host.status().await.unwrap().generation;
+        assert!(host.ready(generation).await.unwrap().rewind);
+        guest.ready(generation).await.unwrap();
+        let seats = [host, guest];
+        for _ in 0..12 {
+            let state = server.rooms.lock().await[&invite].state.clone().unwrap();
+            let seat = &seats[state.decision_maker().unwrap()];
+            let pos = seat.read().await.unwrap().unwrap();
+            let choices = &pos.observation.view.legal_choices;
+            let c = choices
+                .iter()
+                .find(|c| {
+                    matches!(
+                        c,
+                        Choice::Seat { seat: 0 }
+                            | Choice::Answer { yes: false }
+                            | Choice::Attach { .. }
+                    )
+                })
+                .copied()
+                .unwrap_or(Choice::EndPhase);
+            seat.choose(pos.revision, c).await.unwrap();
+            if matches!(c, Choice::Attach { .. }) {
+                assert_eq!(seat.number(), 0);
+                return (server, seats, state);
+            }
+        }
+        panic!("no public move")
+    }
+    fn ask(r: &Room) -> RewindAction {
+        let v = r.rewind_view(0).unwrap();
+        Ask {
+            revision: v.revision,
+            target_revision: *v.timeline.last().unwrap(),
+        }
+    }
+    fn allow(r: &Room) -> RewindAction {
+        Accept {
+            reason: None,
+            request: r.rewind_view(1).unwrap().pending.unwrap().request,
+        }
+    }
+    fn attach(r: &mut Room, now: u64) {
+        let frame = r.streams[0].frames.last().unwrap();
+        let choice = *frame
+            .observation
+            .view
+            .legal_choices
+            .iter()
+            .find(|c| matches!(c, Choice::Attach { .. }))
+            .unwrap();
+        let command = Command {
+            id: 1000 + now,
+            revision: frame.revision,
+            decision: Decision::Choose(choice),
+        };
+        r.play(0, command, now, None).unwrap();
+    }
+    fn contact(r: &mut Room, now: u64) {
+        for seat in 0..2 {
+            r.meta.clock.contact(seat, now, Some(0));
+        }
+        r.advance(now).unwrap();
+    }
+
+    #[tokio::test]
+    async fn two_clients_request_approve_replay_and_rebuild() {
+        let (server, [a, b], before) = practice().await;
+        let played = a.read().await.unwrap().unwrap();
+        let v = a.status().await.unwrap().take_back.unwrap();
+        let op = Ask {
+            revision: v.revision,
+            target_revision: *v.timeline.last().unwrap(),
+        };
+        let sent = a
+            .rewind(op.clone(), None)
+            .await
+            .unwrap()
+            .take_back
+            .unwrap()
+            .pending
+            .unwrap();
+        assert!(sent.mine);
+        assert!(a.rewind(op, None).await.is_err());
+        let incoming = b
+            .status()
+            .await
+            .unwrap()
+            .take_back
+            .unwrap()
+            .pending
+            .unwrap();
+        assert!(!incoming.mine);
+        let approve = Accept {
+            reason: None,
+            request: incoming.request,
+        };
+        assert!(a.rewind(approve.clone(), None).await.is_err());
+        assert!(
+            b.rewind(
+                Accept {
+                    reason: None,
+                    request: "wrong".into()
+                },
+                None
+            )
+            .await
+            .is_err()
+        );
+        let (one, two) = tokio::join!(b.rewind(approve.clone(), None), b.rewind(approve, None));
+        assert_ne!(one.is_ok(), two.is_ok());
+        let restored = a.read().await.unwrap().unwrap();
+        assert!(restored.revision > played.revision);
+        assert!(a.concede(played.revision).await.is_err());
+        assert!(a.status().await.unwrap().take_back.unwrap().remaining == Some(1));
+        for seat in [&a, &b] {
+            let status = seat.status().await.unwrap();
+            assert_eq!(
+                status.match_log.unwrap().last().unwrap().text,
+                "Rewind accepted. Returned to the agreed position."
+            );
+        }
+        let room = server.rooms.lock().await[a.code()].clone();
+        assert_eq!(room.state.as_ref(), Some(&before));
+        assert_eq!(room.rewound(), 1);
+        let mut rebuilt = room.clone();
+        rebuilt.meta.private_revision = 0;
+        rebuilt.streams = Default::default();
+        rebuilt.deal(before.seed()).unwrap();
+        let mut receipts = room
+            .streams
+            .iter()
+            .enumerate()
+            .flat_map(|(seat, s)| s.receipts.values().map(move |r| (seat, r)))
+            .collect::<Vec<_>>();
+        receipts.sort_by_key(|(_, r)| r.private_revision);
+        for (seat, r) in receipts {
+            rebuilt.play(seat, r.command, 0, None).unwrap();
+            rebuilt.replay_amendment(&room.meta).unwrap();
+        }
+        assert_eq!(rebuilt.meta.private_revision, room.meta.private_revision);
+        assert_eq!(rebuilt.state, room.state);
+        for i in 0..2 {
+            assert_eq!(rebuilt.streams[i].frames, room.streams[i].frames);
+            assert_eq!(rebuilt.streams[i].lines, room.streams[i].lines);
+        }
+        a.concede(restored.revision).await.unwrap();
+        let rooms = server.rooms.lock().await;
+        let r = &rooms[a.code()];
+        assert!(r.rewind_view(0).is_none());
+        for i in 0..2 {
+            let bytes = r.download(i, "now".into(), false).unwrap();
+            let replay = download::Replay::open(bytes.as_bytes()).unwrap();
+            assert_eq!(replay.details.board["rewound"], 1);
+            assert!(
+                replay
+                    .match_log(i)
+                    .unwrap()
+                    .unwrap()
+                    .iter()
+                    .any(|l| l.text.contains("Rewind accepted"))
+            );
+            assert!(replay.frame(0, 1 - i).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_rooms_reject_forgery_and_replacement_invalidates_prompts() {
+        let (server, [a, mut b], _) = practice().await;
+        let mut plain = server.rooms.lock().await[a.code()].clone();
+        let forged = ask(&plain);
+        plain.meta.rewind = false;
+        assert!(plain.rewind_view(0).is_none());
+        assert!(
+            plain
+                .rewind_act(0, forged.clone(), plain.meta.clock.now())
+                .is_err()
+        );
+        let status = a.rewind(forged, None).await.unwrap();
+        let request = status.take_back.unwrap().pending.unwrap().request;
+        b.replace_session().await.unwrap();
+        assert!(
+            b.status()
+                .await
+                .unwrap()
+                .take_back
+                .unwrap()
+                .pending
+                .is_none()
+        );
+        assert!(
+            b.rewind(
+                Accept {
+                    reason: None,
+                    request
+                },
+                None
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(server.rooms.lock().await[a.code()].rewound(), 0);
+    }
+
+    #[tokio::test]
+    async fn limits_pause_expiry_mute_and_stale_controls() {
+        let (server, [a, _], _) = practice().await;
+        let mut r = server.rooms.lock().await[a.code()].clone();
+        let now = r.meta.clock.now();
+        let v = r.rewind_view(0).unwrap();
+        for (revision, target_revision) in [
+            (v.revision, 0),
+            (v.revision, v.revision),
+            (v.revision - 1, v.timeline[0]),
+        ] {
+            assert!(
+                r.rewind_act(
+                    0,
+                    Ask {
+                        revision,
+                        target_revision
+                    },
+                    now
+                )
+                .is_err()
+            );
+        }
+        assert!(a.frame(0).await.is_err());
+        let op = ask(&r);
+        r.rewind_act(0, op.clone(), now).unwrap();
+        assert!(r.rewind_act(1, op.clone(), now).is_err());
+        let approval = allow(&r);
+        let Accept { request, .. } = approval.clone() else {
+            panic!()
+        };
+        let original = r.meta.clock.view.clone();
+        let mut expired = r.clone();
+        contact(&mut expired, now + 29_999);
+        assert_eq!(expired.meta.clock.view, original);
+        assert!(original.paused);
+        contact(&mut expired, now + 30_200);
+        assert!(!expired.proposal_open());
+        assert_eq!(
+            expired.meta.clock.view.elapsed_ms,
+            original.elapsed_ms + 200
+        );
+        assert!(
+            expired
+                .rewind_act(1, approval.clone(), now + 30_200)
+                .is_err()
+        );
+        let frame = r.streams[0].frames.last().unwrap();
+        let cmd = Command {
+            id: 9898,
+            revision: frame.revision,
+            decision: Decision::Choose(frame.observation.view.legal_choices[0]),
+        };
+        assert!(r.play(0, cmd, now, None).is_err());
+        let mut muted = r.clone();
+        muted
+            .rewind_act(
+                1,
+                Mute {
+                    request: request.clone(),
+                },
+                now,
+            )
+            .unwrap();
+        contact(&mut muted, now + 60_000);
+        let lines = muted.streams[1].lines.clone();
+        muted.rewind_act(0, op.clone(), now + 60_000).unwrap();
+        assert!(!muted.proposal_open());
+        assert_eq!(muted.streams[1].lines, lines);
+        r.rewind_act(
+            1,
+            Decline {
+                request,
+                reason: None,
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(r.rewind_view(0).unwrap().remaining, Some(2));
+        assert!(r.status(1).rewind_events.is_empty());
+        assert!(r.rewind_act(0, op.clone(), now + 1).is_err());
+        contact(&mut r, now + 60_000);
+        r.rewind_act(0, op.clone(), now + 60_000).unwrap();
+        assert!(r.rewind_act(1, approval, now + 60_000).is_err());
+        contact(&mut r, now + 62_000);
+        let elapsed = r.meta.clock.view.elapsed_ms;
+        r.rewind_act(1, allow(&r), now + 62_000).unwrap();
+        assert_eq!(r.meta.clock.view.elapsed_ms, elapsed);
+        assert!(!r.meta.clock.view.paused);
+        assert_eq!(r.rewind_view(1).unwrap().remaining, Some(1));
+        attach(&mut r, now + 64_000);
+        contact(&mut r, now + 120_000);
+        assert!(r.rewind_act(0, op, now + 120_000).is_err());
+        r.rewind_act(0, ask(&r), now + 120_000).unwrap();
+        r.rewind_act(1, allow(&r), now + 120_000).unwrap();
+        attach(&mut r, now + 122_000);
+        contact(&mut r, now + 180_000);
+        assert_eq!(r.rewind_view(0).unwrap().remaining, Some(0));
+        assert!(r.rewind_act(0, ask(&r), now + 180_000).is_err());
+    }
+
+    #[tokio::test]
+    async fn both_seats_preview_and_restore_across_opponent_turns_and_draws() {
+        let (server, seats, prior) = practice().await;
+        let target = *seats[0]
+            .status()
+            .await
+            .unwrap()
+            .take_back
+            .unwrap()
+            .timeline
+            .last()
+            .unwrap();
+        let original = seats[0].frame(target).await.unwrap();
+        for _ in 0..6 {
+            let state = server.rooms.lock().await[seats[0].code()]
+                .state
+                .clone()
+                .unwrap();
+            let seat = &seats[state.decision_maker().unwrap()];
+            let p = seat.read().await.unwrap().unwrap();
+            seat.choose(p.revision, Choice::EndPhase).await.unwrap();
+        }
+        let current = seats[0].status().await.unwrap().take_back.unwrap();
+        assert!(current.timeline.len() > 4);
+        assert!(
+            prior.turn()
+                < server.rooms.lock().await[seats[0].code()]
+                    .state
+                    .as_ref()
+                    .unwrap()
+                    .turn()
+        );
+        let proposal = Ask {
+            revision: current.revision,
+            target_revision: target,
+        };
+        seats[0].rewind(proposal, None).await.unwrap();
+        let status = seats[1].status().await.unwrap();
+        assert!(status.clock.paused);
+        let incoming = status.take_back.unwrap().pending.unwrap();
+        assert!(incoming.description.contains("moves"));
+        let preview = seats[1].frame(incoming.target_revision).await.unwrap();
+        assert_eq!(preview.observation.view.viewer, 1);
+        assert_eq!(preview.observation.decks[0], None);
+        assert_eq!(
+            preview.observation.view.turn,
+            original.observation.view.turn
+        );
+        seats[1]
+            .rewind(
+                Accept {
+                    request: incoming.request,
+                    reason: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let room = server.rooms.lock().await[seats[0].code()].clone();
+        assert_eq!(room.state.as_ref(), Some(&prior));
+        assert!(!room.previewable(0, current.revision));
+        assert_eq!(room.rewound(), 1);
+        assert!(
+            room.rewind_view(0)
+                .unwrap()
+                .timeline
+                .iter()
+                .all(|&v| v < target)
+        );
+    }
+
+    #[tokio::test]
+    async fn program_must_answer_with_reason_and_v2_rebuilds_the_full_branch() {
+        let (server, [a, b], prior) = practice_room(true).await;
+        let previous = b.read().await.unwrap().unwrap();
+        assert!(b.status().await.unwrap().rewind_events.is_empty());
+        let op = ask(&server.rooms.lock().await[a.code()]);
+        a.rewind(op, None).await.unwrap();
+        let event = b
+            .status()
+            .await
+            .unwrap()
+            .take_back
+            .unwrap()
+            .pending
+            .unwrap();
+        let request = event.request;
+        assert_eq!(
+            b.frame(event.target_revision)
+                .await
+                .unwrap()
+                .observation
+                .view
+                .viewer,
+            1
+        );
+        for reason in [None, Some(" ".into()), Some("X".repeat(121))] {
+            assert!(
+                b.rewind(
+                    Accept {
+                        request: request.clone(),
+                        reason
+                    },
+                    None
+                )
+                .await
+                .is_err()
+            );
+        }
+        let result = b
+            .rewind(
+                Accept {
+                    request,
+                    reason: Some("Practice allowed.".into()),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let restored = b.read().await.unwrap().unwrap();
+        assert_eq!(
+            result.rewind_events,
+            vec![RewindEvent {
+                requested_by: 0,
+                from_revision: previous.revision,
+                target_revision: event.target_revision,
+                to_revision: restored.revision,
+            }]
+        );
+        assert_eq!(restored.revision, previous.revision + 1);
+        assert_eq!(restored.observation.view.viewer, b.number());
+        assert_eq!(restored.observation.decks[0], None);
+        assert_eq!(restored.reveals, previous.reveals);
+        assert_eq!(b.frame(restored.revision).await.unwrap(), restored);
+        assert!(b.concede(previous.revision).await.is_err());
+        assert!(
+            result
+                .match_log
+                .unwrap()
+                .last()
+                .unwrap()
+                .text
+                .contains("Practice allowed.")
+        );
+        a.concede(a.read().await.unwrap().unwrap().revision)
+            .await
+            .unwrap();
+        assert_eq!(
+            b.status().await.unwrap().rewind_events,
+            result.rewind_events
+        );
+        let room = server.rooms.lock().await[a.code()].clone();
+        let mut record: PostGameRecord =
+            serde_json::from_slice(&room.record_bytes().unwrap()).unwrap();
+        assert_eq!(record.version, 2);
+        let replay = record.rebuild(&room.files).unwrap();
+        assert_eq!(replay.state(replay.steps()).unwrap(), prior);
+        assert_ne!(replay.state(replay.steps() - 1).unwrap(), prior);
+        let file = room.download(0, "now".into(), true).unwrap();
+        let full = download::Replay::open(file.as_bytes()).unwrap();
+        assert_eq!(full.steps(), replay.steps());
+        assert!(full.both_sides());
+        record.result["restorations"][0]["step"] = serde_json::json!(0);
+        assert!(record.rebuild(&room.files).is_err());
+    }
+
+    #[tokio::test]
+    async fn omitted_limit_defaults_to_two_and_null_keeps_playing_past_five() {
+        let (server, [a, _], _) = practice().await;
+        let mut r = server.rooms.lock().await[a.code()].clone();
+        assert_eq!(r.meta.rewind_limit, Some(2));
+        let mut payload = serde_json::json!({"action":"enter","rewind":true,"manifest": r.meta.manifest,
+            "code":null,"deck":"test-red","program":null});
+        let limit = |v: &serde_json::Value| {
+            let Request::Enter { rewind_limit, .. } = serde_json::from_value(v.clone()).unwrap()
+            else {
+                panic!()
+            };
+            rewind_limit
+        };
+        assert_eq!(limit(&payload), Some(2));
+        payload["rewind_limit"] = serde_json::Value::Null;
+        assert_eq!(limit(&payload), None);
+        r.meta.rewind_limit = None;
+        let now = r.meta.clock.now();
+        for n in 0..6 {
+            let t = now + 60_000 * n;
+            contact(&mut r, t);
+            r.rewind_act(0, ask(&r), t).unwrap();
+            r.rewind_act(1, allow(&r), t).unwrap();
+            assert_eq!(r.rewind_view(0).unwrap().remaining, None);
+            attach(&mut r, t + 1);
+        }
+        assert_eq!(r.rewound(), 6);
+        let saved: Meta = serde_json::from_slice(&json(&r.meta).unwrap()).unwrap();
+        let mut rebuilt = r.clone();
+        rebuilt.meta.private_revision = 0;
+        rebuilt.streams = Default::default();
+        rebuilt.deal(r.state.as_ref().unwrap().seed()).unwrap();
+        let mut commands = r
+            .streams
+            .iter()
+            .enumerate()
+            .flat_map(|(seat, s)| s.receipts.values().map(move |c| (seat, c)))
+            .collect::<Vec<_>>();
+        commands.sort_by_key(|(_, c)| c.private_revision);
+        for (seat, c) in commands {
+            rebuilt.play(seat, c.command, 0, None).unwrap();
+            rebuilt.replay_amendment(&saved).unwrap();
+        }
+        assert_eq!(rebuilt.state, r.state);
+        assert_eq!(rebuilt.rewound(), 6);
+        for viewer in 0..2 {
+            let events = rebuilt.status(viewer).rewind_events;
+            assert_eq!(events.len(), 6);
+            assert_eq!(events, r.status(viewer).rewind_events);
+            assert!(
+                events
+                    .windows(2)
+                    .all(|pair| pair[0].to_revision < pair[1].to_revision)
+            );
+            assert!(rebuilt.previewable(viewer, events[0].to_revision));
+            assert!(
+                !rebuilt
+                    .rewind_view(viewer)
+                    .unwrap()
+                    .timeline
+                    .contains(&events[0].to_revision)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn program_can_decline_without_an_event_and_keeps_public_knowledge_after_a_restore() {
+        let (server, [a, _], _) = practice_room(true).await;
+        let mut room = server.rooms.lock().await[a.code()].clone();
+        let t = room.meta.clock.now();
+        // Simulate a public reveal already delivered to the program.
+        // A restore must preserve this evidence even if the card is now hidden.
+        let frame = room.streams[1].frames.last_mut().unwrap();
+        let mut prior: Position = serde_json::from_slice(&json(frame.as_ref()).unwrap()).unwrap();
+        prior.reveals.push((0, "example".into()));
+        *frame = Arc::new(prior);
+        let from = frame.revision;
+        room.rewind_act(0, ask(&room), t).unwrap();
+        let request = room.rewind_view(1).unwrap().pending.unwrap().request;
+        room.rewind_act(
+            1,
+            Decline {
+                request,
+                reason: Some("I cannot resume this decision.".into()),
+            },
+            t,
+        )
+        .unwrap();
+        assert!(room.status(1).rewind_events.is_empty());
+        assert_eq!(room.rewound(), 0);
+        contact(&mut room, t + 60_000);
+        room.rewind_act(0, ask(&room), t + 60_000).unwrap();
+        let request = room.rewind_view(1).unwrap().pending.unwrap().request;
+        room.rewind_act(
+            1,
+            Accept {
+                request,
+                reason: Some("Ready to resume.".into()),
+            },
+            t + 60_000,
+        )
+        .unwrap();
+        let stream = &room.streams[1];
+        assert_eq!(stream.rewind_events.len(), 1);
+        assert_eq!(stream.rewind_events[0].from_revision, from);
+        assert_eq!(
+            stream.frames.last().unwrap().reveals,
+            vec![(0, "example".to_owned())]
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh --rollout"]
+async fn release_rollout() {
+    use std::env::var;
+    let Ok(dir) = var("TCGGYM_ROLLOUT_TEST") else {
+        return;
+    };
+    assert!(dir.starts_with("/tmp/tcggym-pg."));
+    let sql = |query: &str| {
+        let out = std::process::Command::new(var("TCGGYM_ROLLOUT_PSQL").unwrap())
+            .args([
+                "-X",
+                "-qAt",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-h",
+                &dir,
+                "-p",
+                &var("TCGGYM_ROLLOUT_PORT").unwrap(),
+                "-d",
+                "postgres",
+                "-U",
+                "postgres",
+                "-c",
+                query,
+            ])
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).to_string());
+        }
+        Ok(String::from_utf8(out.stdout).unwrap().trim().to_owned())
+    };
+    assert_eq!(sql("select test_only from game.referee").unwrap(), "t");
+    sql(
+        "select game.prepare_release(1),game.prepare_release(2),game.prepare_release(3);
+         update game.deployments set machine=lpad(slot::text,14,'0')",
+    )
+    .unwrap();
+    let open = |slot| {
+        open_postgres(
+            Server::public_packs()
+                .unwrap()
+                .loopback_test()
+                .with_release(slot, format!("{slot:014}"))
+                .unwrap(),
+        )
+    };
+    let a = open(1).await.unwrap();
+    assert!(open(1).await.is_err());
+    assert!(!a.pulse().await.unwrap());
+    assert!(sql("select game.promote(0,2)").is_err());
+    sql("select game.promote(0,1)").unwrap();
+    let (addr, task) = listen(&a, 0).await;
+    let b = open(2).await.unwrap();
+    assert!(!b.pulse().await.unwrap());
+    let game = a.game("onepiece-ruleset").unwrap();
+    let host = Seat::enter(&addr, game, "test-red".into(), None)
+        .await
+        .unwrap();
+    assert!(sql("select game.promote(1,2)").is_err());
+    let guest = Seat::enter(&addr, game, "test-green".into(), Some(host.code().into()))
+        .await
+        .unwrap();
+    let g = host.status().await.unwrap().generation;
+    host.ready(g).await.unwrap();
+    guest.ready(g).await.unwrap();
+    let before = wire(&host).await;
+    sql("select game.promote(1,2)").unwrap();
+    assert_eq!(before, wire(&host).await);
+    assert_eq!(
+        a.destination(br#"{"action":"program_invites"}"#)
+            .await
+            .unwrap()
+            .unwrap(),
+        "00000000000002"
+    );
+    let read = serde_json::to_vec(&Request::Read {
+        key: host.admission.key.clone(),
+    })
+    .unwrap();
+    assert_eq!(
+        b.destination(&read).await.unwrap().unwrap(),
+        "00000000000001"
+    );
+    let (baddr, btask) = listen(&b, 0).await;
+    let mut bp = pair(&baddr, game, ["test-green", "test-red"]).await;
+    let c = open(3).await.unwrap();
+    assert!(!c.pulse().await.unwrap());
+    sql("select game.promote(2,3); select game.promote(3,1)").unwrap();
+    assert_eq!(
+        sql("select draining_since is null from game.deployments where slot=1").unwrap(),
+        "t"
+    );
+    sql("select game.promote(1,3);update game.deployments set draining_since=now()-interval '25 hours' where slot=1").unwrap();
+    assert!(!a.pulse().await.unwrap());
+    assert_eq!(before, wire(&host).await);
+    assert_eq!(
+        sql("select count(*) from game.matches where finished_at is null").unwrap(),
+        "2"
+    );
+    sql("begin; alter table game.matches disable trigger check_room; update game.matches set started_at=now()-interval '25 hours' where slot=1; alter table game.matches enable trigger check_room; commit").unwrap();
+    assert!(!a.pulse().await.unwrap());
+    assert_eq!(
+        sql("select result->>'comparison' from game.matches where slot=1").unwrap(),
+        "No result"
+    );
+    assert!(a.pulse().await.unwrap());
+    assert!(sql("select game.promote(3,1)").is_err());
+    assert_eq!(sql("select count(*) from game.summaries").unwrap(), "1");
+    let (caddr, ctask) = listen(&c, 0).await;
+    let response = host
+        .client
+        .post(format!("http://{caddr}{PATH}"))
+        .header("Content-Type", "application/json")
+        .body(read)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), Status::OK);
+    assert!(
+        serde_json::from_slice::<Position>(&response.bytes().await.unwrap())
+            .unwrap()
+            .timeout
+            .unwrap()
+            .winner
+            .is_none()
+    );
+    bp[0].concede(0).await.unwrap();
+    assert_eq!(sql("select count(*) from game.summaries").unwrap(), "2");
+    // While B drains, C serves the finished seat. A device transfer on C
+    // must still revoke the old token if placement rolls back to B.
+    let former = bp[0].admission.key.clone();
+    bp[0].endpoint = format!("http://{caddr}{PATH}");
+    bp[0].replace_session().await.unwrap();
+    sql("select game.promote(3,2)").unwrap();
+    bp[0].endpoint = format!("http://{baddr}{PATH}");
+    let stale = serde_json::to_vec(&Request::Read { key: former }).unwrap();
+    assert_eq!(post(&bp[0], stale).await.status(), Status::FORBIDDEN);
+    assert!(bp[0].read().await.unwrap().is_some());
+    task.abort();
+    btask.abort();
+    ctask.abort();
 }

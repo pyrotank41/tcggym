@@ -1,3 +1,4 @@
+import { includedGames } from "../lib/games.ts";
 import { disarm } from "../lib/recovery.ts";
 import { forgetClock } from "../lib/matchTimer.ts";
 import { createStore } from "zustand/vanilla";
@@ -7,7 +8,7 @@ export const privatePackId = (pack: PrivatePackListing) => pack.pack_id ?? pack.
 
 export function isPrivatePack(packs: PrivatePackListing[], id: string) {
   // The desktop resolves built-in games first, even if a folder claims the same ID.
-  return id !== "onepiece-ruleset" && id !== "gin-rummy" && packs.some(p => privatePackId(p) === id);
+  return !includedGames.some(g => g.id === id) && packs.some(p => privatePackId(p) === id);
 }
 
 export interface LibraryState {
@@ -22,6 +23,7 @@ export interface LibraryState {
   load(source: PackSource): Promise<PackInfo | null>;
   select(pack: PackInfo): void;
   loadIncluded(): Promise<PackInfo | null>;
+  refreshIncluded(): Promise<PackInfo | null>;
   loadFolder(path: string): Promise<PackInfo | null>;
   loadPrivate(name: string): Promise<PackInfo | null>;
   refresh(): Promise<void>;
@@ -55,6 +57,16 @@ export function createLibraryStore(client: EngineClient) {
       load,
       select: (pack) => set({ pack, error: null }),
       loadIncluded: () => load({ kind: "onepiece" }),
+      async refreshIncluded() {
+        const selected = get().pack;
+        set(s => ({ gameRevision: s.gameRevision + 1 }));
+        if (!selected || !includedGames.some(g => g.feed && g.id === selected.pack_id)) return null;
+        const pack = await client.loadPack({ kind: "onepiece" });
+        // A check can finish after the player has opened a different game.
+        if (get().pack !== selected || get().loading) return null;
+        set({ pack, error: null });
+        return pack;
+      },
       loadFolder: (path) => load({ kind: "folder", path }),
       loadPrivate: (name) => load({ kind: "private", name }),
       async refresh() {

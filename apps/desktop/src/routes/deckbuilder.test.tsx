@@ -29,7 +29,105 @@ async function openNewDeck() {
   await userEvent.click(await screen.findByRole("button", { name: "New deck" }));
 }
 
-describe("two-pane deck builder", () => {
+class Seasonal extends Leaders {
+  override async loadPack(source: PackSource) {
+    const pack = await super.loadPack(source);
+    const common = { effective_on: "2021-04-01", version: "1" };
+    return { ...pack, cards: [...cards, card("R-3", { name: "Red Three", preview: true }),
+      card("R-4", { name: "Red Four" }), card("R-5", { name: "Red Five" })],
+      formats: [
+        { ...common, id: "standard-2021-04-01", name: "Spring", banned: ["R-1", "LEAD-B"],
+          block_errors: { "R-2": "Red Two rotated out of Spring.", "R-3": "Red Three is not released yet." } },
+        { ...common, id: "extra-2021-04-01", name: "Summer", banned: [], allow_preview: true },
+      ] };
+  }
+  override async hubRules() { return { ...rules, base_banned: ["R-4"] }; }
+}
+
+async function openSeasonal() {
+  renderApp({ client: new Seasonal() });
+  await enterTestGame();
+  await userEvent.click(screen.getByRole("link", { name: "Decks" }));
+  await userEvent.click(await screen.findByRole("button", { name: "New deck" }));
+  const pool = within(screen.getByRole("list", { name: "Card pool" }));
+  const filter = screen.getByRole("checkbox", { name: "Only cards for this format" });
+  const search = screen.getByRole("searchbox", { name: "Search cards" });
+  return { pool, filter, search };
+}
+
+describe("deck builder", () => {
+  it("limits the pool by default, includes search matches with reasons and never adds illegal cards", async () => {
+    const { pool, filter, search } = await openSeasonal();
+    expect(filter).toBeChecked();
+    expect(pool.queryByText("Not in Spring")).toBeNull();
+    expect(pool.getAllByRole("button")).toHaveLength(1);
+    await userEvent.type(search, "Blue");
+    const blue = await pool.findByRole("button", { name: /Blue Captain.*Not in Spring/ });
+    await userEvent.click(blue);
+    expect(screen.getByText("Blue Captain is banned in this format.")).toBeVisible();
+    await userEvent.clear(search);
+    await userEvent.click(pool.getByRole("button", { name: /^Choose Red Captain/ }));
+    expect(pool.getAllByRole("button")).toHaveLength(1);
+    await userEvent.type(search, "   ");
+    expect(pool.getAllByRole("button")).toHaveLength(1);
+    await userEvent.type(search, "Red");
+    expect(await screen.findByText("5 cards · 4 outside this format")).toBeVisible();
+    expect(pool.getAllByText("Not in Spring")).toHaveLength(4);
+    const rotated = pool.getByRole("button", { name: /Red Two.*Not in Spring/ });
+    expect(rotated).toHaveClass("deck-card-outside");
+    expect(rotated).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(rotated);
+    expect(screen.getByText("Red Two rotated out of Spring.")).toBeVisible();
+    expect(screen.getByLabelText("0 of 4 cards")).toBeVisible();
+    await userEvent.clear(search);
+    expect(filter).toBeChecked();
+    expect(pool.getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("keeps the toggle off through format changes and distinguishes deck limits from format exclusions", async () => {
+    const { pool, filter } = await openSeasonal();
+    await userEvent.click(pool.getByRole("button", { name: /^Choose Red Captain/ }));
+    await userEvent.click(filter);
+    expect(screen.getByText("5 cards · 4 outside this format")).toBeVisible();
+    await userEvent.click(pool.getByRole("button", { name: /Red Three/ }));
+    expect(screen.getByText("Red Three is not released yet.")).toBeVisible();
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Format" }), "extra-2021-04-01");
+    expect(filter).not.toBeChecked();
+    expect(screen.getByText("5 cards · 1 outside this format")).toBeVisible();
+    expect(pool.getByText("Not in Summer")).toBeVisible();
+    await userEvent.click(filter);
+    expect(pool.queryByText("Not in Summer")).toBeNull();
+    const allowed = pool.getByRole("button", { name: /^Add Red Three/ });
+    await userEvent.click(allowed);
+    await userEvent.click(allowed);
+    expect(allowed).toHaveAttribute("aria-disabled", "true");
+    expect(allowed).not.toHaveClass("deck-card-outside");
+    expect(screen.getByLabelText("2 of 4 cards")).toBeVisible();
+  });
+
+  it("keeps the legality picker beside Back to decks and updates warnings without losing edits", async () => {
+    class Formats extends Leaders {
+      override async loadPack(source: PackSource) {
+        const formats = ["standard", "extra"].map(name => ({
+          id: name + "-2021-04-01", version: "1", effective_on: "2021-04-01", banned: name === "standard" ? ["R-1"] : [],
+        }));
+        return { ...(await super.loadPack(source)), formats };
+      }
+    }
+    renderApp({ client: new Formats() });
+    await enterTestGame();
+    await userEvent.click(screen.getByRole("link", { name: "Decks" }));
+    await userEvent.click(await screen.findByRole("button", { name: "New deck" }));
+    const format = screen.getByRole("combobox", { name: "Format" });
+    expect(format.closest(".deck-builder-bar")).toContainElement(screen.getByRole("button", { name: "Back to decks" }));
+    await userEvent.selectOptions(format, "extra-2021-04-01");
+    await userEvent.click(screen.getByRole("button", { name: /^Choose Red Captain/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Add Red One/ }));
+    await userEvent.selectOptions(format, "standard-2021-04-01");
+    expect(screen.getByRole("button", { name: /^Remove Red One/ })).toBeVisible();
+    expect(screen.getByText(/Red One.*banned|banned.*Red One/i)).toBeVisible();
+  });
+
   it("previews a touch context menu without removing a copy, but removes on mouse right-click", async () => {
     await openNewDeck();
     await userEvent.click(screen.getByRole("button", { name: /^Choose Red Captain/ }));

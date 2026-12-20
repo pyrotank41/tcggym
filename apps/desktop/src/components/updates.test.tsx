@@ -207,9 +207,9 @@ describe("Update pill on Home", () => {
   });
 
   it("checks game releases on launch and reports the signed change note", async () => {
-    const checkGames = vi.fn(async () => "New One Piece rules 0.2.0 · Updated bans");
+    const checkGames = vi.fn(async () => "New game rules 0.2.0 · Updated bans");
     renderApp({ platform: { updater: mockUpdater({ checkGames, check: async () => null }) } });
-    expect(await screen.findByText(/New One Piece rules 0.2.0/)).toBeVisible();
+    expect(await screen.findByText(/New game rules 0.2.0/)).toBeVisible();
     expect(checkGames).toHaveBeenCalledTimes(1);
   });
 
@@ -237,6 +237,24 @@ describe("Between-match updates", () => {
     const updater = mockUpdater();
     renderApp({ platform: { updater } });
     await waitFor(() => expect(updater.calls).toEqual([`check ${DEFAULT_UPDATE_SERVER}`, "download", "apply", "restart"]));
+  });
+
+  it("stages new cards on reconnect but waits until the player leaves the match to refresh", async () => {
+    const checkGames = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce("New card list 1.1.0");
+    const ui = renderApp({ platform: { updater: mockUpdater({ checkGames, check: async () => null }) } });
+    await enterTestGame();
+    await startTestMatch();
+    await screen.findByRole("region", { name: "Your hand" }, { timeout: 5000 });
+    const revision = ui.services.library.getState().gameRevision;
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    await waitFor(() => expect(ui.services.updates.getState().pendingGameRefresh).toBe(true));
+    await act(async () => { await ui.router.navigate({ to: "/" }); });
+    await screen.findByRole("button", { name: "Back to your game" });
+    expect(ui.services.library.getState().gameRevision).toBe(revision);
+    expect(screen.queryByText(/New card list/)).toBeNull();
+    await act(async () => { await ui.services.game.getState().leave(); });
+    expect(await screen.findByText(/New card list 1.1.0/)).toBeVisible();
+    expect(ui.services.library.getState().gameRevision).toBe(revision + 1);
   });
 
   it("defers a late startup offer while a match is open, even back on Home", async () => {

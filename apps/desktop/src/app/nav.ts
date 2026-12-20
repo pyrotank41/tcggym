@@ -52,5 +52,5 @@ export const PLAY_MODE_INFO: Record<PlayModeId, PlayModeInfo> = {
 
 /** Pages that belong to one game: the game page (every tab) and its play screens. */
 export function isGamePage(pathname: string): boolean {
-  return pathname === "/hub" || pathname.startsWith("/play/");
+  return pathname === "/room" || pathname === "/hub" || pathname.startsWith("/play/");
 }

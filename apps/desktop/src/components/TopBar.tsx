@@ -6,6 +6,8 @@ import { BOUNTY_PILL, gameBounty, pillValue } from "../lib/games.ts";
 import { initials } from "../stores/account.ts";
 import { ComingSoon } from "./ComingSoon.tsx";
 import { SignInSheet } from "./SignInSheet.tsx";
+import { RoomPill } from "./RoomPresence.tsx";
+import { onlineTable } from "../stores/room.ts";
 import { BrandMark } from "./BrandMark.tsx";
 
 export function Logo() {
@@ -81,14 +83,16 @@ export function UserCard() {
  */
 export function TopBar({ children }: { children?: ReactNode }) {
   const pathname = useRouterState({ select: (st) => st.location.pathname });
-  const gameOpen = useGame((st) => !!st.snapshot || !!st.handover);
+  const gameOpen = useGame((st) => !onlineTable(st) && (!!st.snapshot || !!st.handover));
   return <nav aria-label="Main" className="main-nav top-bar flex items-center">
     <Logo />
     <span className="beta-chip">Beta</span>
+    {pathname === "/" && <span className="home-notice">Unofficial; not affiliated with any card game publisher.</span>}
     {children}
     <div className="top-bar-end">
       {gameOpen && pathname !== "/game" && <Link to="/game" className="room-link back-to-game">Back to your game</Link>}
       <BountyPill />
+      <RoomPill />
       <UserCard />
     </div>
     <SignInHost />

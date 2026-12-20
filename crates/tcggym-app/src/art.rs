@@ -119,6 +119,7 @@ impl App {
     pub fn art_catalog(&self, selected: Option<&str>) -> Option<(String, String, Vec<String>)> {
         let game = selected.and_then(|id| self.packs.get(id)).filter(|(g,_)| g.manifest.art != "own-faces")
             .map(|(g,_)| &g.manifest.game);
+        if selected.is_some() && game.is_none() { return None; }
         let (id,(g,_)) = self.packs.iter()
             .filter(|(_, (g,_))| g.manifest.art != "own-faces" && game.is_none_or(|key| key == &g.manifest.game))
             .max_by_key(|(_, (g,_))| g.cards.len())?;

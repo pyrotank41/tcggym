@@ -8,12 +8,16 @@ use std::{
 use tcggym_engine::{Choice, Game, Observation, Rng};
 
 pub mod download;
+mod session;
+pub use session::*;
 #[cfg(feature = "host")]
 pub mod host;
 mod record;
 pub use record::{PostGameRecord, RecordReplay, RecordedCommand, for_format};
 
 const REQUEST_LIMIT: usize = 4096;
+// A whole menu can contain 32 lists. Only this authenticated write gets more space.
+const PROGRAM_DECK_LIMIT: usize = 64 * 1024;
 const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 /// Bearer tokens can only go to this HTTPS service or a native debug loopback session.
 pub const HOSTED_ADDRESS: &str = "https://tcggym-rooms.fly.dev";
@@ -22,7 +26,11 @@ pub const HOSTED_ADDRESS: &str = "https://tcggym-rooms.fly.dev";
 pub const BETA_ADDRESS: &str = "https://tcggym-rooms-beta.fly.dev";
 const PATH: &str = "/rooms/v2";
 const PROTOCOL: u8 = 2;
+pub const UNSUPPORTED_GAME: &str =
+    "This game doesn't support online rooms yet. You can play it on this computer.";
+pub const SESSION_UNSUPPORTED: &str = "Both players need to update TCGgym for sessions";
 const BAD: &str = "Invalid room server reply.";
+const NO_PREVIEW: &str = "This referee does not support room previews.";
 const OFFLINE: &str =
     "Can't reach online play right now. Check your connection. Offline play still works.";
 /// The desktop retries while it shows this message. Keep "in the queue" in it.
@@ -30,6 +38,7 @@ const OFFLINE: &str =
 pub const MISMATCH: &str = "Check that the game version, format, deck and move match the room.";
 /// The referee has no such room (404).
 pub const NO_ROOM: &str = "Room unavailable or expired.";
+pub const SEAT_REPLACED: &str = "Room access denied or seat replaced.";
 pub const QUEUED: &str = "Online play is busy right now. You're in the queue; we'll keep trying.";
 pub const BUSY: &str = "Online play is busy right now. Try again in a minute.";
 pub const TROUBLE: &str = "Online play is having trouble right now. Offline play still works.";
@@ -46,9 +55,59 @@ pub enum Deck {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    SessionCatalog {
+        pack: String,
+    },
+    EditSession {
+        key: Key,
+        generation: u64,
+        setup: SessionSetup,
+        deck: Deck,
+    },
+    SessionEnter {
+        requested_program: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        program_deck: Option<Deck>,
+        #[serde(default)]
+        rewind: bool,
+        #[serde(default = "default_rewind_limit")]
+        rewind_limit: Option<u8>,
+        timer: Option<Timer>,
+        manifest: Manifest,
+        deck: Deck,
+        code: Option<String>,
+        name: Option<String>,
+    },
+    SessionRead {
+        key: Key,
+        known: Option<i32>,
+    },
+    SessionAct {
+        key: Key,
+        change: SessionAction,
+    },
+    SessionClaim {
+        key: Key,
+        next: String,
+        manifest: Manifest,
+    },
+    StayLobby {
+        key: Key,
+    },
+    LeaveLobby {
+        key: Key,
+    },
     Programs,
     OnlinePrograms,
     ProgramInvites,
+    ProgramDecks {
+        program: String,
+        manifest: Manifest,
+    },
+    SetProgramDecks {
+        manifest: Manifest,
+        decks: Vec<ProgramDeck>,
+    },
     SetInviteStatus {
         code: String,
         #[serde(deserialize_with = "read_invite_status")]
@@ -60,6 +119,13 @@ enum Request {
     },
     CancelInvite {
         key: Key,
+    },
+    RoomPreview {
+        code: String,
+    },
+    RewindAct {
+        key: Key,
+        op: RewindAction,
     },
     RoomManifest {
         code: String,
@@ -80,6 +146,10 @@ enum Request {
         revision: u64,
     },
     Enter {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rewind: bool,
+        #[serde(default = "default_rewind_limit", skip_serializing_if = "rewind_off")]
+        rewind_limit: Option<u8>,
         // Only the creator of a named invitation reports the app version.
         // Manifest.engine identifies compatible rules across multiple releases.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,6 +260,16 @@ pub struct ClockView {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProgramInvite {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_deck: Option<Deck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer: Option<Timer>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewind: bool,
+    #[serde(default = "disabled_rewind_limit", skip_serializing_if = "rewind_off")]
+    pub rewind_limit: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite_status: Option<InviteStatus>,
     pub code: String,
@@ -351,6 +431,72 @@ pub enum UpdateComponent {
     Rules,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RewindAction {
+    Ask {
+        revision: u64,
+        target_revision: u64,
+    },
+    Accept {
+        request: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    Decline {
+        request: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    Cancel {
+        request: String,
+    },
+    Mute {
+        request: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RewindView {
+    pub revision: u64,
+    /// Distinct positions previously delivered to this seat on the current branch.
+    pub timeline: Vec<u64>,
+    pub pending: Option<RewindPrompt>,
+    pub remaining: Option<u8>,
+    pub cooldown_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RewindEvent {
+    /// Seat that proposed the change. All three revisions belong to the reader.
+    pub requested_by: usize,
+    /// Last live position before acceptance.
+    pub from_revision: u64,
+    /// Historical position selected on this seat's timeline.
+    pub target_revision: u64,
+    /// New live position immediately after acceptance.
+    pub to_revision: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RewindPrompt {
+    pub request: String,
+    pub mine: bool,
+    pub target_revision: u64,
+    pub left_ms: u64,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RoomPreview {
+    pub manifest: Manifest,
+    pub rewind: bool,
+    #[serde(default = "disabled_rewind_limit")]
+    pub rewind_limit: Option<u8>,
+    // Older referees disclose the clock only to a joined seat.
+    pub timer: Option<Timer>,
+}
+
 /// A sentence on the recipient's timeline. No card handles or raw choices.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MatchLine {
@@ -361,6 +507,25 @@ pub struct MatchLine {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoomStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_deck: Option<Deck>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewind: bool,
+    #[serde(default = "disabled_rewind_limit")]
+    pub rewind_limit: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_back: Option<RewindView>,
+    /// Chronological, seat-local acceptances. Pollers deduplicate by to_revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rewind_events: Vec<RewindEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub names: [Option<String>; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lobby_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub peer_away: bool,
     // Position is strict in older clients. Status accepts extensions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_log: Option<Vec<MatchLine>>,
@@ -397,7 +562,7 @@ pub struct Timeout {
 }
 
 /// The engine identity each app version sends to online rooms: (app, without resource variants,
-/// with resource variants). 0.2.0 to 0.3.4 play games without resource variants exactly like the
+/// with resource variants). 0.2.0 to 0.3.5 play games without resource variants exactly like the
 /// 0.1.40 referee (same moves, views and record hashes), so they keep its identity, including
 /// recovery. Games with resource variants (beta formats such as Double DON!!) play the same from
 /// 0.2.3 on, so later versions keep the 0.2.3 identity and meet 0.2.3 players and the beta referee.
@@ -417,6 +582,7 @@ const WIRE_ENGINES: &[(&str, &str, &str)] = &[
     ("0.3.2", "0.1.40", "0.2.3"),
     ("0.3.3", "0.1.40", "0.2.3"),
     ("0.3.4", "0.1.40", "0.2.3"),
+    ("0.3.5", "0.1.40", "0.2.3"),
 ];
 
 fn wire_engine(version: &str, resource_variants: bool) -> &str {
@@ -557,14 +723,39 @@ impl Admission {
     }
 }
 
-/// Creation settings. Use the defaults when joining an existing room.
-#[derive(Default)]
+pub(crate) fn default_rewind_limit() -> Option<u8> {
+    Some(2)
+}
+fn disabled_rewind_limit() -> Option<u8> {
+    Some(0)
+}
+fn rewind_off(limit: &Option<u8>) -> bool {
+    *limit == Some(0)
+}
+
+/// Missing defaults to two if enabled. Explicit null means unlimited.
+
 pub struct RoomOptions {
+    /// Must match the other seat before the deal.
+    pub rewind: bool,
+    pub rewind_limit: Option<u8>,
     /// Registry ID. Only a signed-in person creating a program room may set it.
     pub requested_program: Option<String>,
     pub has_program_seat: bool,
     /// None uses the referee's default. Only applies to games between people.
     pub post_game_reveal: Option<bool>,
+}
+
+impl Default for RoomOptions {
+    fn default() -> Self {
+        Self {
+            rewind: false,
+            rewind_limit: default_rewind_limit(),
+            requested_program: None,
+            has_program_seat: false,
+            post_game_reveal: None,
+        }
+    }
 }
 
 pub struct Seat {
@@ -576,7 +767,57 @@ pub struct Seat {
     next: AtomicU64,
 }
 
+// Client-side only. The desktop keeps this capability in the OS credential store.
+// Never serialize it into a webview response, a save, a log or a match record.
+#[derive(Serialize, Deserialize)]
+pub struct SeatCredential {
+    admission: Admission,
+    manifest: Manifest,
+    targeted: bool,
+    beta: bool,
+    next: u64,
+}
+
 impl Seat {
+    pub fn credential(&self) -> Result<SeatCredential, String> {
+        let beta = self.endpoint == format!("{BETA_ADDRESS}{PATH}");
+        if !beta && self.endpoint != format!("{HOSTED_ADDRESS}{PATH}") {
+            return Err(BAD.into());
+        }
+        Ok(SeatCredential {
+            admission: Admission {
+                key: self.admission.key.clone(),
+                seat: self.number(),
+            },
+            manifest: self.manifest.clone(),
+            targeted: self.targeted,
+            beta,
+            // A fresh range per launch keeps old command receipts from being reused.
+            next: self
+                .next
+                .load(Ordering::Relaxed)
+                .checked_add(1 << 32)
+                .ok_or(BAD)?,
+        })
+    }
+
+    pub fn from_credential(saved: SeatCredential) -> Result<Self, String> {
+        saved.admission.check()?;
+        let (client, endpoint) = connection(if saved.beta {
+            BETA_ADDRESS
+        } else {
+            HOSTED_ADDRESS
+        })?;
+        Ok(Self {
+            client,
+            endpoint,
+            admission: saved.admission,
+            targeted: saved.targeted,
+            manifest: saved.manifest,
+            next: AtomicU64::new(saved.next),
+        })
+    }
+
     pub async fn programs(address: &str, access: &str) -> Result<Vec<String>, String> {
         let (client, endpoint) = connection(address)?;
         with_access(&client, &endpoint, Request::Programs, Some(access)).await
@@ -623,6 +864,49 @@ impl Seat {
             Request::CancelInvite {
                 key: self.admission.key.clone(),
             },
+        )
+        .await
+    }
+
+    pub async fn room_preview(
+        address: &str,
+        code: &str,
+        access: Option<&str>,
+    ) -> Result<RoomPreview, String> {
+        let (client, endpoint) = connection(address)?;
+        match with_access(
+            &client,
+            &endpoint,
+            Request::RoomPreview { code: code.into() },
+            access,
+        )
+        .await
+        {
+            // A legacy referee rejects an unknown tagged action with 400. Never
+            // fall back on network, permission or malformed-response errors.
+            Err(e) if e == NO_PREVIEW => Ok(RoomPreview {
+                manifest: Self::room_manifest(address, code, access).await?,
+                rewind: false,
+                rewind_limit: Some(0),
+                timer: None,
+            }),
+            result => result,
+        }
+    }
+
+    pub async fn rewind(
+        &self,
+        op: RewindAction,
+        access: Option<&str>,
+    ) -> Result<RoomStatus, String> {
+        with_access(
+            &self.client,
+            &self.endpoint,
+            Request::RewindAct {
+                key: self.admission.key.clone(),
+                op,
+            },
+            access,
         )
         .await
     }
@@ -724,6 +1008,12 @@ impl Seat {
             &client,
             &endpoint,
             Request::Enter {
+                rewind: options.rewind,
+                rewind_limit: if options.rewind {
+                    options.rewind_limit
+                } else {
+                    Some(0)
+                },
                 app_version: targeted.then(|| env!("CARGO_PKG_VERSION").into()),
                 requested_program: options.requested_program,
                 has_program_seat: options.has_program_seat,
@@ -1051,8 +1341,17 @@ async fn with_access<T: serde::de::DeserializeOwned>(
     request: Request,
     access: Option<&str>,
 ) -> Result<T, String> {
+    let session_entry = matches!(
+        request,
+        Request::SessionEnter { .. } | Request::SessionCatalog { .. }
+    );
     let body = serde_json::to_vec(&request).map_err(|_| BAD)?;
-    if body.len() > REQUEST_LIMIT {
+    let limit = if matches!(request, Request::SetProgramDecks { .. }) {
+        PROGRAM_DECK_LIMIT
+    } else {
+        REQUEST_LIMIT
+    };
+    if body.len() > limit {
         return Err("Room request too large.".into());
     }
     let mut post = client.post(url);
@@ -1067,10 +1366,17 @@ async fn with_access<T: serde::de::DeserializeOwned>(
         .map_err(|_| OFFLINE)?;
     if !response.status().is_success() {
         return Err(match response.status().as_u16() {
+            400 if matches!(request, Request::RoomPreview { .. }) => NO_PREVIEW,
+            400 if matches!(request, Request::Enter { rewind: true, .. }) => {
+                "This referee doesn’t support rewind yet."
+            }
+            400 if session_entry => SESSION_UNSUPPORTED,
+            423 => "You already have an open session. Return to it or leave it first.",
             401 => "Online play isn't available for this account. Check your account in Settings.",
-            403 => "Room access denied or seat replaced.",
+            403 => SEAT_REPLACED,
             404 => NO_ROOM,
             409 => "Room full or position changed. Read the position again.",
+            415 => UNSUPPORTED_GAME,
             422 => MISMATCH,
             425 => QUEUED,
             429 => "Too many requests from this account or network. Wait a minute and try again.",
@@ -1104,7 +1410,7 @@ mod endpoint_tests {
         );
         for app in [
             "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.3.0", "0.3.1", "0.3.2", "0.3.3",
-            "0.3.4",
+            "0.3.4", "0.3.5",
         ] {
             assert_eq!(wire_engine(app, false), "0.1.40");
         }
@@ -1119,9 +1425,31 @@ mod endpoint_tests {
         assert_eq!(wire_engine("0.3.2", true), "0.2.3");
         assert_eq!(wire_engine("0.3.3", true), "0.2.3");
         assert_eq!(wire_engine("0.3.4", true), "0.2.3");
+        assert_eq!(wire_engine("0.3.5", true), "0.2.3");
         assert_eq!(wire_engine("9.9.9", false), "9.9.9");
         assert_eq!(wire_engine("9.9.9", true), "9.9.9");
     }
+    #[test]
+    fn native_relaunch_keeps_the_seat_and_channel_but_starts_new_receipts() {
+        for beta in [false, true] {
+            let saved = serde_json::json!({
+                "admission": {"key":{"code":"ROOMCODE0001","token":"x".repeat(64)},"seat":1},
+                "manifest":{"protocol":2,"engine":"1","pack":"sample","catalog":"abc","pack_version":"1",
+                    "ruleset":"sample","rules_version":"1","format":null},
+                "targeted":true,"beta":beta,"next":42
+            });
+            let seat = Seat::from_credential(serde_json::from_value(saved).unwrap()).unwrap();
+            let restored = Seat::from_credential(seat.credential().unwrap()).unwrap();
+            assert_eq!(restored.code(), seat.code());
+            assert_eq!(restored.number(), 1);
+            assert_eq!(restored.manifest, seat.manifest);
+            assert_eq!(restored.endpoint, seat.endpoint);
+            assert_eq!(restored.endpoint.starts_with(BETA_ADDRESS), beta);
+            assert!(restored.targeted);
+            assert!(restored.next.load(Ordering::Relaxed) > 42);
+        }
+    }
+
     #[test]
     fn only_the_pinned_https_origin_and_local_ipv4_are_allowed() {
         assert_eq!(

@@ -66,7 +66,7 @@ export function Banner({
 
 export function TurnLine({ view, pack, status, replay = false, over = false, pending = [], ending = false, canAct = false }: { view: View; pack: PackInfo; status: string; pending?: PendingObs[]; ending?: boolean; canAct?: boolean; replay?: boolean; over?: boolean }) {
   const showPhase = useSettings((s) => s.showPhaseInTurn);
-  const timed = !replay && pack.game === "onepiece" && view.players.length === 2;
+  const timed = !replay && pack.life_tiebreaks && view.players.length === 2;
   if (over) return <header className="turn-panel" aria-label="Match result">
     <div data-turn-text=""><strong>Final result</strong>{!timed && <span>Turn {view.turn}</span>}</div>
     {timed && <MatchTimer turn={view.turn} />}
@@ -92,6 +92,7 @@ export function TurnLine({ view, pack, status, replay = false, over = false, pen
         ))}</ol>}
         {actions.length > 0 && <p className="turn-actions">{actions.join(" · ")}</p>}
       </> : <span className="font-semibold" data-turn-text="" title={text}>{text}</span>}
+      {!panel && timed && <MatchTimer turn={view.turn} />}
       {step && (
         <span role="status" title={step} aria-label={ending && !pending.some((p) => p.kind === "battle" || p.kind === "window") ? "Turn step" : "Battle step"} className="rounded-full border border-accent bg-accent-soft px-2 text-xs font-semibold">
           {step}

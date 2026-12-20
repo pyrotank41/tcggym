@@ -10,7 +10,7 @@ import type {
   ReplayInfo,
   ReplayListing,
   ReplaySource,
-  RoomAdmission, RoomGame, RoomDeck, RoomStatus, RoomTimer, OnlineHistoryEntry,
+  OpponentsPage, HeadToHead, SessionAction, SessionView, RoomManifest, RoomAdmission, RoomGame, RoomDeck, RoomStatus, RoomTimer, OnlineHistoryEntry,
   SaveInfo,
   StartRequest,
 } from "./types.ts";
@@ -30,10 +30,23 @@ export interface EngineClient extends Partial<HubCommands> {
   packInfo(packId: string, packVersion?: string, handoverId?: number): Promise<PackInfo>;
   /** Start a game. The human gets only its own observation; the seed is private until the end. */
   startGame(request: StartRequest): Promise<GameSnapshot>;
-  connectProgram?(pack: string, deck: RoomDeck, format?: string): Promise<RoomAdmission>;
+  connectProgram?(pack: string, deck: RoomDeck, format?: string, rewindLimit?: number | null): Promise<RoomAdmission>;
+  programDecks?(program: string, manifest: RoomManifest, beta: boolean): Promise<import("./types.ts").ProgramDeck[]>;
   registeredPrograms?(beta?: boolean): Promise<string[]>;
   onlinePrograms?(beta?: boolean): Promise<string[]>;
-  enterRoom?(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat?: boolean, selection?: RoomGame): Promise<RoomAdmission>;
+  previewRoom?(address: string, code: string): Promise<import("./types.ts").RoomPreview>;
+  rewindRoom?(id: number, op: import("./types.ts").RewindAction): Promise<void>;
+  restoreRoom?(): Promise<(RoomAdmission & { status: RoomStatus }) | null>;
+  enterRoom?(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat?: boolean, selection?: RoomGame, rewind?: boolean, sessionName?: string, rewindLimit?: number | null, reviewedTimer?: RoomTimer): Promise<RoomAdmission>;
+  editSession?(id: number, generation: number, setup: import("./types.ts").SessionSetup, beta: boolean, deck: RoomDeck): Promise<RoomAdmission>;
+  newSession?(id: number, deck: RoomDeck, name?: string): Promise<RoomAdmission>;
+  sessionRead?(id: number, beta: boolean, known?: number): Promise<SessionView>;
+  sessionAct?(id: number, change: SessionAction, beta: boolean, manifest?: RoomManifest): Promise<void>;
+  sessionNext?(id: number, next: string, beta: boolean, manifest: RoomManifest): Promise<RoomAdmission>;
+  sessionCatalog?(pack: string, beta: boolean): Promise<RoomManifest[]>;
+  stayLobby?(id: number): Promise<RoomStatus>;
+  leaveLobby?(id: number): Promise<void>;
+  abandonRoom?(id: number, revision: number): Promise<GameSnapshot>;
   sendRoomMessage?(id: number, messageId: number, text: string, name?: string): Promise<void>;
   roomStatus?(id: number): Promise<RoomStatus>;
   readyRoom?(id: number, generation: number, program?: string): Promise<RoomStatus>;
@@ -63,7 +76,10 @@ export interface EngineClient extends Partial<HubCommands> {
   /** Write the replay of a finished game; returns the file path. Refused while the game runs. */
   exportReplay(gameId: number, dest?: string | null): Promise<string>;
   onlineHistory?(before?: string): Promise<OnlineHistoryEntry[]>;
-  downloadReplay?(code: string, dest: string): Promise<void>;
+  opponents?(pack: string, before?: string): Promise<OpponentsPage>;
+  headToHead?(pack: string, opponent: string, before?: string): Promise<HeadToHead>;
+  watchHistory?(code: string, beta: boolean): Promise<ReplayInfo>;
+  downloadReplay?(code: string, dest: string, beta?: boolean): Promise<void>;
   listReplays(): Promise<ReplayListing[]>;
   openReplay(source: ReplaySource): Promise<ReplayInfo>;
   /** The table after `step` choices as `seat` saw it. */

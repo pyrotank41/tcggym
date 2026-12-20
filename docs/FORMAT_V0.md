@@ -33,6 +33,12 @@ The [loader](../crates/tcggym-engine/src/pack.rs) accepts relative paths with fo
 
 Use a stable `game` identifier and a distinct `pack_id` for each pack. Set `format` to the number zero. The manifest's `ruleset_version` must match the ruleset's `version`. Record the source of your rules and the license for your pack. The optional `title` is 1–80 characters of plain text. Without it the app shows the game ID. The optional `art` field accepts `own-faces` (default), `local-folder` or `player-source`.
 
+The optional top-level boolean `unofficial` defaults to `false`. Use `"unofficial": true` to display the [Unofficial label](GAME_AUTHORS.md#label-an-unofficial-game) beside the game name. This display field is available from engine 0.3.5. It does not change rules or grant capabilities.
+
+The optional boolean `online_rooms` declares support for two-seat rooms. Set it to `true` to opt in. It defaults to `false` except for [legacy declarations](GAMES.md#legacy-room-declarations). The game maker is responsible for [testing compatibility](GAME_AUTHORS.md#online-rooms).
+
+The independent boolean `life_tiebreaks` opts into the tournament clock’s Life scoring. It also defaults to `false` except for those same legacy releases. It requires two seats and a damage zone for each player. It does not enable online rooms.
+
 ## The table and the cards
 
 Start the ruleset with `id` and `version`. The engine supports 2–8 seats, with `players` defaulting to 2. Online rooms have two seats. For multiple opponents, `opponents` can be `all-others` or `next-seat`.
@@ -74,6 +80,7 @@ A deck has an `id`, `name` and `cards` array of entries like `{"id":"PEB-006","c
 - `"beta": true` marks an opt-in test format, such as an event variant whose rules are still being checked. Apps never choose a beta format by default or for ranked play. `notes` is an optional list of short texts for players, for example readings still to be confirmed.
 - `resource_variants` lets a format swap resource cards in every deck that names it. Each entry has an `id`, a `name`, the resource `kind` (a kind that starts in the resource deck), `copies` (default 1), an optional `attach_bonus` and optional `first` and `text`. The loader defines the variant as a card of its own. It replaces that many plain cards of the kind and starts on top of the resource deck. A deck list never names a variant. `attach_bonus` replaces the attach action's `bonus` for that card. With `"first": true` the variant is always the next card taken from the resource deck, even after it returns there. Costs, conditions and counts treat it as one card.
 - When a rule rests, readies, gives or returns some resource cards without naming them, and the candidates include different cards, the deciding player answers a `resource-pick` question. They pick one card of each kind at a time. Picking a card of the largest kind fills the rest from that kind. The rule uses the default cards first, and the answer swaps which cards those are. Games without variants never ask this question.
+- For a cost, the payer’s first question can include `prompt.resource_pick.payment_cards`. These handles identify the eligible pool cards before payment. The board can show them upright while the player selects exactly `left` cards. With two kinds and one unique card, confirm the payment by submitting the legal representative of the unique card if selected, or the other representative otherwise. Copies of the same kind are interchangeable. When this field is absent, use the regular question. Effects use the regular question too.
 - A format can cite a rules document with `rules_version` and `rules_sha256`. These describe the source document. Check the [example format](../tests/fixtures/onepiece/formats/cr-1.2.1.json) against its [pack manifest](../tests/fixtures/onepiece/manifest.json) to see how the version numbers differ.
 
 ## Setup and turns
@@ -168,7 +175,7 @@ The pack format is independent of the formats for [observations](../crates/tcggy
 - A save contains the full position, pending decisions and random generator state. Use `save_string()` and `State::load_save_str` to resume locally.
 - An engine replay records the starting decks, seed and choices. Replaying checks the final result and fingerprint. Keep raw engine files private. [Room replays](GAME_STORAGE.md) use seat-specific views.
 
-The engine computes a 64-bit FNV-1a fingerprint over the manifest, ruleset, cards, decks and formats sorted by path. The manifest title and display files are excluded. Even a formatting change to the ruleset can affect the fingerprint. Keep the original pack alongside recordings you need to open later.
+The engine computes a 64-bit FNV-1a fingerprint over the manifest, ruleset, cards, decks and formats sorted by path. The manifest fields `title` and `unofficial` and the display files are excluded. Even a formatting change to the ruleset can affect the fingerprint. Keep the original pack alongside recordings you need to open later.
 
 ## Rules families (knock-rummy)
 

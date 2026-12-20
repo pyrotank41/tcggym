@@ -494,6 +494,8 @@ pub struct StateSave {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourcePickSave {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub payment: bool,
     pub decider: usize,
     pub owner: usize,
     /// `rest`, `ready`, `give` or `return`.
@@ -709,11 +711,13 @@ fn build_card(
 
 impl State {
     /// The open `ResourcePick` questions as saved.
-    pub(crate) fn save_resource_picks(&self) -> Vec<ResourcePickSave> {
+    pub(crate) fn save_resource_picks(&self, for_save: bool) -> Vec<ResourcePickSave> {
         self.resource_picks.iter().map(|p| ResourcePickSave {
             decider: p.decider,
             owner: p.owner,
             kind: pick_kind_name(p.kind).to_string(),
+            // Existing clients strictly decode this part of an observation. The prompt carries the hint there.
+            payment: for_save && p.payment,
             candidates: p.candidates.clone(),
             taken: p.taken.clone(),
             chosen: p.chosen.clone(),
@@ -919,7 +923,7 @@ impl State {
                     }
                 })
                 .collect(),
-            resource_picks: self.save_resource_picks(),
+            resource_picks: self.save_resource_picks(true),
             prompt: self.prompt.as_ref().map(|p| PromptSave {
                 player: p.player,
                 purpose: purpose_name(p.purpose).to_string(),
@@ -1930,6 +1934,7 @@ impl State {
             used,
             ending: s.ending,
             steps: 0,
+            audit: None,
             shuffled: None,
             family: None,
             picked: s.picked.clone(),
@@ -1950,7 +1955,7 @@ impl State {
             {
                 return Err(bad("impossible resource question".into()));
             }
-            st.resource_picks.push(ResourcePick { decider: p.decider, owner: p.owner, kind, candidates: p.candidates.clone(), taken: p.taken.clone(), chosen: p.chosen.clone() });
+            st.resource_picks.push(ResourcePick { decider: p.decider, owner: p.owner, kind, payment: p.payment && kind == PickKind::Rest, candidates: p.candidates.clone(), taken: p.taken.clone(), chosen: p.chosen.clone() });
         }
         if let Some(question) = st.prompt.as_ref().filter(|question| question.purpose == Purpose::ResourcePick) {
             if st.resource_picks.first().is_none_or(|pick| pick.decider != question.player) || question.auto || st.resource_pick_options().as_ref() != Some(&question.options) {

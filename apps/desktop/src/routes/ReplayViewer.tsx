@@ -1,6 +1,7 @@
+import { usesSharedPlaymat } from "../lib/shared-playmat.ts";
 import { clockText } from "../lib/matchTimer.ts";
 import { useEffect, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useReplay, useServices } from "../app/context.tsx";
 import { FinalCards } from "../components/FinalCards.tsx";
 import { LogPanel } from "../components/LogPanel.tsx";
@@ -13,8 +14,9 @@ import { Button, ErrorNote } from "../components/Ui.tsx";
 
 export function ReplayViewer() {
   const seat = useReplay((s) => s.seat);
-  const { replay } = useServices();
+  const { replay, room } = useServices();
   const nav = useNavigate();
+  const statsReturn = useLocation({ select: l => l.state.statsReturn });
   const info = useReplay((s) => s.info);
   const frame = useReplay((s) => s.frame);
   const pack = useReplay((s) => s.pack);
@@ -104,11 +106,13 @@ export function ReplayViewer() {
         <Button
           onClick={async () => {
             await replay.getState().close();
-            if (info.sessionOnly || (info.onlineSeat !== undefined && !info.downloaded)) void nav({ to: "/game" });
+            if (statsReturn) void nav({ to: "/hub", search: { tab: "stats" }, state: { statsReturn } });
+            else if (room.getState().lobby?.between) void nav({ to: "/room" });
+            else if (info.sessionOnly || (info.onlineSeat !== undefined && !info.downloaded)) void nav({ to: "/game" });
             else void nav({ to: "/hub", search: { tab: "replays" } });
           }}
         >
-          Close
+          {statsReturn ? "Back to Stats" : "Close"}
         </Button>
       </section>
       {o && (
@@ -139,7 +143,7 @@ function ReplayBoard() {
   const chat = { messages: frame.messages, chatSeat: info.onlineSeat,
     roomId: info.onlineSeat !== undefined && !info.downloaded ? info.replay_id : undefined, over: true };
   const finalZones = info.outcome && frame.step === info.total_steps ? frame.final_zones : undefined;
-  const shared = pack.game === "onepiece" && info.players === 2;
+  const shared = usesSharedPlaymat(pack, info.players);
   const status = `Replay: move ${frame.step} of ${info.total_steps}`;
   if (isGinPack(pack)) {
     return (
@@ -158,11 +162,11 @@ function ReplayBoard() {
             view={frame.observation.view}
             pack={pack}
             mode="replay" finalZones={finalZones}
-            sharedPlaymat={shared}
+            sharedPlaymat={shared} hoveredCard={previewed}
             pending={frame.observation.pending}
             format={info.downloaded?.manifest.format ?? undefined}
             turn={<TurnLine replay over={!!info.outcome && frame.step === info.total_steps} view={frame.observation.view} pack={pack} status={status} pending={frame.observation.pending} />}
-            slots={{ log: <LogPanel key="log" log={frame.log} {...chat} viewer={seat} pack={pack} collapsible={!shared} />, preview: <PreviewPanel key="preview" card={shared && previewed ? { info: previewed.info, id: previewed.id } : previewed} pack={pack} stacked emptyHint={shared ? "" : undefined} enlargeHint={shared} /> }}
+            slots={{ log: <LogPanel key="log" log={frame.log} {...chat} viewer={seat} pack={pack} collapsible={!shared} resizable={shared} />, preview: !shared && <PreviewPanel key="preview" card={previewed} pack={pack} stacked /> }}
           />
         </div>
       ) : (

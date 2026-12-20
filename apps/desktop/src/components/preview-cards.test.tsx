@@ -44,22 +44,95 @@ describe("Preview cards", () => {
     expect(screen.getByRole("button", { name: `Add ${base.name} (${base.id})` })).toBeVisible();
   });
 
+  it("uses the game’s signed description and respects disabled automatic checks", async () => {
+    localStorage.setItem("tcggym.settings", JSON.stringify({ autoCheckUpdates: false }));
+    const betaDescription = vi.fn(async () => ({ notes: "Try the island league format.", url: null }));
+    const previewCards = vi.fn(async () => ({ beta: false, waiting: false, version: "1.0.0" }));
+    renderGameSettings({ updater: updater({ previewCards, betaDescription }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
+    expect(await screen.findByText("Try the island league format.")).toBeVisible();
+    expect(betaDescription).toHaveBeenCalledWith("onepiece-ruleset", false);
+    expect(screen.queryByText(/Never used for ranked/)).toBeNull();
+  });
+
+  it("keeps the switch usable with a neutral description if the feed is unavailable", async () => {
+    const betaDescription = vi.fn().mockRejectedValue(new Error("offline"));
+    const previewCards = vi.fn(async () => ({ beta: false, waiting: false, version: "1.0.0" }));
+    renderGameSettings({ updater: updater({ previewCards, betaDescription }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: /Beta rules/ })).toBeEnabled());
+    expect(screen.getByText("Try this game's test formats before they're final. Never used for ranked.")).toBeVisible();
+    expect(betaDescription).toHaveBeenCalledWith("onepiece-ruleset", true);
+  });
+
+  it("loads the first beta download immediately and restores the stable catalog when switched off", async () => {
+    localStorage.setItem("tcggym.settings", JSON.stringify({ autoCheckUpdates: false }));
+    let enabled = false;
+    let downloaded = false;
+    const version = () => enabled && downloaded ? "0.1.2-beta.1" : "0.1.1";
+    const previewCards = async (beta?: boolean) => {
+      if (beta !== undefined) enabled = beta;
+      return { beta: enabled, waiting: false, version: version() };
+    };
+    const checkGames = vi.fn(async () => { downloaded = enabled; return "New game rules"; });
+    const ui = renderGameSettings({ updater: updater({ previewCards, checkGames }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
+    const stable = ui.services.library.getState().pack!;
+    const event = { id: "event-double", beta: true, name: "Double DON!!", version: "1", banned: [] };
+    ui.client.loadPack = async () => ({ ...stable, pack_version: version(), formats: enabled && downloaded ? [event] : [] });
+    const box = await screen.findByRole("switch", { name: "Beta rules (test formats)" });
+    await waitFor(() => expect(box).toBeEnabled());
+    await userEvent.click(box);
+    await screen.findByText("Beta formats are ready to play.");
+    expect(ui.services.library.getState().pack?.formats).toEqual([event]);
+    expect(screen.getByText("Game version 0.1.2-beta.1")).toBeVisible();
+    await userEvent.click(box);
+    await screen.findByText("Game version 0.1.1");
+    expect(ui.services.library.getState().pack?.formats).toEqual([]);
+    expect(checkGames).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the stable catalog usable after an offline check and retries from the same screen", async () => {
+    let enabled = false;
+    let online = false;
+    const previewCards = async (beta?: boolean) => {
+      enabled = beta ?? enabled;
+      return { beta: enabled, waiting: false, version: online ? "0.1.2-beta.1" : "0.1.1" };
+    };
+    const checkGames = async () => { if (!online) throw Error("offline"); return null; };
+    const ui = renderGameSettings({ updater: updater({ previewCards, checkGames }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
+    const stable = ui.services.library.getState().pack!;
+    ui.client.loadPack = async () => online
+      ? { ...stable, formats: [{ id: "event", version: "1", banned: [], beta: true }] }
+      : stable;
+    const box = await screen.findByRole("switch", { name: "Beta rules (test formats)" });
+    await waitFor(() => expect(box).toBeEnabled());
+    await userEvent.click(box);
+    const retry = await screen.findByText("Try again");
+    expect(ui.services.library.getState().pack).toBe(stable);
+    online = true;
+    await userEvent.click(retry);
+    expect(await screen.findByText("Beta formats are ready to play.")).toBeVisible();
+  });
+
   it("is off by default in Game settings, and turning it on or off waits for an open match", async () => {
     let state: PreviewChannel = { beta: false, waiting: false, version: "0.1.1" };
     const previewCards = vi.fn(async (beta?: boolean) => {
       if (beta !== undefined) state = beta ? { beta, waiting: false, version: "0.1.2-beta.1" } : { beta, waiting: true, version: "0.1.2-beta.1" };
       return state;
     });
-    const checkGames = vi.fn(async () => "New One Piece rules 0.1.2-beta.2 (Preview cards beta) · Preview cards");
+    const checkGames = vi.fn(async () => "New game rules 0.1.2-beta.2 (Preview cards beta) · Preview cards");
     renderGameSettings({ updater: updater({ previewCards, checkGames }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
     const box = await screen.findByRole("switch", { name: "Beta rules (test formats)" });
     await waitFor(() => expect(box).toBeEnabled());
     expect(box).not.toBeChecked();
-    expect(screen.getByText("One Piece game version 0.1.1")).toBeVisible();
+    expect(screen.getByText("Game version 0.1.1")).toBeVisible();
     await userEvent.click(box);
-    expect(previewCards).toHaveBeenLastCalledWith(true);
-    expect(await screen.findByText("One Piece game version 0.1.2-beta.1")).toBeVisible();
-    expect(await screen.findByText(/0.1.2-beta.2 \(Preview cards beta\).*next game/)).toBeVisible();
+    expect(previewCards).toHaveBeenCalledWith(true);
+    expect(await screen.findByText("Game version 0.1.2-beta.1")).toBeVisible();
+    expect(checkGames).toHaveBeenCalled();
     await userEvent.click(screen.getByRole("switch", { name: "Beta rules (test formats)" }));
     expect(previewCards).toHaveBeenLastCalledWith(false);
     expect(await screen.findByText(/applies after the current match/)).toBeVisible();
@@ -67,7 +140,8 @@ describe("Preview cards", () => {
 
   it("is absent where the app has no rules updates", async () => {
     renderGameSettings({ updater: updater() });
-    await screen.findByText("Show turn phases");
+    await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
+    await screen.findByText("Rules");
     expect(screen.queryByRole("switch", { name: "Beta rules (test formats)" })).toBeNull();
   });
 });

@@ -20,6 +20,7 @@ pub struct DesktopApp {
     pub data: PathBuf,
     pub access: Access,
     pub pending_release: bool,
+    pub pending_pictures: bool,
     pub card_images: Option<crate::card_pictures::Images>,
     pub downloaded: Option<tcggym_server::download::Replay>,
 }
@@ -31,6 +32,7 @@ impl DesktopApp {
             hub: Hub::default(),
             access: Access::new(&data),
             pending_release: false,
+            pending_pictures: false,
             card_images: None,
             downloaded: None,
             data,
@@ -47,7 +49,7 @@ impl DesktopApp {
     pub fn retain_versions(&mut self) -> Result<Vec<(String, String)>, String> {
         let key = crate::game_updates::key();
         let cards = key.as_ref().map(|key| crate::card_data::installed(&self.data, key)).unwrap_or_default();
-        if !self.hub.has_live_game() && !self.app.has_live_game() {
+        if !self.pending_pictures && !self.hub.has_live_game() && !self.app.has_live_game() {
             // Pictures never change a game: the newest valid package supplies faces for any card version.
             self.card_images = key.ok().and_then(|key| crate::card_pictures::newest(&self.data, &key));
         }
@@ -142,8 +144,11 @@ impl DesktopApp {
                 (files, false)
             }
         };
-        if !bundled && manifest_id(&files).as_deref() == Some(crate::game_updates::ID) {
-            return Err("This game ID is reserved for the verified copy of One Piece.".into());
+        if !bundled {
+            match manifest_id(&files).as_deref() {
+                Some(crate::game_updates::ID | "gin-rummy") => return Err("This game ID is reserved for an included game.".into()),
+                _ => {}
+            }
         }
         let info = self.app.load_pack_files(&files, bundled)?;
         let enriched = hub::decorate(crate::card_text::for_display(&self.data, info), &files);
@@ -334,7 +339,7 @@ impl DesktopApp {
                 files::read_capped_text(&entry.path(), tcggym_engine::MAX_SAVE_BYTES as u64)
                     .ok()
                     .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                    .is_some_and(|save| archive.matches_save(&save["state"]))
+                    .is_some_and(|save| archive.matches_save(&save))
             });
         if has_save {
             return Err(
@@ -489,6 +494,50 @@ mod tests {
         let mut again = DesktopApp::new(data.clone());
         assert!(again.load(&saved.id).is_ok());
         fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn private_folders_cannot_replace_either_included_game() {
+        let mut app = setup("reserved");
+        for (name, source) in [("onepiece-ruleset", PackSource::Onepiece), ("gin-rummy", PackSource::GinRummy)] {
+            let dir = app.data.join("private-packs").join(name);
+            for (path, text) in hub::public_files(&source).unwrap() {
+                let file = dir.join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, text).unwrap();
+            }
+            let error = app.install(&PackSource::Private { name: name.into() }).unwrap_err();
+            assert!(error.contains("reserved"), "{error}");
+            assert_eq!(app.install(&source).unwrap()["bundled"], true);
+        }
+        fs::remove_dir_all(app.data).unwrap();
+    }
+
+    #[test]
+    fn same_deal_guards_use_the_original_pack_across_versions() {
+        let mut app = setup("pack-save");
+        let start = |pack: &str, name: &str| request(json!({
+            "pack_id":pack,"decks":["test-red","test-green"],"human_seat":0,
+            "hub":{"match_id":name,"mode":"program","level":"regular","custom_decks":[]}
+        }));
+        let mut other = hub::public_files(&PackSource::Onepiece).unwrap();
+        let manifest = &mut other.iter_mut().find(|(p, _)| p == "manifest.json").unwrap().1;
+        *manifest = manifest.replace("onepiece-ruleset", "another-game");
+        app.hub.install(other).unwrap();
+        let first = app.hub.start(start("onepiece-ruleset", "one"), || 42).unwrap()["game_id"].as_u64().unwrap() as u32;
+        let second = app.hub.start(start("another-game", "two"), || 42).unwrap()["game_id"].as_u64().unwrap() as u32;
+        app.save(second).unwrap();
+        app.hub.concede(first).unwrap();
+        let (archive, _) = app.hub.archive(first).unwrap();
+        app.check_no_save(&archive).unwrap();
+        let mut save = serde_json::to_value(app.saved().next().unwrap().1).unwrap();
+        save["state"]["pack_version"] = json!("0.0.1");
+        assert!(!archive.matches_save(&save));
+        save["request"]["pack_id"] = json!("onepiece-ruleset");
+        assert!(archive.matches_save(&save));
+        app.hub.start(start("onepiece-ruleset", "three"), || 42).unwrap();
+        assert!(app.hub.archive(first).is_err());
+        fs::remove_dir_all(app.data).unwrap();
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 Start with [Pebble Duel](examples/pebble-duel/RULES.md). Two players start at five life with ten cards each. You'll make a copy, double the damage on one card and check that you can replay a game with the new rules. All you need for the command line is stable Rust with Cargo. Run the commands from the repository root.
 
+Every game can use online rooms, chat, replays, records, apps and beta channels. Start locally, then [declare room support](GAME_AUTHORS.md#online-rooms) when you have tested your game for compatibility.
+
 ## 1. Copy and check the game
 
 ```sh

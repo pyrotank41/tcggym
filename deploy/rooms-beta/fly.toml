@@ -25,9 +25,9 @@ primary_region = "ord"
 [http_service]
   internal_port = 8787
   force_https = true
-  # Stop when idle and start again on the next request: a beta room costs nothing while nobody plays.
-  auto_stop_machines = "stop"
-  auto_start_machines = true
+  # Retirement owns shutdown. Keep retired releases asleep.
+  auto_stop_machines = "off"
+  auto_start_machines = false
   min_machines_running = 0
   # Stay just above TCGGYM_MAX_CONNECTIONS so the referee, not the proxy, answers when busy.
   [http_service.concurrency]

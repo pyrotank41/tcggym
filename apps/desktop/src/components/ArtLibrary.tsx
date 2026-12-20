@@ -4,6 +4,28 @@ import type { LibraryInfo } from "../stores/art.ts";
 import { Button, ErrorNote } from "./Ui.tsx";
 import "./art-library.css";
 
+export function PictureActions({ children }: { children?: React.ReactNode }) {
+  const { platform, settings } = useServices();
+  const folder = useSettings(s => s.artFolder);
+  const busy = useArt(s => s.kind === "running");
+  const set = settings.getState().set;
+  const choose = async () => {
+    const path = await platform.pickFolder("Choose a picture folder", "art");
+    if (path) set({ artFolder: path });
+  };
+  return <div className="picture-actions">
+    <div className="art-actions">
+      {children}
+      <Button disabled={!platform.native || busy} onClick={() => void choose()}>Use a folder</Button>
+    </div>
+    <p className="gym-sub">Pictures in your folder are used first, matched by card number.</p>
+    {folder && <div className="art-actions active-folder">
+      <span dir="auto">{folder}</span>
+      <Button disabled={busy} onClick={() => set({ artFolder: "" })}>Stop using folder</Button>
+    </div>}
+  </div>;
+}
+
 export function ArtLibrary() {
   const { art, platform } = useServices();
   const pack = useVisiblePack();
@@ -26,7 +48,7 @@ export function ArtLibrary() {
     return () => { current = false; };
   }, [platform, pack, folder, revision, kind]);
   useEffect(() => { if (entry === "paste") input.current?.focus(); }, [entry]);
-  if (error) return <ErrorNote message={error} />;
+  if (error) return <><ErrorNote message={error} /><PictureActions /></>;
   if (!info) return <p role="status">Checking your card art…</p>;
   const url = link.trim();
   let host = "";
@@ -35,7 +57,6 @@ export function ArtLibrary() {
     if (u.protocol === "https:" && !u.username && !u.password && !u.port && !u.hash && /\.tcgart$/i.test(u.pathname)) host = u.hostname;
   } catch { /* Show the example until the player pastes a complete URL. */ }
   const complete = info.total > 0 && info.present === info.total;
-  const game = info.game === "onepiece" ? "One Piece" : info.game;
   const amount = (n: number) => transfer?.phase === "Downloading" ? Math.round(n / 1e6).toLocaleString() + " MB" : n.toLocaleString();
   const start = () => {
     if (!host || busy) return;
@@ -46,7 +67,7 @@ export function ArtLibrary() {
   return (
     <div className="art-library">
       <div className="art-coverage">
-        <strong>{game}</strong>
+        <strong>Your own pictures</strong>
         <span>{info.present.toLocaleString()} of {info.total.toLocaleString()} ready</span>
       </div>
       <progress aria-label="Available card art" max={info.total || 1} value={info.present} />
@@ -69,10 +90,10 @@ export function ArtLibrary() {
           <Button onClick={() => { setEntry(null); setLink(""); }}>Cancel</Button>
         </div>
       </form> : <>
-        <div className="art-actions">
+        <PictureActions>
           <Button kind="primary" disabled={busy} onClick={() => setEntry("paste")}>Add from link</Button>
           <Button disabled={busy} onClick={() => void movePackage("import", pack)}>Import file</Button>
-        </div>
+        </PictureActions>
         {receipt && <p className="art-result" role="status">{receipt}</p>}
         <details>
           <summary>Share a package</summary>
@@ -80,13 +101,6 @@ export function ArtLibrary() {
           <Button disabled={busy || !info.present} onClick={() => void movePackage("export", pack)}>Export package</Button>
         </details>
       </>}
-      <div className="art-credit">
-        {info.game === "onepiece" && <>
-          <strong>TCG Gym is unofficial and does not own the artwork.</strong>
-          <p>ONE PIECE CARD GAME is published by Bandai. Artwork belongs to its respective rights holders. © Eiichiro Oda/Shueisha, Toei Animation.</p>
-        </>}
-        <p>Only download or share images you have permission to use or distribute.</p>
-      </div>
     </div>
   );
 }

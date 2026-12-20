@@ -193,6 +193,9 @@ pub struct PromptView {
 /// `owner`, and some of them differ; the options are one card of each kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourcePickView {
+    /// All eligible cards before a cost was provisionally rested. Absent for effects and other seats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payment_cards: Vec<Handle>,
     /// `rest`, `ready`, `give` or `return`.
     pub kind: String,
     pub owner: usize,
@@ -430,6 +433,11 @@ impl State {
                     }.into(),
                     owner: pick.owner,
                     left: pick.taken.len().saturating_sub(pick.chosen.len()),
+                    payment_cards: if pick.payment && pick.owner == viewer && pick.chosen.is_empty()
+                        && self.pool_zone().is_some_and(|z| can_see(z, viewer) && pick.candidates.iter().all(|h|
+                            self.players[viewer].zones[z].iter().any(|c| c.handle == *h))) {
+                        pick.candidates.clone()
+                    } else { Vec::new() },
                 }),
                 give_rested: (|| {
                     let Some(Task::Effect(task)) = self.stack.last() else { return None };

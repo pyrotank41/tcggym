@@ -380,7 +380,7 @@ impl App {
         });
         let final_zones = (over && s.state.family_name().is_none()).then(|| {
             let (seed, decks) = (s.state.seed(), s.state.deck_names());
-            (!self.live_game_with(seed, &decks) && self.saves_of(seed, &decks).is_empty()).then(|| FinalZones::from_finished(&s.state))
+            (!self.live_game_with(&s.pack_id, seed, &decks) && self.saves_of(&s.pack_id, seed, &decks).is_empty()).then(|| FinalZones::from_finished(&s.state))
         }).flatten();
         Ok(GameSnapshot { final_zones, game_id: id, pack_id: s.pack_id.clone(), human_seat: s.human, status, observation: s.state.observe(s.human), log, moves, outcome })
     }
@@ -477,7 +477,7 @@ impl App {
         let Some(s) = self.games.get(&id) else { return };
         if s.conceded || s.state.is_over() {
             let (seed, decks) = (s.state.seed(), s.state.deck_names());
-            self.purge_saves(seed, &decks);
+            self.purge_saves(&s.pack_id, seed, &decks);
         }
     }
 
@@ -486,19 +486,19 @@ impl App {
         self.games.values().any(|s| !s.conceded && !s.state.is_over())
     }
 
-    fn live_game_with(&self, seed: u64, decks: &[String]) -> bool {
-        self.games.values().any(|s| !s.conceded && !s.state.is_over() && s.state.seed() == seed && s.state.deck_names() == decks)
+    fn live_game_with(&self, pack_id: &str, seed: u64, decks: &[String]) -> bool {
+        self.games.values().any(|s| !s.conceded && !s.state.is_over() && s.pack_id == pack_id && s.state.seed() == seed && s.state.deck_names() == decks)
     }
 
-    /// The names of the saves that belong to the game with this seed and these decks.
-    fn saves_of(&self, seed: u64, decks: &[String]) -> Vec<String> {
+    /// Match the pack across versions so an update cannot bypass the same-deal guard.
+    fn saves_of(&self, pack_id: &str, seed: u64, decks: &[String]) -> Vec<String> {
         let Ok(rd) = std::fs::read_dir(self.data_dir.join("saves")) else { return Vec::new() };
         let mut out = Vec::new();
         for e in rd.flatten() {
             let f = e.file_name().to_string_lossy().into_owned();
             if let Some(stem) = f.strip_suffix(".json").filter(|s| valid_id(s)) {
                 if let Ok((s, _)) = self.read_save(stem) {
-                    if s.state.seed == seed && s.state.decks == decks {
+                    if s.pack_id == pack_id && s.state.seed == seed && s.state.decks == decks {
                         out.push(stem.to_string());
                     }
                 }
@@ -507,8 +507,8 @@ impl App {
         out
     }
 
-    fn purge_saves(&self, seed: u64, decks: &[String]) {
-        for name in self.saves_of(seed, decks) {
+    fn purge_saves(&self, pack_id: &str, seed: u64, decks: &[String]) {
+        for name in self.saves_of(pack_id, seed, decks) {
             let _ = std::fs::remove_file(self.data_dir.join("saves").join(format!("{name}.json")));
         }
     }
@@ -602,6 +602,11 @@ impl App {
         std::fs::remove_file(&p).map_err(|e| io_err("delete", &p, e))
     }
 
+    /// The desktop can install the right pack before opening an older save.
+    pub fn saved_pack_id(&self, save_id: &str) -> Result<String, String> {
+        Ok(self.read_save(save_id)?.0.pack_id)
+    }
+
     pub fn load_game(&mut self, save_id: &str) -> Result<GameSnapshot, String> {
         let (save, _) = self.read_save(save_id)?;
         self.open_save(save)
@@ -623,10 +628,10 @@ impl App {
         }
         let state = State::from_save(game, save.state).map_err(|e| e.to_string())?;
         if state.is_over() {
-            self.purge_saves(state.seed(), &save.summary.decks);
+            self.purge_saves(&save.pack_id, state.seed(), &save.summary.decks);
             return Err("that saved game was already over; its save was removed".into());
         }
-        if self.live_game_with(state.seed(), &save.summary.decks) {
+        if self.live_game_with(&save.pack_id, state.seed(), &save.summary.decks) {
             return Err("that game is already open; finish or close it before loading its save again".into());
         }
         let id = self.id();
@@ -648,10 +653,10 @@ impl App {
             return Err("a replay holds the seed, so it can only be exported once the game is over".into());
         }
         let (seed, decks) = (s.state.seed(), s.state.deck_names());
-        if self.live_game_with(seed, &decks) {
+        if self.live_game_with(&s.pack_id, seed, &decks) {
             return Err("another game with the same seed is still being played; its replay would reveal that game's hidden cards".into());
         }
-        if !self.saves_of(seed, &decks).is_empty() {
+        if !self.saves_of(&s.pack_id, seed, &decks).is_empty() {
             return Err("this game still has a resumable save, so its replay is refused (a replay would reveal that game's hidden cards)".into());
         }
         let json = serde_json::to_string_pretty(&s.state.replay()).map_err(|e| e.to_string())?;
@@ -774,7 +779,7 @@ impl App {
 
     /// Keep a custom deck overlay scoped to the replay session.
     pub fn open_recorded_replay(&mut self, replay: Replay, game: Arc<Game>) -> Result<ReplayInfo, String> {
-        if self.live_game_with(replay.seed, &replay.decks) {
+        if self.live_game_with(&replay.pack_id, replay.seed, &replay.decks) {
             return Err("a game with this replay's seed is being played right now; finish it first".into());
         }
         // Plays the whole replay once, so a damaged or altered file is refused here.
@@ -809,7 +814,7 @@ impl App {
     /// Hub archives record concessions separately from the engine move stream.
     pub fn archive_frame(&self, replay_id: u32, step: usize, seat: usize, conceded: bool) -> Result<ReplayFrame, String> {
         let r = self.replays.get(&replay_id).ok_or_else(|| format!("no replay {replay_id}"))?;
-        if self.live_game_with(r.replay.seed, &r.replay.decks) {
+        if self.live_game_with(&r.replay.pack_id, r.replay.seed, &r.replay.decks) {
             return Err("a game with this replay's seed is being played right now; finish it first".into());
         }
         let total = r.replay.choices.len();
@@ -822,7 +827,7 @@ impl App {
         let names = describe::family_names(r.game.ruleset.players, None);
         let (st, log) = log_through(&r.game, &r.replay, step, seat, &names)?;
         let family = st.family_name().is_some();
-        let final_zones = (!family && step == total && (st.is_over() || conceded) && self.saves_of(r.replay.seed, &r.replay.decks).is_empty()).then(|| FinalZones::from_finished(&st));
+        let final_zones = (!family && step == total && (st.is_over() || conceded) && self.saves_of(&r.replay.pack_id, r.replay.seed, &r.replay.decks).is_empty()).then(|| FinalZones::from_finished(&st));
         Ok(ReplayFrame { final_zones, replay_id, step, total_steps: total, observation: st.observe(seat), log })
     }
 
@@ -831,6 +836,12 @@ impl App {
     }
 
     // ----- art -----
+
+    pub fn picture_game(&self, pack: &str, card: &str) -> Option<&str> {
+        let (g, _) = self.packs.get(pack)?;
+        (g.manifest.art != "own-faces" && g.card(card).is_some() && valid_id(card))
+            .then_some(&g.manifest.game)
+    }
 
     /// Local art for a card, read from the player's own folder, only when the pack declares an art
     /// source other than our own faces. Returns a `data:` URL, or `None` if there is no usable file.
@@ -841,7 +852,12 @@ impl App {
             return Ok(None);
         }
         let dirs = self.art_dirs(pack_id, folder)?;
-        if let Some(p) = art::image_path(&dirs, card_id) {
+        Self::picture_in(&dirs, card_id)
+    }
+
+    /// The desktop shell resolves its ordered, application-owned sources first.
+    pub fn picture_in(dirs: &[PathBuf], card_id: &str) -> Result<Option<String>, String> {
+        if let Some(p) = art::image_path(dirs, card_id) {
             let mime = match p.extension().and_then(|ext| ext.to_str()) {
                 Some("png") => "image/png",
                 Some("webp") => "image/webp",
@@ -1089,10 +1105,14 @@ pub fn pack_info(g: &Game, bundled: bool) -> PackInfo {
     let rs = &g.ruleset;
     let support = support_report(g);
     PackInfo {
+        online_rooms: g.supports_online_rooms(),
+        supports_rewind: g.supports_online_rooms() && g.supports_rewind(),
+        life_tiebreaks: g.uses_life_tiebreaks(),
         pack_id: g.manifest.pack_id.clone(),
         pack_version: g.manifest.pack_version.clone(),
         game: g.manifest.game.clone(),
         title: g.manifest.title.clone(),
+        unofficial: g.manifest.unofficial,
         rules_markdown: (bundled && g.manifest.pack_id == "gin-rummy").then(|| GIN_RUMMY_RULES.to_string()),
         ruleset_id: rs.id.clone(),
         ruleset_version: rs.version.clone(),

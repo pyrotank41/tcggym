@@ -289,7 +289,7 @@ describe("Game info and Settings", () => {
   it("offers One Piece table settings and both personal card backs without retired controls", async () => {
     renderGameSettings();
     await screen.findByLabelText("Show turn phases");
-    await userEvent.click(screen.getByText("Card appearance"));
+    await userEvent.click(screen.getByRole("button", { name: "Card look" }));
     expect(screen.queryByText(/classic|phase strip on the mat|log expanded by default/i)).toBeNull();
     expect(screen.queryByLabelText("One Piece board layout")).toBeNull();
     expect(screen.getByRole("group", { name: "Card thickness" })).toBeInTheDocument();
@@ -354,8 +354,8 @@ describe("Game info and Settings", () => {
 
   it("chooses the art folder through the shell's dialog", async () => {
     const ui = renderGameSettings({ pickFolder: async () => "/example/art" });
-    await userEvent.click(await screen.findByText("Card art"));
-    await userEvent.click(await screen.findByRole("button", { name: "Use my own folder" }));
+    await userEvent.click(await screen.findByText("Card pictures"));
+    await userEvent.click(await screen.findByRole("button", { name: "Use a folder" }));
     await waitFor(() => expect(ui.services.settings.getState().artFolder).toBe("/example/art"));
   });
 });

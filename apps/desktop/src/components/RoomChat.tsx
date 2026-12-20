@@ -70,7 +70,8 @@ function roomLimit(messages: RoomAnnotation[] = [], seat: number) {
   return { count, refill };
 }
 
-export function ChatInput({ roomId, seat, messages }: {
+export function ChatInput({ roomId, seat, messages, sendBetween }: {
+  sendBetween?(messageId: number, text: string): Promise<void>;
   roomId: number; seat: number; messages: RoomAnnotation[] | undefined;
 }) {
   const { client, game, settings } = useServices();
@@ -96,19 +97,20 @@ export function ChatInput({ roomId, seat, messages }: {
   const text = draft.trim();
   const disabled = !text || busy || count >= 256 || availableAt > now;
   async function send() {
-    if (disabled || !client.sendRoomMessage) return;
+    if (disabled || (!client.sendRoomMessage && !sendBetween)) return;
     if ([...text].length > 200) { setError("Use 200 characters or fewer."); return; }
-    if (!settings.getState().chatAcknowledged) { setConfirming(true); return; }
+    if (!sendBetween && !settings.getState().chatAcknowledged) { setConfirming(true); return; }
     // A lost response must not duplicate a message when Enter is pressed again.
     if (pending.current?.text !== text) pending.current = { id: crypto.getRandomValues(new Uint32Array(1))[0]!, text };
     setBusy(true);
     setError("");
     try {
-      await client.sendRoomMessage(roomId, pending.current.id, text, chatName || undefined);
+      if (sendBetween) await sendBetween(pending.current.id, text);
+      else await client.sendRoomMessage!(roomId, pending.current.id, text, chatName || undefined);
       setLocal({ count: count + 1, refill: Math.max(refill, Date.now()) + REFILL_MS });
       pending.current = null;
       setDraft("");
-      if (game.getState().snapshot?.game_id === roomId) void game.getState().pollRoom();
+      if (!sendBetween && game.getState().snapshot?.game_id === roomId) void game.getState().pollRoom();
     } catch (e) {
       if (e instanceof Error && e.message.startsWith("Too many requests")) {
         setLocal({ count, refill: Date.now() + 2 * REFILL_MS });

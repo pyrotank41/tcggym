@@ -1,5 +1,10 @@
-import type { BoardLayout } from "@tcggym/engine-client";
+import type { BoardLayout, PackInfo } from "@tcggym/engine-client";
 import { COL_GAP, RATIO, computeHalf, naturalHalfSize, type ZoneGeom, type PageGeom, type Slot } from "./board.ts";
+
+/** The same layout must be used for settings, play and replay. */
+export function usesSharedPlaymat(pack: PackInfo, players = pack.players) {
+  return pack.game === "onepiece" && players === 2;
+}
 
 export const SHARED_PLAYMAT: BoardLayout = {
   layout_version: 1,

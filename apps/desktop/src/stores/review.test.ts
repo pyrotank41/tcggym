@@ -8,7 +8,7 @@ const hub = { match_id: "train-123", mode: "program" as GameMode, level: "regula
 const req = { pack_id: "fake-pack", decks: ["ash", "moss"], human_seat: 0, hub };
 class ReviewClient extends FakeClient {
   override async packInfo(id: string) {
-    return { ...await super.packInfo(id), game: "onepiece" };
+    return { ...await super.packInfo(id), life_tiebreaks: true, game: "onepiece" };
   }
   override async concede(id: number) {
     return { ...await super.concede(id), hub };

@@ -20,27 +20,32 @@ function tools(cardData: CardData, pictures: Pictures = vi.fn<Pictures>(async ()
 it("says the card list isn't installed yet without asking anyone to sign in", async () => {
   const account = vi.fn<Account>().mockResolvedValue(null);
   renderGameSettings({ account, art: tools(vi.fn<CardData>(async () => none)) });
-  await managePictures();
-  await screen.findByText(NOT_INSTALLED);
+  await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
+  expect((await screen.findByText(NOT_INSTALLED)).closest("details")).toBeNull();
   expect(NOT_INSTALLED).toBe("The One Piece card list isn't installed yet. You can play the practice decks. It's added automatically when you're online.");
   // Signing in is only for pictures.
+  await managePictures();
   expect(screen.getByText("Sign in to add One Piece card pictures.")).toBeInTheDocument();
   expect(screen.queryByText("Add One Piece pictures")).toBeNull();
 });
 
-it("shows the installed card list as coming with the app, separate from pictures", async () => {
+it("keeps the installed card list at the top when pictures are removed", async () => {
   const account = vi.fn<Account>().mockResolvedValue(null);
   const pictures = vi.fn<Pictures>(async action => action === "status" ? "1.0.0" : null);
-  renderGameSettings({ account, art: tools(vi.fn<CardData>(async () => official), pictures) });
+  const pack = { ...FAKE_PACK, game: "onepiece", pack_id: "onepiece-ruleset", pack_version: "0.1.1+cards.1.0.0" };
+  renderGameSettings({ account, art: tools(vi.fn<CardData>(async () => official), pictures) }, pack);
   await managePictures();
-  await screen.findByText(/One Piece card list 1.0.0 comes with the app. No sign-in needed./);
   await screen.findByText(/Pictures 1.0.0 installed/);
+  expect(screen.getByText("Picture sources").closest("details")).not.toHaveTextContent(/card list|comes with the app/i);
   await userEvent.click(screen.getByText("Remove pictures"));
   expect(screen.getByText(/Your card list, decks, saves and your own art stay here./)).toBeInTheDocument();
   await userEvent.click(screen.getByText("Confirm removal"));
   await waitFor(() => expect(pictures.mock.calls.map(c => c[0])).toEqual(["status", "remove"]));
   // The card list stays.
-  expect(screen.getByText(/One Piece card list 1.0.0 comes with the app/)).toBeInTheDocument();
+  await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
+  const row = screen.getByText("Card list").parentElement!;
+  expect(row).toBeVisible();
+  expect(row).toHaveTextContent("1.0.0");
 });
 
 it("loads a community card source on request, labels it as unverified and removes it", async () => {
@@ -51,8 +56,8 @@ it("loads a community card source on request, labels it as unverified and remove
     return current;
   });
   const ui = renderGameSettings({ account: vi.fn<Account>().mockResolvedValue(null), art: tools(cardData) });
-  await managePictures();
-  await screen.findByText(/comes with the app/);
+  await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
+  await waitFor(() => expect(ui.services.art.getState().cardData).toEqual(official));
   expect(screen.queryByText("Community card source")).toBeNull();
   act(() => ui.services.settings.getState().set({ advanced: true }));
   await userEvent.click(await screen.findByText("Community card source"));
@@ -115,11 +120,11 @@ it("says nothing about cards in the hub when the official list and pictures are 
 });
 
 it("says when a community card source doesn't work with the current rules", async () => {
-  const problem = "This community card source doesn't work with the current One Piece rules.";
+  const problem = "This community card source doesn't work with the current game rules.";
   const unusable: CardDataStatus = { ...community, problem, active: "0.1.1+cards.1.0.0" };
   const ui = renderGameSettings({ account: vi.fn<Account>().mockResolvedValue(null), art: tools(vi.fn<CardData>(async () => unusable)) });
-  await managePictures();
-  await screen.findByText(`${problem} New games use the official card list 1.0.0.`);
+  await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
+  expect((await screen.findByText(`${problem} New games use the official card list 1.0.0.`)).closest("details")).toBeNull();
   act(() => ui.services.settings.getState().set({ advanced: true }));
   await userEvent.click(await screen.findByText("Community card source"));
   expect(await screen.findByRole("alert")).toHaveTextContent(problem);

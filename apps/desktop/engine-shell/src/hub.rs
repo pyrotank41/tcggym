@@ -399,7 +399,7 @@ impl Hub {
             .ok_or_else(|| {
                 // A pre-release (`0.1.2-beta.1`) is a Preview cards (beta) version of the rules.
                 if version.split('+').next().is_some_and(|v| v.contains('-')) {
-                    format!("This match needs game version {version}, a Preview cards (beta) version that is not on this computer. Turn on Beta rules in One Piece → Game settings and check for updates.")
+                    format!("This match needs game version {version}, a Preview cards (beta) version that is not on this computer. Turn on Beta rules in Game settings and check for updates.")
                 } else {
                     format!("This match needs game version {version}.")
                 }
@@ -877,6 +877,7 @@ impl Hub {
         let replay = s.state.replay();
         if self.games.values().any(|other| {
             !other.over()
+                && other.request.pack_id == s.request.pack_id
                 && other.state.seed() == replay.seed
                 && other.state.deck_names() == replay.decks
         }) {
@@ -900,6 +901,7 @@ impl Hub {
         let req = archive.request;
         if self.games.values().any(|s| {
             !s.over()
+                && s.request.pack_id == req.pack_id
                 && s.state.seed() == archive.replay.seed
                 && s.state.deck_names() == archive.replay.decks
         }) {
@@ -949,7 +951,8 @@ impl Hub {
     pub fn frame(&self, app: &App, id: u32, step: usize, seat: usize) -> Result<ReplayFrame> {
         let replay = self.replays.get(&id).ok_or("No replay is open.")?;
         if self.games.values().any(|s| {
-            !s.over() && s.state.seed() == replay.seed && s.state.deck_names() == replay.decks
+            !s.over() && s.request.pack_id == replay.catalog_id
+                && s.state.seed() == replay.seed && s.state.deck_names() == replay.decks
         }) {
             return Err("This match is still open.".into());
         }
@@ -1004,8 +1007,13 @@ impl Saved {
 
 impl Archive {
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn matches_save(&self, state: &Value) -> bool {
-        state["seed"].as_u64() == Some(self.replay.seed)
+    pub fn matches_save(&self, save: &Value) -> bool {
+        // Custom decks give the engine a derived pack ID. Use the original request.
+        let state = &save["state"];
+        let pack = save["request"]["pack_id"].as_str()
+            .or_else(|| save["pack_id"].as_str()).or_else(|| state["pack_id"].as_str());
+        pack == Some(self.request.pack_id.as_str())
+            && state["seed"].as_u64() == Some(self.replay.seed)
             && state["decks"] == json!(self.replay.decks)
     }
 

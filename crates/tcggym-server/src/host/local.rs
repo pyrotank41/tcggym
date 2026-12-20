@@ -22,8 +22,22 @@ impl LocalRoom {
         files: Vec<(String, String)>,
         deck: Deck,
     ) -> std::result::Result<(Self, Seat), String> {
-        let mut server = Server::from_catalogs([files])?;
-        let catalog = &server.catalogs[0];
+        Self::open_with_rewind(files, deck, Some(0)).await
+    }
+
+    pub async fn open_with_rewind(
+        files: Vec<(String, String)>,
+        deck: Deck,
+        limit: Option<u8>,
+    ) -> std::result::Result<(Self, Seat), String> {
+        let selected = Game::load(&files).map_err(|e| e.to_string())?;
+        if !matches!(limit, Some(0 | 2 | 5) | None)
+            || (limit != Some(0) && !selected.supports_rewind())
+        {
+            return Err(MISMATCH.into());
+        }
+        let mut server = Server::from_catalogs_where([files], beta_format(&selected))?;
+        let catalog = server.catalog(&Manifest::new(&selected)).ok_or(MISMATCH)?;
         let game = catalog.game.clone();
         let files = catalog.files.clone();
         let manifest = Manifest::new(&game);
@@ -48,6 +62,7 @@ impl LocalRoom {
             0,
         )
         .map_err(|_| entropy)?;
+        room = room.with_rewind(limit != Some(0), limit);
         room.join(
             0,
             Member {

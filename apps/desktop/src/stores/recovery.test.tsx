@@ -118,7 +118,7 @@ it("saves successive decisions, keeps the automatic save on leave and disarms on
   const req = { pack_id: "fake-pack", decks: ["ash", "moss"], human_seat: 0, hub };
   class Local extends FakeClient {
     override async packInfo(id: string) {
-      return { ...await super.packInfo(id), game: "onepiece" };
+      return { ...await super.packInfo(id), life_tiebreaks: true, game: "onepiece" };
     }
     saveRecovery = vi.fn(async (id: number) => {
       const snap = await this.snapshot(id);

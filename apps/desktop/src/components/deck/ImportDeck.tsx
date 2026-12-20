@@ -91,8 +91,3 @@ export function ImportDeckSheet({ pack, rules, onClose, onSaved }: {
     </section>}
   </Sheet>;
 }
-
-/** Copy text to the clipboard; false when the clipboard isn't available. */
-export async function copyText(text: string) {
-  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
-}

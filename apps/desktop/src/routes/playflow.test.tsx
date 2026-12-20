@@ -140,7 +140,7 @@ class ExtraRoom extends Dated {
 describe("joining a room in another format", () => {
   it("goes back to the deck step with the room's format locked when the deck isn't allowed there", async () => {
     vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
-    const client = new ExtraRoom();
+    const client = Object.assign(new ExtraRoom(), { readyRoom: vi.fn() });
     const app = renderApp({ client });
     await enterTestGame();
     app.services.account.setState({ status: { signed_in: true } as never });
@@ -152,6 +152,7 @@ describe("joining a room in another format", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Join code" }), "abcdefghijkl");
     await userEvent.click(screen.getByRole("button", { name: "Join room" }));
     await userEvent.click(await screen.findByRole("button", { name: "Pick another deck" }));
+    expect(client.readyRoom).not.toHaveBeenCalled();
     expect(client.closed).toContain(7);
     await screen.findByRole("region", { name: "Pick a deck" });
     expect(screen.getByRole("note")).toHaveTextContent("The room plays Extra. Pick a deck allowed there.");

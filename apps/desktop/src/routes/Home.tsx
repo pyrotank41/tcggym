@@ -3,12 +3,13 @@ import { COMMUNITY, isCommunity } from "../components/OnePieceCards.tsx";
 import { useNavigate } from "@tanstack/react-router";
 import type { PackInfo, PackSource } from "@tcggym/engine-client";
 import { version as interfaceVersion } from "../../package.json";
-import { useAccount, useLibrary, useProfile, useServices, useSettings, useUpdates } from "../app/context.tsx";
+import { onlineTable } from "../stores/room.ts";
+import { useAccount, useGame, useLibrary, useProfile, useServices, useSettings, useUpdates } from "../app/context.tsx";
 import { GymIcon } from "../components/GymIcon.tsx";
 import { ComingSoon } from "../components/ComingSoon.tsx";
 import { useAccountsOn } from "../components/TopBar.tsx";
 import { markWelcomeSeen, welcomeSeen } from "../lib/welcome.ts";
-import { Button, ErrorNote } from "../components/Ui.tsx";
+import { Button, ErrorNote, UnofficialBadge } from "../components/Ui.tsx";
 import { useSavedGames } from "./SavedGames.tsx";
 
 const bundled: PackSource[] = [{ kind: "onepiece" }, { kind: "gin-rummy" }];
@@ -40,6 +41,7 @@ export function Home() {
   const error = useLibrary((s) => s.error);
   const lastGame = useProfile((s) => s.lastGame);
   const { saves, active } = useSavedGames();
+  const inMatch = useGame(onlineTable);
   const [tiles, setTiles] = useState<GameTile[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(true);
@@ -109,10 +111,13 @@ export function Home() {
     const { pack, source } = tile;
     const last = sourceKey(source) === lastKey;
     return (
-      <button type="button" className={`shelf-tile${last ? " shelf-feature" : ""}`} data-game={pack.game} aria-label={gameName(pack)} key={sourceKey(source)} onClick={() => enter(tile)}>
+      <button type="button" className={`shelf-tile${last ? " shelf-feature" : ""}`} data-game={pack.game} aria-label={gameName(pack)} aria-description={pack.unofficial ? "Unofficial" : undefined} key={sourceKey(source)} onClick={() => enter(tile)}>
         {(last || source.kind === "private") && <span className="shelf-badge">{source.kind === "private" ? "Private" : ""}{source.kind === "private" && last ? " · " : ""}{last ? "Last played" : ""}</span>}
         <span className="shelf-copy">
-          <span className="shelf-title">{displayName(pack)}</span>
+          <span className="shelf-heading">
+            <span className="shelf-title">{displayName(pack)}</span>
+            <UnofficialBadge unofficial={pack.unofficial} />
+          </span>
           <RulesBadge pack={pack} compact />
         </span>
       </button>
@@ -126,7 +131,7 @@ export function Home() {
       <h1 className="sr-only">Home</h1>
       <div className="home-library">
         <ErrorNote message={message ?? error} onClose={() => { setMessage(null); library.getState().clearError(); }} />
-        {active && <Button className="self-start" kind="primary" onClick={() => nav({ to: "/game" })}>Back to your game</Button>}
+        {active && !inMatch && <Button className="self-start" kind="primary" onClick={() => nav({ to: "/game" })}>Back to your game</Button>}
         <section aria-labelledby="your-games">
           <div className="shelf-head">
             <h2 id="your-games" className="room-heading">Your games</h2>
@@ -144,13 +149,6 @@ export function Home() {
           <summary>Other installed games</summary>
           <div className="shelf mt-2">{alternate.map((tile) => renderTile(tile))}</div>
         </details>}
-        <nav aria-label="More" className="dock">
-          <button type="button" className="dock-item" onClick={() => nav({ to: "/apps" })}><span aria-hidden="true"><GymIcon name="apps" /></span>Apps</button>
-          <button type="button" className="dock-item" onClick={() => nav({ to: "/saved-games" })}>
-            <span aria-hidden="true"><GymIcon name="saved" /></span>Saved games{saves.length > 0 && ` · ${saves.length}`}
-          </button>
-          <button type="button" className="dock-item" onClick={() => nav({ to: "/settings" })}><span aria-hidden="true"><GymIcon name="settings" /></span>Settings</button>
-        </nav>
         {advanced && <details className="text-sm">
           <summary>Advanced</summary>
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -159,7 +157,15 @@ export function Home() {
           </div>
         </details>}
       </div>
-      <footer className="text-xs text-muted">Unofficial; not affiliated with any card game publisher.</footer>
+      <div className="home-bottom">
+        <nav aria-label="More" className="dock">
+          <button type="button" className="dock-item" onClick={() => nav({ to: "/apps" })}><span aria-hidden="true"><GymIcon name="apps" /></span>Apps</button>
+          <button type="button" className="dock-item" onClick={() => nav({ to: "/saved-games" })}>
+            <span aria-hidden="true"><GymIcon name="saved" /></span>Saved games{saves.length > 0 && ` · ${saves.length}`}
+          </button>
+          <button type="button" className="dock-item" onClick={() => nav({ to: "/settings" })}><span aria-hidden="true"><GymIcon name="settings" /></span>Settings</button>
+        </nav>
+      </div>
     </main>
   );
 }

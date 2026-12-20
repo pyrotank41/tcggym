@@ -1,4 +1,4 @@
-import { ArtLibrary } from "./ArtLibrary.tsx";
+import { ArtLibrary, PictureActions } from "./ArtLibrary.tsx";
 import { useEffect, useRef, useState } from "react";
 import { useArt, useVisiblePack, useServices, useSettings } from "../app/context.tsx";
 import { Button, ErrorNote } from "./Ui.tsx";
@@ -53,18 +53,31 @@ function ConfirmBox({ title, source, notice, folder, again, count, onYes, onNo }
   );
 }
 
-/** Game settings > Card art: get the pictures with one click (when the pack names a source), or use your own folder. */
-export function ArtCard() {
-  const { settings, platform, art } = useServices();
+/** Game settings > Card pictures: get the pictures with one click (when the pack names a source), or use your own folder. */
+export function ArtCard({ picturePack, credit }: {
+  picturePack?: ((open: boolean) => React.ReactNode) | null;
+  credit?: React.ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const { platform, art } = useServices();
   const pack = useVisiblePack();
+  const details = useRef<HTMLDetailsElement>(null);
+  const requested = useArt(s => s.openPictures);
+  useEffect(() => {
+    if (!requested || !picturePack || !details.current) return;
+    details.current.open = true;
+    setExpanded(true);
+    art.setState({ openPictures: false });
+    requestAnimationFrame(() => details.current?.scrollIntoView?.({ block: "start" }));
+  }, [art, requested, picturePack]);
   const folder = useSettings((s) => s.artFolder);
+  const installed = useArt(s => s.pictureVersion);
   const kind = useArt((s) => s.kind);
   const progress = useArt((s) => s.progress);
   const outcome = useArt((s) => s.outcome);
   const error = useArt((s) => s.error);
   const local = useArt((s) => s.local);
   const [asking, setAsking] = useState<null | { again: boolean }>(null);
-  const set = settings.getState().set;
   const source = pack?.art_source ?? null;
   const canGet = !!platform.art && !!source && !!pack;
 
@@ -81,9 +94,11 @@ export function ArtCard() {
   const ready = outcome ? outcome.downloaded + outcome.skipped : 0;
 
   return (
-    <details className="game-options" open={!!source || undefined}>
-      <summary>Card art <span className="gym-sub">{platform.art?.library ? "Library and personal folder" : "Personal folder"}</span></summary>
-      {platform.art?.library && <ArtLibrary />}
+    <details ref={details} className="game-options" open onToggle={e => setExpanded(e.currentTarget.open)}>
+      <summary>Picture sources <span className="gym-sub">{picturePack
+        ? installed === undefined ? "Checking…" : installed ? "Picture pack installed" : "Picture pack and your own pictures"
+        : "Your own pictures"}</span></summary>
+      {picturePack?.(expanded)}
       {!platform.art ? (
         <p className="mb-2 text-sm text-muted">Getting card art needs the desktop app.</p>
       ) : !source ? platform.art.library ? null : (
@@ -149,32 +164,11 @@ export function ArtCard() {
           )}
         </div>
       )}
-      <details open={!platform.art?.library || undefined} className="art-folder">
-      <summary>Personal folder</summary>
-      <div className={source && platform.art ? "border-t border-line pt-3" : ""}>
-        <p className="mb-2 text-sm text-muted">
-          {platform.art?.library ? "Personal folder overrides use files named by card ID. Missing images fall back to your library." : <>Or use your own pictures: files named like the card id (for example <code>TC-R01.png</code>) are read from a folder on your computer. They are never uploaded. Where a picture is missing, the game draws the card itself.</>}
-        </p>
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="rounded bg-surface2 px-2 py-1">{folder || "Installed card art"}</span>
-          <Button
-            disabled={!platform.native || running}
-            title={platform.native ? "" : "Needs the desktop app"}
-            onClick={async () => {
-              const d = await platform.pickFolder("Choose your card art folder", "art");
-              if (d) set({ artFolder: d });
-            }}
-          >
-            Use my own folder
-          </Button>
-          {folder && (
-            <Button disabled={running} onClick={() => set({ artFolder: "" })}>
-              Clear
-            </Button>
-          )}
-        </div>
-      </div>
-      </details>
+      {platform.art?.library ? <ArtLibrary /> : <PictureActions />}
+      {(credit || platform.art?.library) && <div className="art-credit">
+        {credit}
+        <p>Only download or share images you have permission to use or distribute.</p>
+      </div>}
       {asking && source && <ConfirmBox title={asking.again ? "Download the card art again?" : "Get the card art?"} source={source.title} notice={source.notice ?? null} folder={folder} again={asking.again} count={pack?.cards.length ?? 0} onYes={() => go(asking.again)} onNo={() => setAsking(null)} />}
     </details>
   );

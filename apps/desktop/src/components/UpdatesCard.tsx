@@ -96,7 +96,7 @@ export function UpdatesCard() {
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={auto} onChange={(e) => set({ autoCheckUpdates: e.target.checked })} />
           {/* A text item that can shrink keeps a long label beside its box when the label wraps. */}
-          <span className="min-w-0 flex-1">Look for updates on launch and every 10 minutes for the app, daily for games</span>
+          <span className="min-w-0 flex-1">Look for updates on launch, then every 10 minutes for the app and hourly for games</span>
         </label>
         <label className="flex items-center gap-2">
           <input type="checkbox" disabled={!auto} checked={auto && install} onChange={(e) => set({ autoInstallUpdates: e.target.checked })} />

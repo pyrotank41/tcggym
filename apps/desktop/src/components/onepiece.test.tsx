@@ -1,9 +1,12 @@
+import { ServicesProvider } from "../app/context.tsx";
+import { PaymentPanel, useDonPayment } from "./DonPayment.tsx";
+import boardLayout from "../../../../tests/fixtures/onepiece/ruleset/layout.json";
 import testDon from "../../../../tests/fixtures/onepiece/test-cards/cards/test/TC-DON.json";
 import { tide } from "../prints/tide.ts";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FAKE_PACK, FakeClient, type Choice, type PackInfo, type PackSource, type PrivatePackListing, type View } from "@tcggym/engine-client";
-import { describe, expect, it, vi } from "vitest";
+import { FAKE_PACK, FakeClient, type BoardLayout, type Choice, type PackInfo, type PackSource, type PrivatePackListing, type View } from "@tcggym/engine-client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PreviewContext } from "./Preview.tsx";
 import { Table } from "./Table.tsx";
 import { DonPrint } from "./DonFront.tsx";
@@ -16,7 +19,7 @@ import { renderApp, renderWith } from "../test/helpers.tsx";
 const op: PackInfo = {
   ...FAKE_PACK,
   pack_id: "onepiece-ruleset",
-  game: "onepiece",
+  life_tiebreaks: true, game: "onepiece",
   stats: ["cost", "power", "counter", "life"],
   zones: [
     { name: "deck", visibility: "hidden", capacity: null },
@@ -319,6 +322,48 @@ describe("giving a ready DON to the Leader on a later turn", () => {
       expect(unknown.container.querySelector('[data-zone-box="1:cost-area"] [data-double-spot]')).toBeNull();
     });
 
+    it.each([[2, 20], [2, 23], [1, 23], [1, 20]])("selects %i DON!! on the mat and only commits on Pay (answer %i)", async (cost, answer) => {
+      const position = withDouble([{ type: "select", card: 23 }, { type: "select", card: 20 }]);
+      const eligible = [23, 20, 21];
+      const pool = position.players[0]!.zones.find(z => z.name === "cost-area")!.cards!;
+      pool.slice(0, cost).forEach(c => { c.rested = true; });
+      position.prompt = { purpose: "resource-pick", resource_pick: { kind: "rest", owner: 0, left: cost, payment_cards: eligible }, options: [
+        { kind: "card", card: 23, seat: 0, zone: "cost-area", id: "TX-DOUBLE" }, { kind: "card", card: 20, seat: 0, zone: "cost-area", id: "don" }] };
+      const onChoose = vi.fn();
+      function Board() {
+        const payment = useDonPayment(position, dpack);
+        return <Table sharedPlaymat view={position} pack={dpack} onChoose={onChoose} payment={payment}
+          slots={{ prompt: payment && <PaymentPanel payment={payment} disabled={false} onPay={onChoose} /> }} />;
+      }
+      const { container } = renderWith(<Board />);
+      const user = userEvent.setup();
+      const at = (h: number) => container.querySelector<HTMLElement>(`[data-card-handle="${h}"]`)!;
+      const pay = screen.getByRole("button", { name: "Pay" });
+      expect(pay).toBeDisabled();
+      expect(at(22)).toHaveAttribute("data-dimmed", "true");
+      expect(at(22).closest(".z-item")).toHaveAttribute("data-rested");
+      for (const h of eligible) expect(at(h).closest(".z-item")).not.toHaveAttribute("data-rested");
+      await user.click(at(21));
+      expect(at(21)).toHaveAttribute("aria-pressed", "true");
+      expect(at(21).querySelector(".sel-check")).toBeVisible();
+      await user.keyboard("{Escape}");
+      expect(at(21)).toHaveAttribute("aria-pressed", "false");
+      await user.click(at(23));
+      await user.click(screen.getByRole("button", { name: "Clear" }));
+      expect(pay).toBeDisabled();
+      if (cost === 2) {
+        await user.click(at(21));
+        expect(pay).toBeDisabled();
+      }
+      at(answer === 23 ? 23 : cost === 1 ? 21 : 20).focus();
+      await user.keyboard(" ");
+      expect(pay).toBeEnabled();
+      expect(onChoose).not.toHaveBeenCalled();
+      await user.click(pay);
+      expect(onChoose).toHaveBeenCalledExactlyOnceWith({ type: "select", card: answer });
+      expect(pool[0]!.rested).toBe(true);
+    });
+
     it("asks a resource-pick question with each different DON!! face", async () => {
       const position = withDouble([{ type: "select", card: 23 }, { type: "select", card: 20 }]);
       position.prompt = { purpose: "resource-pick", resource_pick: { kind: "rest", owner: 0, left: 2 }, options: [
@@ -406,4 +451,162 @@ describe("giving a ready DON to the Leader on a later turn", () => {
     renderWith(<Table view={view([give, { type: "end-phase" }])} pack={pack} onChoose={vi.fn()} />);
     expect(screen.queryByTestId("pool-spent")).toBeNull();
   });
+});
+
+describe("public trash", () => {
+  beforeEach(() => {
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+      close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new Event("close")); } },
+    });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+  });
+
+  it.each([0, 1])("opens seat %i’s full pile in order without making a move", async (seat) => {
+    const v = view();
+    const pile = v.players[seat]!.zones.find(z => z.name === "trash")!;
+    Object.assign(pile, { count: 3, cards: [card(31, "T-L"), card(32, "T-S"), card(33, "T-C")] });
+    const onChoose = vi.fn();
+    const user = userEvent.setup();
+    const { container } = renderWith(<Table view={v} pack={{ ...op, layout: boardLayout as BoardLayout }} sharedPlaymat onChoose={onChoose} />);
+    await user.click(container.querySelector('[data-card-handle="33"]')!);
+    const dialog = within(screen.getByRole("dialog", { name: seat ? "Opponent’s trash" : "Your trash" }));
+    expect(dialog.getAllByRole("button", { name: /^\d+\./ }).map(b => b.getAttribute("aria-label")))
+      .toEqual(["1. Test Character", "2. Test Stage", "3. Test Leader"]);
+    await user.click(dialog.getByRole("button", { name: "2. Test Stage" }));
+    expect(dialog.getByRole("heading", { name: "Test Stage" })).toBeInTheDocument();
+    expect(dialog.queryByText(/Deck|Hand|Life/)).toBeNull();
+    await user.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onChoose).not.toHaveBeenCalled();
+  });
+
+  it("keeps a legal top-card choice separate from opening the pile by its count", async () => {
+    const choice: Choice = { type: "select", card: 32 };
+    const v = view([choice]);
+    const pile = v.players[0]!.zones.find(z => z.name === "trash")!;
+    Object.assign(pile, { count: 2, cards: [card(31, "T-C"), card(32, "T-S")] });
+    const onChoose = vi.fn();
+    const user = userEvent.setup();
+    const { container } = renderWith(<Table view={v} pack={{ ...op, layout: boardLayout as BoardLayout }} onChoose={onChoose} />);
+    await user.click(screen.getByRole("button", { name: "View your trash" }));
+    expect(onChoose).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    await user.click(container.querySelector('[data-card-handle="32"]')!);
+    expect(onChoose).toHaveBeenCalledExactlyOnceWith(choice);
+  });
+
+  it("does not offer inspection for a private pile or missing cards", () => {
+    const v = view();
+    const pile = v.players[0]!.zones.find(z => z.name === "trash")!;
+    Object.assign(pile, { count: 2, cards: [card(31, "T-C"), card(32, "T-S")] });
+    const pack = { ...op, layout: boardLayout as BoardLayout };
+    const { unmount } = renderWith(<Table view={v} pack={{ ...pack, zones: pack.zones.map(z =>
+      z.name === "trash" ? { ...z, visibility: "owner" } : z) }} />);
+    expect(screen.queryByRole("button", { name: /View your trash/ })).toBeNull();
+    Object.assign(pile, { cards: null });
+    unmount();
+    renderWith(<Table view={{ ...v }} pack={pack} />);
+    expect(screen.queryByRole("button", { name: /View your trash/ })).toBeNull();
+  });
+});
+
+describe("confirm a single rested DON!! when two are available", () => {
+  function setup(target: number, max = 2) {
+    const v = view(Array.from({ length: max + 1 }, (_, index) => ({ type: "mode", index })));
+    v.prompt = { purpose: "how-many", options: Array.from({ length: max + 1 }, (_, index) => ({ kind: "mode", index })),
+      give_rested: { target, cards: max === 1 ? [22] : [21, 22], max } };
+    const pool = v.players[0]!.zones.find(z => z.name === "cost-area")!;
+    pool.cards![1]!.rested = max === 2;
+    const onGiveRested = vi.fn();
+    const board = (position: View) => <Table sharedPlaymat view={position} pack={{ ...op, layout: boardLayout as BoardLayout }}
+      onChoose={vi.fn()} onGiveRested={onGiveRested} slots={{ prompt: <span>Skip DON!!</span>, controls: <span>All moves</span> }} />;
+    const { container, services, rerender } = renderWith(board(v));
+    const at = (h: number) => container.querySelector<HTMLButtonElement>(`button[data-card-handle="${h}"]`)!;
+    return { onGiveRested, at, user: userEvent.setup(), change: () => rerender(<ServicesProvider services={services}>{board(structuredClone(v))}</ServicesProvider>) };
+  }
+  it("keeps the first pick and returns focus to another eligible DON!!", async () => {
+    const { user, at, onGiveRested } = setup(10);
+    await user.click(at(22));
+    expect(screen.queryByText("Attach only 1 DON!!?")).toBeNull();
+    await user.click(at(10));
+    expect(screen.getByText("Test Character · 1 of 2")).toBeVisible();
+    expect(screen.getByText(/give this Character/)).toBeVisible();
+    expect(screen.queryByText("Skip DON!!")).toBeNull();
+    expect(screen.queryByText("All moves")).toBeNull();
+    expect(onGiveRested).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Choose another" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(at(21)).toHaveFocus();
+    expect(at(22)).toHaveAttribute("aria-pressed", "true");
+    await user.keyboard(" ");
+    await user.click(at(10));
+    expect(onGiveRested).toHaveBeenCalledExactlyOnceWith([22, 21]);
+  });
+  it("attaches only the exact card confirmed for the Leader, even after a repeated target click", async () => {
+    const { user, at, onGiveRested } = setup(1);
+    await user.click(at(22));
+    await user.dblClick(at(1));
+    expect(screen.getByText(/give this Leader/)).toBeVisible();
+    expect(onGiveRested).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Attach only 1" }));
+    expect(onGiveRested).toHaveBeenCalledExactlyOnceWith([22]);
+    expect(screen.queryByText("Attach only 1 DON!!?")).toBeNull();
+  });
+  it("lets the player select a second card directly and retires the question on a new position", async () => {
+    const { user, at, onGiveRested, change } = setup(10);
+    await user.click(at(21));
+    await user.click(at(10));
+    await user.click(at(22));
+    expect(screen.queryByText("Attach only 1 DON!!?")).toBeNull();
+    await user.click(at(21));
+    await user.click(at(10));
+    await user.keyboard("{Escape}");
+    expect(screen.getByText("Skip DON!!")).toBeVisible();
+    expect(at(22)).toHaveAttribute("aria-pressed", "true");
+    await user.click(at(10));
+    expect(screen.getByText("Attach only 1 DON!!?")).toBeVisible();
+    change();
+    expect(screen.queryByText("Attach only 1 DON!!?")).toBeNull();
+    expect(at(22)).toHaveAttribute("aria-pressed", "false");
+    expect(onGiveRested).not.toHaveBeenCalled();
+  });
+  it("submits directly if only one is legal", async () => {
+    const { user, at, onGiveRested } = setup(1, 1);
+    await user.click(at(22));
+    expect(onGiveRested).toHaveBeenCalledExactlyOnceWith([22]);
+    expect(screen.queryByText("Attach only 1 DON!!?")).toBeNull();
+  });
+});
+
+it("only turns and accepts rested cards for a two-card gift on the shared mat", async () => {
+  const v = view([0, 1, 2].map(index => ({ type: "mode", index })));
+  v.prompt = {
+    purpose: "how-many", options: [0, 1, 2].map(index => ({ kind: "mode", index })),
+    give_rested: { target: 1, cards: [22, 23], max: 2 },
+  };
+  const pool = v.players[0]!.zones.find(z => z.name === "cost-area")!;
+  Object.assign(pool, { count: 4, cards: [20, 21, 22, 23].map(h => card(h, "don", { rested: h >= 22 })) });
+  const onGiveRested = vi.fn();
+  const onChoose = vi.fn();
+  const { container } = renderWith(<Table view={v} pack={{ ...op, layout: boardLayout as BoardLayout }}
+    sharedPlaymat onChoose={onChoose} onGiveRested={onGiveRested} />);
+  const user = userEvent.setup();
+  const at = (h: number) => container.querySelector(`[data-card-handle="${h}"]`)!;
+  for (const h of [20, 21]) {
+    expect(at(h).closest(".z-item")).not.toHaveAttribute("data-rested");
+    expect(at(h)).toHaveAttribute("data-dimmed", "true");
+    await user.click(at(h));
+  }
+  expect(onGiveRested).not.toHaveBeenCalled();
+  for (const h of [22, 23]) {
+    expect(at(h).closest(".z-item")).toHaveAttribute("data-rested", "true");
+    await user.click(at(h));
+  }
+  await user.click(at(1));
+  expect(onGiveRested).toHaveBeenCalledExactlyOnceWith([22, 23]);
+  expect(onChoose).not.toHaveBeenCalled();
 });

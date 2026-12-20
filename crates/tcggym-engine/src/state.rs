@@ -599,6 +599,8 @@ pub(crate) struct ResourcePick {
     pub decider: usize,
     pub owner: usize,
     pub kind: PickKind,
+    /// Presentation only. Payment and effect rests use the same rules and replay answers.
+    pub payment: bool,
     pub candidates: Vec<Handle>,
     pub taken: Vec<Handle>,
     pub chosen: Vec<Handle>,
@@ -698,6 +700,7 @@ pub struct State {
     pub(crate) ending: bool,
     /// Task steps run by the action being applied (the loop guard; zero between calls, so not part of a save).
     pub(crate) steps: u32,
+    pub(crate) audit: Option<Box<crate::audit::Trace>>,
     pub(crate) shuffled: Option<Vec<Handle>>,
     /// Questions about which resource cards a rule used, asked before anything else happens (see `ResourcePick`).
     pub(crate) resource_picks: Vec<ResourcePick>,
@@ -2223,6 +2226,7 @@ impl State {
             used: Vec::new(),
             ending: false,
             steps: 0,
+            audit: None,
             shuffled: None,
             resource_picks: Vec::new(),
             family: None,
@@ -2265,6 +2269,7 @@ impl State {
             used: Vec::new(),
             ending: false,
             steps: 0,
+            audit: None,
             shuffled: None,
             resource_picks: Vec::new(),
             picked: Vec::new(),
@@ -2793,7 +2798,11 @@ impl State {
                 }
                 if pool {
                     let taken = candidates.iter().take(cost.max(0) as usize).copied().collect();
+                    let next = self.resource_picks.len();
                     self.note_resource_pick(p, p, PickKind::Rest, candidates, taken);
+                    if let Some(pick) = self.resource_picks.get_mut(next) {
+                        pick.payment = true;
+                    }
                 }
             }
         }
@@ -2851,7 +2860,7 @@ impl State {
             return;
         }
         crate::cov::hit("resource-pick");
-        self.resource_picks.push(ResourcePick { decider, owner, kind, candidates, taken, chosen: Vec::new() });
+        self.resource_picks.push(ResourcePick { decider, owner, kind, payment: false, candidates, taken, chosen: Vec::new() });
     }
 
     /// The candidates of the first open `ResourcePick` not chosen yet, each with its card.
@@ -5493,6 +5502,7 @@ impl State {
         if let Some(shuffled) = &mut self.shuffled {
             shuffled.extend(cards.iter().map(|card| card.handle));
         }
+        if let Some(audit) = &mut self.audit { audit.shuffle = true; }
         self.rng.shuffle(&mut cards);
         cards.iter_mut().for_each(|c| c.face_up = false);
         self.players[p].zones[roles.library] = cards;
@@ -5575,11 +5585,16 @@ impl State {
 
     pub(crate) fn run_tasks(&mut self) {
         loop {
+            if self.audit.is_some() { self.trace_visibility(); }
             self.check_end();
             if self.result.is_some() {
                 self.resource_picks.clear();
-            } else if self.prompt.is_none() && !self.resource_picks.is_empty() {
-                self.settle_resource_picks();
+            } else if self.prompt.is_none() && !self.resource_picks.is_empty() && self.settle_resource_picks() {
+                // A play can queue its entry effects in the same step as the payment.
+                // Park them on the saved task stack before pausing for the resource choice.
+                // They must not resolve until the player has decided which cards paid.
+                self.flush_triggers();
+                return;
             }
             if self.result.is_some() || self.prompt.is_some() {
                 self.queued.clear();
@@ -5882,6 +5897,7 @@ impl State {
     }
 
     fn offer(&mut self, prompt: Prompt) {
+        if let Some(audit) = &mut self.audit { audit.priority.insert(prompt.player); }
         if prompt.auto && prompt.options.len() == 1 {
             self.spend_step();
             if self.result.is_some() {
@@ -6434,6 +6450,9 @@ impl State {
             return false;
         }
         self.players[owner].zones[zone][index].face_up = true;
+        if let Some(audit) = &mut self.audit {
+            for seen in &mut audit.seen { seen.insert(handle); }
+        }
         if scoped {
             self.stack.insert(self.stack.len() - 1, Task::ClearReveals(vec![handle]));
         }
@@ -7485,6 +7504,9 @@ impl State {
             Block::LookTop { filter, take, optional, reveal, .. } => match look_phase(t.sub) {
                 LookPhase::Take(k) => {
                     let remaining = look_remaining(&self.ctx(), t.player, block, t.number, k);
+                    if let Some(audit) = &mut self.audit {
+                        audit.seen[t.player].extend(self.players[t.player].zones[roles.library].iter().take(remaining).map(|c| c.handle));
+                    }
                     if k == 0 && deferred_look(&game.ruleset, block) {
                         self.picked.clear();
                         let owner = &mut self.players[t.player];
@@ -7878,6 +7900,7 @@ impl State {
         if let Some(shuffled) = &mut self.shuffled {
             shuffled.extend(cards.iter().map(|card| card.handle));
         }
+        if let Some(audit) = &mut self.audit { audit.shuffle = true; }
         self.rng.shuffle(&mut cards);
         for card in &mut cards {
             self.forget_effect_reveal(card.handle);

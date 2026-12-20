@@ -86,6 +86,7 @@ it("offers the picture download to an uninvited account that accepted the agreem
     .mockResolvedValueOnce(null);
   let finish: (v: string) => void = () => {};
   const cards = vi.fn<NonNullable<import("../stores/art.ts").ArtTools["pictures"]>>(async (action, report) => {
+    if (action === "activate") return "1.0.0";
     if (action !== "install") return null;
     report({ phase: "Downloading", done: 10, total: 20 });
     return new Promise<string>(resolve => { finish = resolve; });
@@ -100,12 +101,12 @@ it("offers the picture download to an uninvited account that accepted the agreem
   finish("1.0.0");
   await screen.findByText(/Pictures 1.0.0 installed/);
   await act(async () => { await ui.services.platform.account!({ type: "sign_out" }); });
-  expect(screen.queryByText("Update One Piece pictures")).toBeNull();
+  expect(screen.queryByText("Update")).toBeNull();
   await userEvent.click(screen.getByText("Remove pictures"));
   await userEvent.click(screen.getByText("Confirm removal"));
   await screen.findByText("Sign in to add One Piece card pictures.");
   expect(screen.queryByText("Add One Piece pictures")).toBeNull();
-  expect(cards.mock.calls.map(c => c[0])).toEqual(["status", "install", "remove"]);
+  expect(cards.mock.calls.map(c => c[0])).toEqual(["status", "install", "activate", "check", "remove"]);
 });
 
 describe("sign-in methods follow the account service settings", () => {
@@ -235,7 +236,7 @@ async function cardsPanel(account: Account, cards: Cards) {
 
 it("shows the card notice before the first download; Cancel downloads nothing; Add needs the tick", async () => {
   const account = vi.fn<Account>().mockResolvedValueOnce(ready).mockResolvedValueOnce({ ...ready, card_notice: true });
-  const cards = vi.fn<Cards>(async action => action === "install" ? "1.0.0" : null);
+  const cards = vi.fn<Cards>(async action => action === "install" || action === "activate" ? "1.0.0" : null);
   await cardsPanel(account, cards);
   await userEvent.click(await screen.findByText("Add One Piece pictures"));
   const dialog = await screen.findByRole("dialog", { name: "Before you add the One Piece card pictures" });
@@ -248,8 +249,8 @@ it("shows the card notice before the first download; Cancel downloads nothing; A
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(cards.mock.calls.map(c => c[0])).toEqual(["status"]);
   expect(account).toHaveBeenCalledTimes(1);
-  // The fine print stays in the panel.
-  expect(screen.getByText(/Card pictures and names belong to their respective owners. TCGgym is unofficial/)).toBeInTheDocument();
+  // The game credit stays in the section when the download notice closes.
+  expect(screen.getByText(/TCGgym is unofficial and does not own the artwork/)).toBeVisible();
 
   await userEvent.click(screen.getByText("Add One Piece pictures"));
   // Ticking starts unticked again after Cancel.
@@ -260,7 +261,7 @@ it("shows the card notice before the first download; Cancel downloads nothing; A
   expect(account).toHaveBeenLastCalledWith({ type: "card_notice", notice: "card-notice-1", confirmed: true });
   await screen.findByText(/Pictures 1.0.0 installed/);
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(cards.mock.calls.map(c => c[0])).toEqual(["status", "install"]);
+  expect(cards.mock.calls.map(c => c[0])).toEqual(["status", "install", "activate", "check"]);
   expect(CARD_NOTICE).toBe("card-notice-1");
 });
 
@@ -277,21 +278,38 @@ it("downloads nothing when the notice can't be recorded", async () => {
   expect(cards.mock.calls.map(c => c[0])).toEqual(["status"]);
 });
 
+it("checks on opening Card pictures and never offers an update on a failed or current check", async () => {
+  const account = vi.fn<Account>().mockResolvedValue(ready);
+  const cards = vi.fn<Cards>().mockResolvedValueOnce("1.0.0").mockRejectedValueOnce("offline").mockResolvedValue(null);
+  await cardsPanel(account, cards);
+  await screen.findByText("Couldn’t check for updates.");
+  expect(screen.queryByText("Update")).toBeNull();
+  expect(screen.queryByText("Up to date")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "General" }));
+  await managePictures();
+  expect(await screen.findByText("Up to date")).toBeVisible();
+  expect(screen.queryByText("Update")).toBeNull();
+  expect(cards.mock.calls.map(c => c[0])).toEqual(["status", "check", "check"]);
+});
+
 it("remembers the accepted notice for the first download and for updates", async () => {
   const account = vi.fn<Account>().mockResolvedValue({ ...ready, card_notice: true });
   let installed: string | null = null;
   const cards = vi.fn<Cards>(async action => {
-    if (action === "install") installed = installed ? "1.1.0" : "1.0.0";
+    if (action === "check") return installed === "1.0.0" ? "1.1.0" : null;
+    if (action === "install") return "1.0.0";
+    if (action === "stage") return "1.1.0";
+    if (action === "activate") installed = installed ? "1.1.0" : "1.0.0";
     return installed;
   });
   await cardsPanel(account, cards);
   await userEvent.click(await screen.findByText("Add One Piece pictures"));
   await screen.findByText(/Pictures 1.0.0 installed/);
-  await userEvent.click(screen.getByText("Update One Piece pictures"));
+  await userEvent.click(await screen.findByText("Update"));
   await screen.findByText(/Pictures 1.1.0 installed/);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(account).not.toHaveBeenCalledWith(expect.objectContaining({ type: "card_notice" }));
-  expect(cards.mock.calls.map(c => c[0])).toEqual(["status", "install", "install"]);
+  expect(cards.mock.calls.map(c => c[0])).toEqual(["status", "install", "activate", "check", "stage", "activate", "check"]);
 });
 
 it("shows the notice again when the server asks for a newer version, including before an update", async () => {
@@ -300,16 +318,17 @@ it("shows the notice again when the server asks for a newer version, including b
   let asked = false;
   const cards = vi.fn<Cards>(async action => {
     if (action === "status") return "1.0.0";
+    if (action === "check") return asked ? null : "1.1.0";
     if (!asked) { asked = true; throw new Error(NOTICE_REQUIRED); }
     return "1.1.0";
   });
   await cardsPanel(account, cards);
-  await userEvent.click(await screen.findByText("Update One Piece pictures"));
+  await userEvent.click(await screen.findByText("Update"));
   await screen.findByRole("dialog", { name: "Before you add the One Piece card pictures" });
   expect(screen.queryByText(NOTICE_REQUIRED)).toBeNull();
   await userEvent.click(screen.getByLabelText("I understand"));
   await userEvent.click(screen.getByRole("button", { name: "Add pictures" }));
   expect(account).toHaveBeenLastCalledWith({ type: "card_notice", notice: CARD_NOTICE, confirmed: true });
   await screen.findByText(/Pictures 1.1.0 installed/);
-  expect(cards.mock.calls.map(c => c[0])).toEqual(["status", "install", "install"]);
+  expect(cards.mock.calls.map(c => c[0])).toEqual(["status", "check", "stage", "stage", "activate", "check"]);
 });

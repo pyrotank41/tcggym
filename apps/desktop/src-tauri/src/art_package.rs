@@ -26,6 +26,8 @@ use tcggym_engine::art_source::{valid_art_id, HARD_MAX_IMAGE_BYTES};
 use tempfile::{tempdir_in, NamedTempFile};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
+pub mod sources;
+
 const FORMAT: &str = "tcggym-art-v1";
 const MAX: u64 = 1536 * 1024 * 1024;
 const COUNT: usize = 10000;
@@ -93,7 +95,10 @@ fn catalog(state: &AppState, pack: Option<String>, folder: String) -> Res<Catalo
         if !valid_id(&game) {
             return Err("Unsupported game name.".into());
         }
-        let dirs = s.app.art_dirs(&id, &folder)?;
+        let dirs = match sources::read(&s.data, &game)? {
+            Some(list) => list.iter().filter_map(|source| source.directory(&s.data, &game)).collect(),
+            None => s.app.art_dirs(&id, &folder)?,
+        };
         let included = ids.iter().filter(|key| id == crate::game_updates::ID &&
             s.card_images.as_ref().is_some_and(|pictures| pictures.contains(key))).cloned().collect();
         Ok(Catalog {
@@ -229,7 +234,7 @@ pub(crate) fn member(zip: &mut ZipArchive<File>, name: &str, cap: u64) -> Res<Ve
     Ok(bytes)
 }
 
-fn install(cat: &Catalog, path: &Path, job: &Job) -> Res<usize> {
+fn install(cat: &Catalog, path: &Path, job: &Job, source: sources::Source, replace: Option<String>) -> Res<usize> {
     let meta = fs::symlink_metadata(path).map_err(|_| BAD)?;
     if !meta.is_file() || meta.len() > MAX {
         return Err(BAD.into());
@@ -251,21 +256,7 @@ fn install(cat: &Catalog, path: &Path, job: &Job) -> Res<usize> {
     if !valid_id(&manifest.game) || manifest.game != cat.game {
         return Err("This package is for a different game.".into());
     }
-    let parent = cat.data.join("art-library");
-    let root = parent.join(&cat.game);
-    for dir in [&parent, &root] {
-        if !dir.exists() {
-            fs::create_dir(dir).map_err(|_| IO)?;
-        }
-        if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
-            return Err(IO.into());
-        }
-    }
-    let old = library_dir(&cat.data, &cat.game);
-    let index = root.join("active.json");
-    if old.is_none() && fs::symlink_metadata(&index).is_ok() {
-        return Err("Cannot read the existing library.".into());
-    }
+    let root = sources::root(&cat.data, &cat.game)?;
     let stage = tempdir_in(&root).map_err(|_| IO)?;
     let known: BTreeSet<_> = cat.ids.iter().collect();
     let mut seen = BTreeSet::new();
@@ -288,12 +279,6 @@ fn install(cat: &Catalog, path: &Path, job: &Job) -> Res<usize> {
             return Err(format!("{} failed its checksum. No changes made.", e.id));
         }
         validate(&e.id, &e.ext, &bytes)?;
-        if old
-            .as_ref()
-            .is_some_and(|d| image_path(std::slice::from_ref(d), &e.id).is_some())
-        {
-            continue;
-        }
         fs::write(stage.path().join(name), bytes).map_err(|_| IO)?;
         added += 1;
     }
@@ -303,22 +288,8 @@ fn install(cat: &Catalog, path: &Path, job: &Job) -> Res<usize> {
     {
         return Err("No cards in this package match the installed catalog.".into());
     }
-    if added == 0 {
-        return Ok(0);
-    }
-    if let Some(old) = old {
-        for item in fs::read_dir(&old).map_err(|_| IO)? {
-            let entry = item.map_err(|_| IO)?;
-            if !entry.file_type().is_ok_and(|t| t.is_file()) {
-                return Err(IO.into());
-            }
-            fs::hard_link(entry.path(), stage.path().join(entry.file_name())).map_err(|_| IO)?;
-        }
-    }
     job.report("Verifying", total, total)?;
-    let name = format!("set-{:016x}", tcggym_app::fresh_seed());
-    fs::rename(stage.path(), root.join(&name)).map_err(|_| IO)?;
-    write_internal(&index, &name)?;
+    sources::publish(&root, source, stage, replace)?;
     Ok(added)
 }
 
@@ -348,25 +319,104 @@ mod tests {
         }
     }
 
+    fn install(cat: &Catalog, path: &Path, job: &Job) -> Res<usize> {
+        super::install(cat, path, job, sources::Source::new("file", "Example"), None)
+    }
+
     #[test]
-    fn merge_preserves_existing_art_and_reimport_is_a_noop() {
+    fn migrated_sources_reorder_across_restarts_and_delete_only_the_selected_copy() {
+        use crate::{DesktopApp, game_updates, card_pictures};
+        use sources::{Edit, change};
+        let data = tempfile::tempdir().unwrap();
+        let original = tempfile::tempdir().unwrap();
+        let personal = original.path().join("TC-R01.png");
+        image::RgbImage::from_pixel(3, 4, image::Rgb([1u8, 0, 128])).save(&personal).unwrap();
+        let root = sources::root(data.path(), "onepiece").unwrap();
+        let old = "set-0123456789abcdef";
+        fs::create_dir(root.join(old)).unwrap();
+        image::RgbImage::from_pixel(3, 4, image::Rgb([99u8, 0, 128])).save(root.join(old).join("TC-R01.png")).unwrap();
+        write_internal(&root.join("active.json"), &old).unwrap();
+        let stage = data.path().join("card-pictures/1.0.0");
+        fs::create_dir_all(&stage).unwrap();
+        let (key, feed) = card_pictures::tests::sample(&stage, "1.0.0");
+        fs::write(stage.join("signed.json"), feed).unwrap();
+        game_updates::TEST_KEY.with(|k| *k.borrow_mut() = Some(key.clone()));
+        let pack = game_updates::ID.to_string();
+        let folder = original.path().to_string_lossy().to_string();
+        let open = || {
+            let mut app = DesktopApp::new(data.path().into());
+            app.install(&tcggym_app::dto::PackSource::Onepiece).unwrap();
+            AppState(std::sync::Mutex::new(app))
+        };
+        let app = open();
+        app.0.lock().unwrap().app.grant_art_folder(original.path()).unwrap();
+        let cat = catalog(&app, Some(pack.clone()), folder.clone()).unwrap();
+        let list = change(&cat, Edit::List).unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[1].id, old);
+        assert_eq!(list[2].id, "hosted");
+        assert!(!stage.exists());
+        assert!(root.join("hosted/1.0.0/signed.json").is_file());
+        let first = list[0].id.clone();
+        let face = |app: &AppState| crate::do_card_art(app, pack.clone(), folder.clone(), "TC-R01".into()).unwrap().unwrap();
+        let before = face(&app);
+        assert!(before.starts_with("data:image/png"));
+        assert_eq!(change(&cat, Edit::List).unwrap(), list);
+        change(&cat, Edit::Move { id: "hosted".into(), to: first.clone() }).unwrap();
+        drop(app);
+        let app = open();
+        assert!(face(&app).starts_with("data:image/webp"));
+        change(&cat, Edit::Move { id: first.clone(), to: "hosted".into() }).unwrap();
+        assert_eq!(face(&app), before);
+        assert!(change(&cat, Edit::Remove { id: "../outside".into() }).is_err());
+        change(&cat, Edit::Remove { id: first.clone() }).unwrap();
+        assert!(personal.is_file() && root.join(old).is_dir() && !root.join(first).exists());
+        assert!(face(&app).starts_with("data:image/webp"));
+        change(&cat, Edit::Move { id: old.into(), to: "hosted".into() }).unwrap();
+        assert_ne!(face(&app), before);
+        assert!(face(&app).starts_with("data:image/png"));
+        assert!(sources::read(data.path(), "other").unwrap().is_none());
+        assert!(sources::root(data.path(), "..").is_err());
+        game_updates::TEST_KEY.with(|k| *k.borrow_mut() = None);
+    }
+
+    #[test]
+    fn a_failed_update_preserves_the_offline_copy_and_a_valid_one_keeps_its_place() {
+        let data = tempfile::tempdir().unwrap();
+        let cat = fixture(data.path());
+        let path = &cat.dirs[0];
+        sources::import_folder(&cat, path, &job(), None).unwrap();
+        let saved = sources::read(data.path(), "sample").unwrap().unwrap();
+        let id = saved.last().unwrap().id.clone();
+        let copy = saved.last().unwrap().directory(data.path(), "sample").unwrap();
+        fs::write(path.join("TEST-1.png"), "unavailable").unwrap();
+        assert!(sources::import_folder(&cat, path, &job(), Some(id.clone())).is_err());
+        assert_eq!(sources::read(data.path(), "sample").unwrap().unwrap(), saved);
+        assert!(copy.join("TEST-1.png").is_file());
+        fs::copy(path.join("TEST-2.png"), path.join("TEST-1.png")).unwrap();
+        sources::import_folder(&cat, path, &job(), Some(id)).unwrap();
+        fs::remove_dir_all(path).unwrap();
+        let next = sources::read(data.path(), "sample").unwrap().unwrap();
+        assert_eq!(next.len(), saved.len());
+        assert!(!copy.exists());
+        assert!(next.last().unwrap().directory(data.path(), "sample").unwrap().join("TEST-1.png").is_file());
+    }
+
+    #[test]
+    fn overlapping_packages_keep_separate_copies_and_cannot_cross_games() {
         let d = tempfile::tempdir().unwrap();
         let mut c = fixture(d.path());
         let p = d.path().join("sample.tcgart");
-        let second = c.ids.pop().unwrap();
         export(&c, &p, &job()).unwrap();
-        assert_eq!(install(&c, &p, &job()).unwrap(), 1);
-        let old = library_dir(d.path(), "sample").unwrap();
-        let original = fs::read(old.join("TEST-1.png")).unwrap();
+        assert_eq!(install(&c, &p, &job()).unwrap(), 2);
         fs::copy(c.dirs[0].join("TEST-2.png"), c.dirs[0].join("TEST-1.png")).unwrap();
-        c.ids.push(second);
         export(&c, &p, &job()).unwrap();
-        assert_eq!(install(&c, &p, &job()).unwrap(), 1);
-        let active = library_dir(d.path(), "sample").unwrap();
-        assert_eq!(fs::read(active.join("TEST-1.png")).unwrap(), original);
-        assert!(active.join("TEST-2.png").is_file());
-        assert_eq!(install(&c, &p, &job()).unwrap(), 0);
-        assert_eq!(library_dir(d.path(), "sample").unwrap(), active);
+        assert_eq!(install(&c, &p, &job()).unwrap(), 2);
+        let list = sources::read(d.path(), "sample").unwrap().unwrap();
+        let copies: Vec<_> = list.iter().filter_map(|s| s.directory(d.path(), "sample"))
+            .map(|dir| fs::read(dir.join("TEST-1.png")).unwrap()).collect();
+        assert_eq!(copies.len(), 2);
+        assert_ne!(copies[0], copies[1]);
         c.game = "other".into();
         assert!(install(&c, &p, &job()).is_err());
     }
@@ -380,9 +430,9 @@ mod tests {
         let stopped = job();
         stopped.cancel.store(true, Ordering::Relaxed);
         assert_eq!(install(&c, &p, &stopped).unwrap_err(), STOP);
-        assert!(library_dir(d.path(), "sample").is_none());
+        assert!(sources::read(d.path(), "sample").unwrap().is_none());
         install(&c, &p, &job()).unwrap();
-        let first = library_dir(d.path(), "sample");
+        let first = sources::read(d.path(), "sample").unwrap();
         for kind in [
             "path",
             "checksum",
@@ -434,7 +484,7 @@ mod tests {
             serde_json::to_writer(&mut writer, &manifest).unwrap();
             writer.finish().unwrap();
             assert!(install(&c, &p, &job()).is_err(), "{kind}");
-            assert_eq!(library_dir(d.path(), "sample"), first);
+            assert_eq!(sources::read(d.path(), "sample").unwrap(), first);
             assert!(!d.path().join("outside.png").exists());
         }
     }
@@ -469,9 +519,23 @@ mod tests {
 #[serde(rename_all = "lowercase")]
 pub enum Action {
     Import,
+    Folder,
     Export,
     Download,
 }
+// The first visit to a game migrates local pictures off the UI thread.
+// Future visits use the saved order and never revisit the original folder.
+pub async fn status(s: State<'_, AppState>, pack: String, folder: String) -> Res<tcggym_app::dto::ArtStatus> {
+    let cat = catalog(&s, Some(pack), folder)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if sources::read(&cat.data, &cat.game)?.is_none() {
+            sources::change(&cat, sources::Edit::List)?;
+        }
+        let result = cat.summary();
+        Ok(tcggym_app::dto::ArtStatus { total: result.total, present: result.present })
+    }).await.map_err(|_| IO)?
+}
+
 #[tauri::command]
 pub async fn library_status(
     s: State<'_, AppState>,
@@ -590,12 +654,16 @@ pub async fn card_package(
     s: State<'_, AppState>,
     run: State<'_, art::ArtState>,
     action: Action,
+    replace: Option<String>,
     link: Option<String>,
     pack: Option<String>,
     folder: String,
     on_progress: Channel<Progress>,
 ) -> Res<Option<usize>> {
     let cat = catalog(&s, pack, folder)?;
+    if sources::read(&cat.data, &cat.game)?.is_none() {
+        return Err("Open Card pictures before changing sources.".into());
+    }
     if matches!(action, Action::Download) && cat.game == "onepiece" {
         use tauri::Manager;
         app.state::<crate::accounts::Accounts>().require_one_piece().await?;
@@ -614,11 +682,13 @@ pub async fn card_package(
     };
     let result = async {
         let mut download = None;
+        let mut host = None;
         let path = match action {
+            Action::Folder => dialog(app, |d| d.set_title("Choose a picture folder").blocking_pick_folder()).await?,
             Action::Import => {
                 dialog(app, |d| {
                     d.set_title("Import card art")
-                        .add_filter("TCG Gym artwork", &["tcgart"])
+                        .add_filter("TCGgym artwork", &["tcgart"])
                         .blocking_pick_file()
                 })
                 .await?
@@ -627,13 +697,14 @@ pub async fn card_package(
                 let name = format!("{}.tcgart", cat.game);
                 dialog(app, move |d| {
                     d.set_title("Export card art")
-                        .add_filter("TCG Gym artwork", &["tcgart"])
+                        .add_filter("TCGgym artwork", &["tcgart"])
                         .set_file_name(name)
                         .blocking_save_file()
                 })
                 .await?
             }
             Action::Download => {
+                host = public_url(link.as_deref().ok_or(LINK)?)?.domain().map(str::to_owned);
                 let tmp = tokio::select! {
                     result=fetch(&cat,&job,link)=>result?,
                     _=art::cancelled(&job.cancel)=>return Err(STOP.into())
@@ -648,7 +719,12 @@ pub async fn card_package(
             let _keep = download;
             match action {
                 Action::Export => export(&cat, &path, &job),
-                _ => install(&cat, &path, &job),
+                Action::Folder => sources::import_folder(&cat, &path, &job, replace),
+                _ => {
+                    let source = if let Some(host) = host { sources::Source::new("link", &host) }
+                        else { sources::Source::new("file", sources::label(&path)) };
+                    install(&cat, &path, &job, source, replace)
+                }
             }
             .map(Some)
         })

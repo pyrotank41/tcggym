@@ -1,10 +1,12 @@
 # Online play
 
-**Online play is open to anyone who signs in.** Sign in under **Settings** in the desktop release with Discord (email sign-in when available) and accept the current agreement. The [One Piece card list](CARD_DOWNLOAD.md) installs by itself, and the same account can add the card pictures without an invitation. A room uses the card list version its host chose. A joiner who lacks it gets it automatically. Then choose **One Piece → Play → Play a friend → Online room**. Choose a format and deck and create a room or enter a friend's room code. If all 30 rooms are in use, the app shows that you're in the queue and asks again every 20 seconds, which keeps your place. Choose **Stop waiting** to give it up.
+Any game can [declare online rooms](GAME_AUTHORS.md#online-rooms). Its maker is responsible for compatibility. The desktop shows a local play note if rooms are unavailable. For a supported game, sign in under **Settings** and accept the current agreement. Open the game and choose **Play → Play a friend → Online room**. The host and guest need the same release, card list and format as the referee. The desktop can fetch missing versions from a configured signed feed. Choose a format and deck and create a room or enter a friend's room code. If all 30 rooms are in use, the app shows that you're in the queue and asks again every 20 seconds, which keeps your place. Choose **Stop waiting** to give it up.
+
+In a friend room, **Create room** and **Join** mark you ready. Use **Copy** to send the code to your friend. The game starts when both players are ready. Before it starts, choose **Change deck** to take back your confirmation or **Leave room** to exit. The creator can change the clock until a friend joins. After a deck or clock change, both players must confirm again. Older versions may still ask players to select **Ready** when they join.
 
 To [invite a registered program](SEAT_API.md#invite-a-registered-program), select its name under **Your apps** on the game’s Play tab. Pick a format and deck, check the opponent and select **Start**.
 
-The [hosted referee](../deploy/rooms/README.md) deals the cards, checks each choice and keeps the clock. It sends each player only what their seat can see. Each person can hold three unfinished rooms at a time. When the referee is busy or has trouble, the app says so in plain words and offline play keeps working. See the [capacity tests](LOAD_TEST.md) before raising the room limit.
+The [hosted referee](../deploy/rooms/README.md) deals the cards, checks each choice and keeps the clock. It sends each player only what their seat can see. The desktop keeps one room open at a time across games and channels. Select **In a room** next to your account to return from any game page. You can practice locally while waiting. Once the online match starts, return to it or leave before starting another game. When the referee is busy or has trouble, the app says so in plain words and offline play keeps working. See the [capacity tests](LOAD_TEST.md) before raising the room limit.
 
 ## Try a local room
 
@@ -26,10 +28,10 @@ export TCGGYM_LOOPBACK_TEST=1
 npm run dev
 ```
 
-1. In **Settings → Play**, enable **Show the advanced panel**. Choose **One Piece → Play → Play a friend → Online room** and pick a format and deck.
+1. In **Settings → Play**, enable **Show the advanced panel**. Choose **Play → Play a friend → Online room** and pick a format and deck.
 2. Keep the address `127.0.0.1:8787`, choose a deck and select **Create room**. The 12-character code works once. An idle waiting room expires after ten minutes.
 3. Open another development instance with the same flag. On macOS, run `TCGGYM_LOOPBACK_TEST=1 ./target/debug/tcggym-desktop` from the root in another terminal. The instances share a local profile. Choose the same game, enter the code and select **Join room**.
-4. Check your deck, format and timer. Desktop rooms between people reveal final card lists by default. To check this setting from a client, read `status.post_game_reveal` through the [Seat API](SEAT_API.md). Both players choose **Ready**. Changing a deck or the clock clears both confirmations.
+4. Check that the game starts automatically when the second player joins. Desktop rooms between people reveal final card lists by default. To check this setting from a client, read `status.post_game_reveal` through the [Seat API](SEAT_API.md).
 
 To try a program opponent, choose **Your apps → Play a program**, pick a format and deck, select **Create room for a program** and replace `CODE` with the room code in this command.
 
@@ -45,7 +47,7 @@ The host fixes the [game version and format](GAMES.md#rooms) when creating a roo
 
 Choose Off, Store, Championship or Custom before play. The clock follows the person making the decision, including a response on the other player's turn. A lost connection can pause the clock after five seconds, up to 90 seconds total per seat. Referee downtime is paused.
 
-Keep the app open if the connection drops and select **Reconnect to match**. Closing the app discards the seat key. To resume after a referee restart, use the same database, engine, packs and port. Stopping the temporary test script removes its database.
+Keep the app open if the connection drops and select **Reconnect to match**. For hosted rooms, the desktop keeps the seat key in the system credential store. Reopen the app with the same account on this computer to return while the seat is still available. Closing the app does not extend the grace period. Leaving explicitly clears the saved seat. Local program connections close with the app. To resume after a referee restart, use the same database, engine, packs and port. Stopping the temporary test script removes its database.
 
 ## After the game
 
@@ -53,7 +55,7 @@ The result stays over the final board until you choose what to do. Select **Watc
 
 If the room replay can no longer open, the desktop can show the positions it received for your seat during this session. This view can skip moves between checks. It stays in memory and cannot switch seats. The same option is available when the local tournament clock ends a game before the engine records a result.
 
-In games between people, **Opponent’s cards** shows the opponent's deck list, final hand and remaining Life by default. The room creator can disable this before play through the [Seat API](SEAT_API.md). Earlier replay steps still show only what your seat could see at that point. The reveal setting and community sharing are separate.
+For games with individual player zones, **Opponent’s cards** can show the opponent's deck list, final hand and remaining Life by default. The room creator can disable this before play through the [Seat API](SEAT_API.md). Earlier replay steps still show only what your seat could see at that point. The reveal setting and community sharing are separate.
 
 The first time you start a named app, agree to its maker's terms before the invitation goes out. During play it sees only its own seat. Once the game ends it can request the complete game. For a manual connection by code, sharing still requires a separate choice at confirmation. See [game storage](GAME_STORAGE.md).
 

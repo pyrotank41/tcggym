@@ -4,7 +4,7 @@ A program can take one seat at the table. It supplies its own deck, sees what it
 
 ## Join a desktop game
 
-1. In the [desktop app](APP_SHELL.md), turn on the advanced panel in **Settings → Play**. Choose **One Piece → Play → Your apps → Play a program**. Pick your format and deck, then select **Connect a program (Advanced) → Open connection**.
+1. In the [desktop app](APP_SHELL.md), turn on the advanced panel in **Settings → Play**. Choose **Play → Your apps → Play a program**. Pick your format and deck, then select **Connect a program (Advanced) → Open connection**.
 2. Give only the program you want to play the **Seat endpoint** and **One-time code**. It must run on the same computer. No account or access token is needed.
 3. To try the included random player, replace `CODE` below with the one-time code and `ADDRESS` with just the host and port from the endpoint. Leave out `http://` and `/rooms/v2`. Run from the repository root.
 

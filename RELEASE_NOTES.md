@@ -1,5 +1,13 @@
-# TCGgym 0.3.4
+# TCGgym 0.3.5
 
+- Play a series with a friend or an app. Keep the score, change decks between games and revisit your head-to-head history.
+- Choose a deck recommended by an app, request your own list or let the app choose. See your place in the queue while you wait.
+- In supported matches, preview an earlier move and ask your opponent to rewind. Both players share the limit you choose for the game.
+- Find the main game controls at the bottom of the table. The turn indicator stays at the top. Choose your preferred match log and preview layout in Game settings.
+- In One Piece, click either trash pile to see every card, top card first. Double DON!! payment choices now preserve pending effects.
+- Choose **Report a problem** in Settings or the Match menu to open a draft on GitHub. Review it before posting.
+- Each game remembers its own table and card settings. Existing choices serve as defaults.
+- Saved games and card lists stay with their game. Games can declare support for online rooms. Beta formats have separate rooms and records.
 - Open **Game settings** in One Piece to change card pictures, table options and Beta rules. Your saved choices carry over.
 - The first time you start a named app, you can read and accept the maker's terms before TCGgym sends the invitation. If the terms link changes, TCGgym asks again.
 - During the game, TCGgym never shares anything an opponent isn't allowed to see. The complete game is shared with the app only when it ends. Games between people stay separate.

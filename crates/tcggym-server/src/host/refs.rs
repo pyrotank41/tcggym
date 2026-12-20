@@ -15,6 +15,10 @@ pub(super) struct References {
 }
 
 impl References {
+    pub fn retire_all(&mut self) {
+        self.visible.clear();
+    }
+
     pub fn forget(&mut self, shuffled: &[Handle]) {
         for h in shuffled {
             self.visible.remove(h);
@@ -70,6 +74,39 @@ fn visit(o: &mut Observation, mut map: impl FnMut(&mut Handle)) {
             m.unit.iter_mut().for_each(&mut map);
         }
     }
+    for zone in &mut o.view.table {
+        for c in zone.cards.iter_mut().flatten() {
+            card(c, &mut map);
+        }
+        for c in &mut zone.face_up {
+            card(&mut c.card, &mut map);
+        }
+    }
+    if let Some(hand) = &mut o.view.melds {
+        for c in hand
+            .melds
+            .iter_mut()
+            .flat_map(|m| &mut m.cards)
+            .chain(&mut hand.deadwood)
+        {
+            card(c, &mut map);
+        }
+    }
+    if let Some(round) = &mut o.view.round {
+        if let Some(c) = &mut round.knock_card {
+            card(c, &mut map);
+        }
+        for seat in &mut round.seats {
+            for c in seat
+                .melds
+                .iter_mut()
+                .flat_map(|m| m.cards.iter_mut().chain(&mut m.laid_off))
+                .chain(&mut seat.deadwood)
+            {
+                card(c, &mut map);
+            }
+        }
+    }
     for choice in &mut o.view.legal_choices {
         use Choice::*;
         match choice {
@@ -110,10 +147,16 @@ fn visit(o: &mut Observation, mut map: impl FnMut(&mut Handle)) {
                 Yes | No | Pass | Seat { .. } | Missing => (),
             }
         }
+        if let Some(pick) = &mut prompt.resource_pick {
+            pick.payment_cards.iter_mut().for_each(&mut map);
+        }
         if let Some(g) = &mut prompt.give_rested {
             map(&mut g.target);
             g.cards.iter_mut().for_each(&mut map);
         }
+    }
+    for pick in &mut o.resource_picks {
+        pick.candidates.iter_mut().chain(&mut pick.taken).chain(&mut pick.chosen).for_each(&mut map);
     }
     o.place_given_at_turn_start
         .iter_mut()

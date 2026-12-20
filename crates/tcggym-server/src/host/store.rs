@@ -23,16 +23,16 @@ with changed as (
   started_at=coalesce(m.started_at,excluded.started_at), updated_at=now(),
   finished_at=excluded.finished_at
  where m.revision=$9 and m.has_program_seat=$4 and m.finished_at is null and m.abandoned_at is null
- returning id,started_at
+ returning id,started_at,session_id
 ), event as (
  insert into game.commands
  (match_id,revision,seat,command_id,decision_revision,decision,fingerprint,reply_frame,elapsed_ms)
  select id,$7,$10,$11,$12,$13,$14,$15,$16 from changed where $10::smallint is not null
 ), summary as (
  insert into game.summaries
- (match_id,player0,player1,has_program_seat,decks,leaders,result,turn_count,elapsed_ms,timer,manifest,started_at,finished_at)
+ (match_id,player0,player1,has_program_seat,decks,leaders,result,turn_count,elapsed_ms,timer,manifest,started_at,finished_at,rewind_enabled,rewound,session_id,public_facts)
  select id,$2,$3,$4,$18::jsonb->'decks',$18->'leaders',$8,($18->>'turn_count')::bigint,
-        $16,$18->'timer',$18->'manifest',started_at,now()
+        $16,$18->'timer',$18->'manifest',started_at,now(),($18->>'rewind_enabled')::boolean,($18->>'rewound')::smallint,session_id,$18->'public_facts'
  from changed where $8 is not null
 ), watermark as (
  update game.referee set uptime_ms=greatest(uptime_ms,$17),
@@ -63,6 +63,10 @@ pub enum Records {
 }
 
 impl Records {
+    fn accepts(self, game: &Game) -> bool {
+        game.supports_online_rooms() && on_channel(game, self == Self::Beta)
+    }
+
     fn login(self) -> &'static str {
         match self {
             Records::Main => "tcggym_referee",
@@ -76,7 +80,7 @@ impl Records {
         }
     }
     /// The queries name the main schema; the beta referee uses its twin.
-    fn sql(self, query: &str) -> String {
+    pub(super) fn sql(self, query: &str) -> String {
         match self {
             Records::Main => query.to_owned(),
             Records::Beta => query.replace("game.", "game_beta."),
@@ -93,7 +97,7 @@ struct CachedReplay {
 
 pub(super) struct Store {
     pub(super) db: Client,
-    records: Records,
+    pub(super) records: Records,
     write: Statement,
     checkpoint: Statement,
     // Finished games are lazy-loaded. Persist uptime across successive idle
@@ -119,6 +123,9 @@ impl Server {
     ) -> DbResult<Self> {
         if matches!(self.gate, Gate::Closed) {
             return Err("Account gate required.".into());
+        }
+        if self.catalogs.iter().any(|c| !records.accepts(&c.game)) {
+            return Err("The room catalog does not match the records channel.".into());
         }
         let mut config: Config = url.parse()?;
         if config.get_user().and_then(|u| u.split('.').next()) != Some(records.login())
@@ -149,17 +156,32 @@ impl Server {
             "set statement_timeout='4s'; set search_path=pg_catalog; set synchronous_commit=on",
         )
         .await?;
+        let mut lock = records.lock();
+        if let Some(release) = &self.release {
+            db.query_one(
+                &records.sql(
+                    "select set_config('tcggym.slot',slot::text,false) from game.deployments
+                where slot=$1 and machine=$2 and phase<>'retired'",
+                ),
+                &[&release.slot, &release.machine],
+            )
+            .await?;
+            lock += 2 * release.slot;
+        }
         let r = db
             .query_one(
                 &records.sql(
                     "select uptime_ms,test_only,pg_try_advisory_lock(874310901,$1),last_finish_ms
             from game.referee where current_user=$2 and session_user=current_user",
                 ),
-                &[&records.lock(), &records.login()],
+                &[&lock, &records.login()],
             )
             .await?;
         if r.get::<_, bool>(1) != self.gate.testing() || !r.get::<_, bool>(2) {
             return Err("Wrong database mode or another referee is active.".into());
+        }
+        if self.sessions {
+            db.batch_execute("set tcggym.sessions='on'").await?;
         }
         self.base = r.get::<_, i64>(0).try_into()?;
         let recovered_until = r
@@ -205,7 +227,15 @@ impl Server {
 }
 
 impl Room {
-    pub(super) fn download(&self, viewer: usize, finished_at: String, both: bool) -> Result<String> {
+    pub(super) fn download(
+        &self,
+        viewer: usize,
+        finished_at: String,
+        both: bool,
+    ) -> Result<String> {
+        if !self.game.supports_online_rooms() {
+            return Err(Status::UNSUPPORTED_MEDIA_TYPE);
+        }
         if !self.ended() {
             return Err(Status::NOT_FOUND);
         }
@@ -222,6 +252,10 @@ impl Room {
         // Board metadata is extensible in v1. The envelope, details, result
         // and each Position must retain the exact shape older readers require.
         let mut board = value!(board);
+        if self.meta.rewind {
+            board["rewind_enabled"] = value!(true);
+            board["rewound"] = value!(self.rewound());
+        }
         if !self.meta.messages.is_empty() {
             board["messages"] = value!(self.messages((!both).then_some(viewer)));
         }
@@ -254,19 +288,39 @@ impl Room {
         let mut current = State::new(state.game().clone(), state.seed(), &state.deck_names())
             .map_err(|_| FULL)?;
         let mut views: [Vec<Position>; 2] = Default::default();
-        for step in 0..=state.history().len() {
+        let mut events: Vec<_> = self
+            .streams
+            .iter()
+            .flat_map(|stream| stream.receipts.values())
+            .filter_map(|r| {
+                r.engine_choice
+                    .map(|c| (r.private_revision, record::RecordStep::Choose(c)))
+            })
+            .collect();
+        if let Some(journal) = &self.meta.take_backs {
+            events.extend(
+                journal
+                    .restorations()
+                    .into_iter()
+                    .map(|e| (e.revision, record::RecordStep::Restore(e))),
+            );
+        }
+        events.sort_by_key(|(revision, _)| *revision);
+        for step in 0..=events.len() {
             if step > 0 {
-                current.apply(state.history()[step - 1]).map_err(|_| FULL)?;
+                events[step - 1].1.apply(&mut current).map_err(|_| FULL)?;
             }
-            let last = step == state.history().len();
+            let last = step == events.len();
             for (seat, stream) in views.iter_mut().enumerate() {
                 let mut observation = current.observe(seat);
                 let mut reveals = stream.last().map_or_else(Vec::new, |p| p.reveals.clone());
-                record::append_reveals(
-                    &mut reveals,
-                    stream.last().map(|p| &p.observation),
-                    &observation,
-                );
+                if step == 0 || matches!(events[step - 1].1, record::RecordStep::Choose(_)) {
+                    record::append_reveals(
+                        &mut reveals,
+                        stream.last().map(|p| &p.observation),
+                        &observation,
+                    );
+                }
                 if last {
                     observation.view.legal_choices.clear();
                     observation.view.decision_maker = None;
@@ -299,6 +353,12 @@ impl Room {
         }
         let state = self.state.as_ref().ok_or("Missing final state.")?;
         let game = state.game();
+        if !game.supports_online_rooms() {
+            return Err("Unsupported game record.".into());
+        }
+        // The wire format calls these "leaders". The game chooses the
+        // primary unit zone and which cards start there, in any language.
+        let primary = game.ruleset.roles.primary_unit;
         let mut decks = Vec::new();
         let mut leaders = Vec::new();
         for name in state.deck_names() {
@@ -308,16 +368,46 @@ impl Room {
             for &i in &deck.cards {
                 let card = &game.cards[i];
                 *counts.entry(&card.id).or_insert(0u32) += 1;
-                if game.ruleset.kinds[card.kind].name == "leader" {
+                if primary.is_some() && game.ruleset.kinds[card.kind].start_zone == primary {
                     leader = Some(&card.id);
                 }
             }
             decks.push(counts);
             leaders.push(leader);
         }
+        // Only the public identity shown to both seats at the start of play.
+        // Never infer an opponent's identity from a recipe or a final reveal.
+        let visible = |viewer: usize, owner: usize| {
+            let zone = self.streams[viewer]
+                .frames
+                .first()?
+                .observation
+                .view
+                .players
+                .iter()
+                .find(|p| p.seat == owner)?
+                .zones
+                .get(primary?)?;
+            let [card] = zone.cards.as_deref()? else {
+                return None;
+            };
+            Some(&card.id)
+        };
+        let public_leaders =
+            [0, 1].map(|seat| visible(0, seat).filter(|id| visible(1, seat) == Some(*id)));
+        let app = self
+            .meta
+            .program_seat
+            .and_then(|seat| self.meta.members[seat].as_ref());
         Ok(Some(value!({
+            "public_facts": {
+                "leaders": public_leaders, "app_seat": self.meta.program_seat,
+                "program_id": app.and_then(|m| m.program_id.as_ref()),
+                "app_name": app.and_then(|m| m.program.as_ref()).map(|p| &p.program_name)
+            },
             "decks": decks, "leaders": leaders, "turn_count": state.turn(),
-            "timer": self.meta.clock.view.timer, "manifest": self.meta.manifest
+            "timer": self.meta.clock.view.timer, "manifest": self.meta.manifest,
+            "rewind_enabled":self.meta.rewind,"rewound":self.rewound()
         })))
     }
 
@@ -465,6 +555,9 @@ impl Store {
         now: u64,
     ) -> DbResult<()> {
         let m = &room.meta;
+        if !self.records.accepts(&room.game) {
+            return Err("The room does not belong in these records.".into());
+        }
         let setup = serde_json::to_vec(m)?;
         if let Some(previous) = previous.filter(|p| p.ended()) {
             // The only post-game mutation is key rotation. An identical
@@ -476,9 +569,18 @@ impl Store {
                 .map(|p| p.as_ref().map(|p| p.digest))
                 != m.members.each_ref().map(|p| p.as_ref().map(|p| p.digest))
             {
+                // Compare both old capabilities in the write itself. A
+                // concurrent transfer on another release must win only once.
+                let old = previous
+                    .meta
+                    .members
+                    .each_ref()
+                    .map(|member| member.as_ref().map(|m| value!(m.digest)));
                 self.db.query_one(
-                    &self.records.sql("update game.matches set setup=$2 where id=$1 and finished_at is not null returning id"),
-                    &[&id, &setup],
+                    &self.records.sql("update game.matches set setup=$2 where id=$1 and finished_at is not null
+                        and convert_from(setup,'UTF8')::jsonb #> '{members,0,digest}' is not distinct from $3::jsonb
+                        and convert_from(setup,'UTF8')::jsonb #> '{members,1,digest}' is not distinct from $4::jsonb returning id"),
+                    &[&id, &setup, &old[0], &old[1]],
                 ).await?;
             }
             return Ok(());
@@ -590,6 +692,7 @@ impl Store {
             return Err("Incompatible game record.".into());
         }
         let mut room = Room {
+            points: Vec::new(),
             game: catalog.game.clone(),
             files: catalog.files.clone(),
             meta: saved.clone(),
@@ -638,6 +741,8 @@ impl Store {
                 {
                     return Err("Invalid receipt.".into());
                 }
+                room.replay_amendment(&saved)
+                    .map_err(|_| "Invalid rewind record.")?;
             }
             // A timeout between choices has no client command or receipt.
             if saved.timeout.is_some()
@@ -649,12 +754,14 @@ impl Store {
                 room.record(None);
             }
         }
-        if room.meta.private_revision != saved.private_revision
+        if room.meta.take_backs != saved.take_backs
+            || room.meta.private_revision != saved.private_revision
             || room.result() != row.get::<_, Option<Value>>("result")
         {
             return Err("Incomplete game log.".into());
         }
         room.meta = saved;
+        room.cancel_request();
         Ok(room)
     }
 
@@ -696,6 +803,18 @@ impl Store {
         Ok(reply)
     }
 
+    pub(super) async fn refresh_seats(&self, id: &str, room: &mut Room) -> Result<()> {
+        let row = self.db.query_opt(
+            &self.records.sql("select setup from game.matches where id=$1 and finished_at > now()-interval '1 hour'"),
+            &[&id],
+        ).await.map_err(|_| FULL)?.ok_or(Status::NOT_FOUND)?;
+        let current: Meta = serde_json::from_slice(row.get(0)).map_err(|_| FULL)?;
+        for (seat, saved) in room.meta.members.iter_mut().zip(current.members) {
+            seat.as_mut().ok_or(FULL)?.digest = saved.ok_or(FULL)?.digest;
+        }
+        Ok(())
+    }
+
     pub async fn for_key(&self, server: &Server, key: &Key, now: u64) -> Result<Room> {
         let row = self
             .db
@@ -709,7 +828,21 @@ impl Store {
             .map_err(|_| FULL)?
             .ok_or(Status::NOT_FOUND)?;
         let m: Meta = serde_json::from_slice(row.get("setup")).map_err(|_| FULL)?;
-        if now.saturating_sub(m.changed) >= SEAT_LIFETIME_MS {
+        if server.release.is_some() {
+            // The previous owner's uptime clock can differ from this one.
+            let sql = self
+                .records
+                .sql("select finished_at > now()-interval '1 hour' from game.matches where id=$1");
+            let valid: bool = self
+                .db
+                .query_one(&sql, &[&key.code])
+                .await
+                .map_err(|_| FULL)?
+                .get(0);
+            if !valid {
+                return Err(Status::NOT_FOUND);
+            }
+        } else if now.saturating_sub(m.changed) >= SEAT_LIFETIME_MS {
             return Err(Status::NOT_FOUND);
         }
         if !m
@@ -732,7 +865,7 @@ impl Store {
                         &self.records.sql(
                             r#"select match_id,player1=$1,has_program_seat,result,
                         to_char(finished_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-                        replay_available,pack
+                        replay_available,pack,rewind_enabled,rewound
                        from game.history where (player0=$1 or player1=$1)
                        and ($2::text is null or (finished_at,match_id)<(
                            select finished_at,match_id from game.history
@@ -749,6 +882,8 @@ impl Store {
                         value!({
                             "code": r.get::<_, &str>(0),
                             "pack": r.get::<_, Option<&str>>(6),
+                            "rewind_enabled":r.get::<_,bool>(7),
+                            "rewound":r.get::<_,i16>(8),
                             "seat": usize::from(r.get::<_, Option<bool>>(1) == Some(true)),
                             "has_program_seat": r.get::<_, bool>(2),
                             "replay_available": r.get::<_, bool>(5),

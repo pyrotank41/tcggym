@@ -20,7 +20,7 @@ Import and export use one quantity and card ID per line, such as `2xPEB-006` in 
 
 ## Game updates
 
-The desktop app checks for game updates when it opens and about once a day. Switch off automatic checks in **Settings → App updates** to stop both app and game checks. New rules apply to new games. You can finish a match or open a replay under its original rules.
+The desktop app checks for game rules, card lists and picture updates at launch, every hour, after waking from sleep and when the connection returns. Choose **Check for updates** in **Game settings** to check manually, even with automatic checks off. Games distributed with the app use the app update check. For installed picture packs, choose **Update now** or **Later** when prompted. You can turn on **Update pictures automatically** in **Game settings → Card pictures**. Switch off automatic checks in **Settings → App updates** to stop both app and game checks. New rules apply to new games. You can finish a match or open a replay under its original rules.
 
 ## Review a turn
 

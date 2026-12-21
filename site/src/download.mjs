@@ -1,4 +1,4 @@
-import { onlineStatus, rummyGame, source } from '../config.mjs'
+import { onlineStatus, rummyGame, bugReport } from '../config.mjs'
 import { icon } from './icons.mjs'
 import { installGame } from './games.mjs'
 import { latestVersion } from './release.mjs'
@@ -25,7 +25,7 @@ export const download = release => `
     </section>
     <section class="panel" data-platform="windows">
       <h2>Windows x64 ${match}</h2>
-      <p>The Windows version is new and still being tested. <a href="${source}/issues">Report a problem</a> if something breaks.</p>
+      <p>The Windows installer is still in testing. It’s unsigned, so Windows may show an unknown publisher warning. <a href="${bugReport}">Report a problem</a> if something breaks.</p>
       ${installer('windows', 'Windows', release.windows)}
     </section>
   </div>

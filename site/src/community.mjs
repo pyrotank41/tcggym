@@ -1,4 +1,4 @@
-import { emailLink, source, showGameNames } from '../config.mjs'
+import { bugReport, emailLink, source, showGameNames } from '../config.mjs'
 
 import { icon } from './icons.mjs'
 import { gameTitles } from './games.mjs'
@@ -35,4 +35,4 @@ export const contributors = `
     <a href="https://finnatcg.com/">Visit FinnaTCG ${icon('external')}</a>
   </article>
   <h2>Get involved</h2>
-  <p><a href="${source}/issues">Report a problem</a> or tell us what you found at ${emailLink}. We only list contributors who agree to be named. You can ask us to change or remove your credit at any time.</p>`
+  <p><a href="${bugReport}">Report a problem</a> or tell us what you found at ${emailLink}. We only list contributors who agree to be named. You can ask us to change or remove your credit at any time.</p>`

@@ -26,7 +26,7 @@ export function deckDifference(deck: LocalDeck, other: LocalDeck): { id: string;
     .filter((d) => d.change !== 0);
 }
 
-export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, onClose, onUse, onEdit }: {
+export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, onClose, onUse, onEdit, onEditCopy }: {
   pack: PackInfo;
   deck: LocalDeck;
   /** Format-applied rules (already passed through formatRules); undefined while loading. */
@@ -40,6 +40,8 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
   onClose: () => void;
   onUse?: () => void;
   onEdit?: () => void;
+  /** Ready-made decks only: open an unsaved copy in the deck builder, replacing "Copy to your decks". */
+  onEditCopy?: () => void;
 }) {
   const { profile } = useServices();
   const [reading, setReading] = useState<string | null>(null);
@@ -47,7 +49,9 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
   const [manual, setManual] = useState<string | null>(null);
   const byId = useMemo(() => new Map(pack.cards.map((c) => [c.id, c])), [pack]);
   const leader = rules ? leaderOf(deck, byId, rules) : undefined;
-  const count = deck.cards.reduce((sum, [id, n]) => sum + (id === leader?.id ? 0 : n), 0);
+  // Like the deck builder's counter: the Leader and cards the rules add themselves are not part of the total.
+  const fixed = new Set(rules?.fixed_cards.map(([id]) => id));
+  const count = deck.cards.reduce((sum, [id, n]) => sum + (id === leader?.id || fixed.has(id) ? 0 : n), 0);
   const warnings = useMemo(() => (rules ? deckWarnings(pack, rules, deck) : []), [pack, rules, deck]);
   const tiles = rules
     ? sortDeckEntries(deck.cards, byId, rules).map(({ card, count: n }) => ({ id: card.id, n }))
@@ -74,7 +78,8 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
 
   return <Sheet wide className="deck-viewer" title={deck.name} onClose={onClose} actions={<>
     <Button disabled={!rules} onClick={() => void copyDeck()}>Copy deck</Button>
-    {readyMade && <Button onClick={copyToMine}>Copy to your decks</Button>}
+    {readyMade && (onEditCopy ? <Button kind="primary" onClick={onEditCopy}>Edit a copy</Button>
+      : <Button onClick={copyToMine}>Copy to your decks</Button>)}
     {onEdit && !readyMade && <Button onClick={onEdit}>Edit in Decks</Button>}
     {onUse && <Button kind="primary" onClick={onUse}>Use this deck</Button>}
     <Button onClick={onClose}>Close</Button>

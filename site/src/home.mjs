@@ -1,5 +1,5 @@
 import { clocks } from '../public/clocks.js'
-import { hero, rummyGame, positioning, source, onlineStatus, statsStatus } from '../config.mjs'
+import { bugReport, hero, rummyGame, positioning, source, onlineStatus, statsStatus } from '../config.mjs'
 import { icon } from './icons.mjs'
 import { gamesSection } from './games.mjs'
 import { latestVersion } from './release.mjs'
@@ -12,7 +12,7 @@ const tools = [
   [`Build and tweak decks`, `Import a list, make a copy and swap a few cards. Your original stays as it was for the rematch.`],
   [`Play offline, no account`, `Practice on your own computer. Offline games aren't sent to us.`],
   [`Go back to any turn`, `Step through a replay from your own seat. Stop just before the attack you're unsure of and look at what you were holding.`],
-  [`Play people online`, `${onlineStatus} Play in the lobby or open a private room with a friend.`],
+  [`Play people online`, onlineStatus],
   [`Pick the clock`, `Choose the timer before the match: Off, Store (${clocks.store}), Championship (${clocks.championship}) or Custom. Off is good for talking through each turn or recording a video.`],
   [`Fair play built in`, `Quitting counts as a loss. Stalling loses on the clock. You can block or report a player, and the people who make TCGgym read every report.`],
   [`Free statistics`, `Each figure needs at least 50 games from 10 different players. Anyone can read the results without signing in.`],
@@ -91,7 +91,7 @@ export function home(report) {
     <div>
       <h2>Open all the way down</h2>
       <p>The app and the online server share one repository and one license, the GNU AGPL, version 3 or later. Read the code, build it yourself, change it and share your version. Because the code is public, the offline app doesn't depend on us. Online rooms use our server.</p>
-      <div class="links"><a href="${source}">View the code on GitHub</a> · <a href="${source}/issues">Report a problem</a></div>
+      <div class="links"><a href="${source}">View the code on GitHub</a> · <a href="${bugReport}">Report a problem</a></div>
     </div>
     <div class="terminal">
       <div><span>${icon('code')} AGPL-3.0-or-later</span><button id="copy" hidden aria-live="polite">Copy commands</button></div>
@@ -105,7 +105,7 @@ npm ci
   <section class="closing">
     <div class="wrap">
       <h2>Ready when you are</h2>
-      <p>TCGgym is free for Mac and Windows. Download the app and play offline right away.</p>
+      <p>TCGgym is free for Mac and Windows. ${rummyGame} is included and works offline right away. Other games need an internet connection to install.</p>
       <div class="actions">${getApp}<a href="/faq/">Read the FAQ</a></div>
     </div>
   </section>`

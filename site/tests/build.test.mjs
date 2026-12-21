@@ -2,7 +2,7 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import catalog from '../../packages/games.json' with { type: 'json' }
-import { generalEmail, mailingAddress, policyEmail, showGameNames, source, trademark } from '../config.mjs'
+import { bugReport, generalEmail, mailingAddress, policyEmail, showGameNames, source, trademark } from '../config.mjs'
 
 const routes = ['/', '/games/', '/download/', '/statistics/', '/community/', '/contributors/', '/open-data/', '/support/', '/about/', '/faq/', '/privacy-summary/', '/privacy/', '/terms/']
 const read = path => readFileSync('dist' + path,'utf8')
@@ -64,11 +64,36 @@ test('legal pages use the policy inbox and all other pages use the general inbox
     const route = routes[i]
     const policy = ['/privacy/', '/privacy-summary/', '/terms/'].includes(route)
     assert.ok(footer.includes(mail(policy ? policyEmail : generalEmail)), route)
-    assert.ok(footer.includes(`href="${source}/issues"`))
+    assert.ok(footer.includes(`href="${bugReport}"`), route)
     assert.ok(!page.includes(policy ? generalEmail : policyEmail), route)
     if (policy || ['/about/', '/faq/', '/support/', '/open-data/'].includes(route)) {
       assert.ok(body.includes(mail(policy ? policyEmail : generalEmail)), route)
     }
+  }
+})
+
+test('home, FAQ and about describe online play, rules and installation accurately', () => {
+  for (const route of ['/', '/faq/', '/about/']) {
+    const body = read(route + 'index.html').split('</main>')[0]
+    assert.doesNotMatch(body, /\blobby\b|rules are unofficial|download the app and play offline/i, route)
+    assert.match(body, /Play a friend in a private room\. Public matchmaking is coming soon\./, route)
+    assert.ok(body.includes(`href="${bugReport}"`), route)
+  }
+  for (const route of ['/faq/', '/about/']) {
+    assert.match(read(route + 'index.html'), /independent implementation that follows the official rules/)
+  }
+  for (const route of ['/', '/faq/']) {
+    assert.match(read(route + 'index.html'), /Other games need an internet connection to install\./)
+  }
+})
+
+test('the FAQ explains public bug reports and private feedback', () => {
+  assert.equal(bugReport, source + '/issues/new?template=bug.yml')
+  assert.ok(existsSync('../.github/ISSUE_TEMPLATE/bug.yml'))
+  const answer = read('/faq/index.html').match(/<details id="report">([\s\S]*?)<\/details>/)[1]
+  for (const text of ['<strong>Settings</strong>', '<strong>Match menu</strong>', '<strong>Report a problem</strong>',
+    'GitHub reports are public', 'room codes', `href="${bugReport}"`, `href="mailto:${generalEmail}"`]) {
+    assert.ok(answer.includes(text), text)
   }
 })
 

@@ -1,4 +1,4 @@
-import { emailLink, policyEmailLink, leaderRules, onlineStatus, rummyGame, rulingIssues, source } from '../config.mjs'
+import { bugReport, emailLink, policyEmailLink, leaderRules, onlineStatus, rummyGame, rulingIssues, source } from '../config.mjs'
 import { installGame } from './games.mjs'
 import { icon } from './icons.mjs'
 
@@ -11,13 +11,13 @@ export const about = `
   <p>TCGgym is free, with no paid version and nothing to unlock. No ads. We don't sell data. The public data is free for everyone.</p>
   <p>The app and the online server are open source under the GNU AGPL, version 3 or later, so anyone can check how they work. Hidden cards stay hidden. We never publish names, emails, account IDs, moves or replays, and sharing your game results is a switch you control. If something isn't ready, we say so.</p>
   <h2>How it's made</h2>
-  <p>We wrote the ${leaderRules} in our own words. These rules are unofficial. Karan Kochar (<a href="https://karankochar.dev">karankochar.dev</a>), who also builds the app, verified them against the official comprehensive rules, version 1.2.1. If you find a ruling we got wrong, <a href="${rulingIssues}">show us the turn on GitHub</a>.</p>
+  <p>Our ${leaderRules} are an independent implementation that follows the official rules. We wrote them in our own words. Karan Kochar (<a href="https://karankochar.dev">karankochar.dev</a>), who also builds the app, checked them against the official comprehensive rules, version 1.2.1. If you find a ruling we got wrong, <a href="${rulingIssues}">show us the turn on GitHub</a>.</p>
   <h2>Who makes TCGgym?</h2>
   <p>Karan Kochar created TCGgym with help from <a href="/contributors/">community contributors</a>.</p>
   <h2>Who publishes it</h2>
   <p>Solicia LLC is the small company that publishes TCGgym. Once donations open, you'll be able to give a voluntary gift to Solicia LLC. It won't unlock anything.</p>
   <p>TCGgym is an unofficial practice tool. It is not affiliated with, endorsed or sponsored by any card game publisher.</p>
-  <p>You can reach us at ${emailLink} or <a href="${source}/issues">report a bug on GitHub</a>.</p>
+  <p><a href="${bugReport}">Report a bug on GitHub</a>, where reports are public. For private feedback, email ${emailLink}.</p>
   <div class="links"><a href="${source}">View the code</a> · <a href="/faq/">Read the FAQ</a> · <a href="/support/">Support TCGgym</a></div>`
 
 export const faq = `
@@ -26,13 +26,13 @@ export const faq = `
     <p>It's free, and there's no paid version. You can donate once donations open, but a donation unlocks nothing. Everyone gets the same app and the same statistics. The code is public, so you can check what it does.</p>
   </details>
   <details><summary>Can I play today?</summary>
-    <p>Yes. <a href="/download/">Download TCGgym for Mac or Windows</a> and play offline right away. ${onlineStatus}</p>
+    <p>Yes. <a href="/download/">Download TCGgym for Mac or Windows</a> and play ${rummyGame} offline right away. Other games need an internet connection to install. ${onlineStatus}</p>
   </details>
   <details><summary>How do I play online?</summary>
-    <p>Sign in to the app with Discord and accept the terms. Then play in the lobby or open a private room with a friend. When the servers are busy, you may wait in a short queue, and the app keeps trying for you. You can play offline anytime.</p>
+    <p>Sign in to the app with Discord and accept the terms. Then open a game that supports online rooms, choose <strong>Play a friend</strong> and share the code. Public matchmaking is coming soon. When the servers are busy, you may wait in a short queue, and the app keeps trying for you. You can play offline anytime.</p>
   </details>
   <details><summary>Will it run on my computer?</summary>
-    <p>TCGgym runs on Mac (Apple Silicon and Intel) and Windows x64. The Windows version is new and still being tested. <a href="${source}/issues">Report a problem</a> if something breaks. TCGgym is a desktop app, so there's no version to play in a web browser.</p>
+    <p>TCGgym runs on Mac (Apple Silicon and Intel) and Windows x64. The Windows version is new and still being tested. <a href="${bugReport}">Report a problem</a> if something breaks. TCGgym is a desktop app, so there's no version to play in a web browser.</p>
   </details>
   <details><summary>Which games come with it? Can I play my own deck?</summary>
     <p>${rummyGame} comes with TCGgym. ${installGame} <a href="/games/">See the Games directory</a>.</p>
@@ -42,7 +42,15 @@ export const faq = `
     <p>Karan Kochar created TCGgym with help from <a href="/contributors/">community contributors</a>. Solicia LLC publishes it. It's an unofficial practice tool, not affiliated with, endorsed or sponsored by any card game publisher. We don't use official logos or card pictures on this site.</p>
   </details>
   <details><summary>Who checked the rules, and what if one is wrong?</summary>
-    <p>Karan Kochar, who also builds TCGgym, checked the ${leaderRules} against the official comprehensive rules, version 1.2.1. The rules are unofficial and written in our own words. If something looks wrong, <a href="${rulingIssues}">report it on GitHub</a> with the cards involved and what happened.</p>
+    <p>Karan Kochar, who also builds TCGgym, checked the ${leaderRules} against the official comprehensive rules, version 1.2.1. They're an independent implementation that follows the official rules, written in our own words. If something looks wrong, <a href="${rulingIssues}">report it on GitHub</a> with the cards involved and what happened.</p>
+  </details>
+  <details id="report"><summary>How do I report a problem or send feedback?</summary>
+    <ol>
+      <li>In the app, open <strong>Settings</strong> or the <strong>Match menu</strong> and choose <strong>Report a problem</strong>. You can also <a href="${bugReport}">open the bug form on GitHub</a>. You'll need a GitHub account.</li>
+      <li>Say what you were trying to do, what happened instead and how to repeat it. Include your app version, computer and game.</li>
+      <li>Check the draft before you post it. Nothing is sent until you submit it on GitHub.</li>
+    </ol>
+    <p>GitHub reports are public. Leave out personal details, sign-in links, room codes, private deck lists, saves and replays. For private feedback, or if you don't use GitHub, email ${emailLink}.</p>
   </details>
   <details><summary>Do I need an account, Discord or a password?</summary>
     <p>This website has no login, and offline play needs no account. Online play needs a free account. Sign in to the app with Discord. There are no passwords. Online play is for players 13 and older, or older where local law requires.</p>
@@ -65,9 +73,9 @@ export const faq = `
     <p>Quitting counts as a loss, and stalling until your time runs out loses on the clock. You can block a player so you don't meet them again, or report them. The people who make TCGgym read the reports.</p>
   </details>
   <details><summary>I'm a developer. Can I contribute?</summary>
-    <p>You can read, build and change the app and the online server under the GNU AGPL, version 3 or later. Both are in the <a href="${source}">same repository</a>, and <a href="${source}/issues">issues</a> are welcome now. We aren't accepting outside code yet. Before we do, we'll add a contributor agreement. It will let us license contributions under the AGPL and, if ever needed, other terms. You'll be able to read it before you send anything. The open data is free to use under CC0.</p>
+    <p>You can read, build and change the app and the online server under the GNU AGPL, version 3 or later. Both are in the <a href="${source}">same repository</a>, and <a href="${bugReport}">issues</a> are welcome now. We aren't accepting outside code yet. Before we do, we'll add a contributor agreement. It will let us license contributions under the AGPL and, if ever needed, other terms. You'll be able to read it before you send anything. The open data is free to use under CC0.</p>
   </details>
-  <p class="contact">Still have a question? Email ${emailLink}. For bugs, <a href="${source}/issues">open an issue on GitHub</a>.</p>`
+  <p class="contact">Still have a question? Email ${emailLink}. For bugs, <a href="${bugReport}">report a problem on GitHub</a>.</p>`
 
 export const privacySummary = `
   <h1>Privacy summary</h1>
@@ -94,7 +102,7 @@ export const support = `
   <p>Found a play that didn't work the way the rules say? Tell us which game you played, which version of the rules you used, the cards involved, what you did and what happened. A short way to repeat it helps most. For anything else that breaks in the app, open an issue on TCGgym. Please leave out private details and deck lists you don't want public, because GitHub issues are public.</p>
   <div class="actions">
     <a class="button" href="${rulingIssues}">Report a ruling on GitHub ${icon('external')}</a>
-    <a href="${source}/issues">Report an app bug ${icon('external')}</a>
+    <a href="${bugReport}">Report an app bug ${icon('external')}</a>
   </div>
   <p class="contact">For questions or private details, email ${emailLink}.</p>
   <h2>Donate <span class="tag">Coming soon</span></h2>

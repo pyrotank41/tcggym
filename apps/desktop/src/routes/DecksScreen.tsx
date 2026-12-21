@@ -1,5 +1,5 @@
 import "./deck-studio.css";
-import { formatRules, useFormat } from "../lib/formats.ts";
+import { formatRules, today, useFormat } from "../lib/formats.ts";
 import { localId } from "../lib/localId.ts";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -9,6 +9,7 @@ import { CardFace, CardBack } from "../components/CardFace.tsx";
 import { CardTile, DeckRow, type BanMark } from "../components/deck/CardTile.tsx";
 import { FilterBar } from "../components/deck/FilterBar.tsx";
 import { copyText } from "../lib/clipboard.ts";
+import { StarterDecks, type StarterView } from "../components/deck/StarterDecks.tsx";
 import { ImportDeckSheet } from "../components/deck/ImportDeck.tsx";
 import { PreviewPanel } from "../components/Preview.tsx";
 import { PackInfoScreen } from "./PackInfoScreen.tsx";
@@ -17,6 +18,7 @@ import {
   DECK_NAME_MAX, DEFAULT_FILTERS, addBlockReason, deckCode, deckCards, savedNameProblem, unusedDeckName, deckProgress, deckWarnings, exportDeck, filterCards, isPlayable, parseDeck, setOf, shortDeckName, sortDeckEntries, swapLeader, withFixed,
   type Filters,
 } from "../lib/decks.ts";
+import { otherReadyMade, starterFormats } from "../lib/starters.ts";
 import { EMPTY_DECKS, field, FormatNotes, useDeckRules, useSelectedPack } from "./GameHub.tsx";
 
 const BATCH = 60;
@@ -371,8 +373,11 @@ export function DecksScreen() {
   const rules = useMemo(() => loaded?.rules && pack
     ? { ...loaded, rules: formatRules(pack, loaded.rules, format ?? loaded.rules.official_format ?? undefined) } : loaded, [loaded, pack, format]);
   const decks = useProfile((s) => pack ? s.decks[pack.game] ?? EMPTY_DECKS : EMPTY_DECKS);
+  const day = today();
+  const starters = useMemo(() => pack && loaded?.rules ? starterFormats(pack, loaded.rules, day) : [], [pack, loaded, day]);
+  const readyMade = useMemo(() => pack && loaded?.rules ? otherReadyMade(pack, loaded.rules, starters) : [], [pack, loaded, starters]);
   // "(...)" notes on ready-made names are shown once below the list; a "[CODE]" product code is shown on each deck.
-  const notes = new Set(pack?.decks.map(({ name }) => name.slice(shortDeckName(name).length).trim()).filter((note) => note.startsWith("(")));
+  const notes = new Set(readyMade.map(({ name }) => name.slice(shortDeckName(name).length).trim()).filter((note) => note.startsWith("(")));
   const storageError = useProfile((s) => s.storageError);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<LocalDeck | null>(null);
@@ -381,7 +386,13 @@ export function DecksScreen() {
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<string | null>(null);
   const [browsingCards, setBrowsingCards] = useState(false);
-  const leave = () => { setQuery(""); setEditing(null); setDirty(false); setAsking(false); };
+  const [starterView, setStarterView] = useState<StarterView>({ all: false });
+  // A starter copy opens in the format it was picked from; leaving puts the library's own format back.
+  const [returnFormat, setReturnFormat] = useState<string | null>(null);
+  const leave = () => {
+    if (returnFormat !== null) { choose(returnFormat); setReturnFormat(null); }
+    setQuery(""); setEditing(null); setDirty(false); setAsking(false);
+  };
   const requestLeave = () => dirty ? setAsking(true) : leave();
   useEffect(() => {
     if (!asking) return;
@@ -412,7 +423,14 @@ export function DecksScreen() {
       </button>
     </li>;
   };
-  const hasMatch = decks.some(matches) || pack?.decks.some(matches);
+  const editCopy = (deck: LocalDeck, starterFormat: string) => {
+    setReturnFormat(format ?? "");
+    choose(starterFormat);
+    setEditing({ id: makeId(), name: unusedDeckName(shortDeckName(deck.name), decks), cards: deck.cards.map(([id, count]) => [id, count]) });
+  };
+  const searching = !!query.trim();
+  const starterMatch = starters.some((f) => f.all.some(({ deck }) => matches(deck)));
+  const hasMatch = decks.some(matches) || readyMade.some(matches) || starterMatch;
   return <Page title={browsingCards ? "Browse cards" : editing ? "Deck builder" : "Decks"}>
     <ErrorNote message={rules?.error ?? (storageError ? "Local storage is unavailable. Changes will last until you close this window." : null)} />
     {editing && <div className="deck-builder-bar">
@@ -432,22 +450,28 @@ export function DecksScreen() {
     </div>}
     {!pack ? <p className="text-muted">Choose a game to build a deck.</p> : browsingCards ? <PackInfoScreen compact onBack={() => setBrowsingCards(false)} /> : !rules?.rules ? (rules?.error ? null : <p role="status" className="text-muted">Loading deck rules…</p>) : editing ?
       <Editor format={format} pack={pack} rules={rules.rules} initial={editing} back={leave} requestLeave={requestLeave} onDirty={setDirty} /> : <>
+        <div className="library-head">
+          <h2 id="own-decks-title">Your decks</h2>
+          <div className="library-tools">
+            <button type="button" className="library-link" onClick={() => setBrowsingCards(true)}>Browse cards</button>
+            <Button onClick={() => { setImported(null); setImporting(true); }}>Import deck</Button>
+            <Button kind="primary" onClick={() => setEditing({ id: makeId(), name: unusedDeckName("New deck", decks), cards: [...rules.rules!.fixed_cards] })}>New deck</Button>
+          </div>
+        </div>
         <div className="studio-library">
           <input type="search" className={field} aria-label="Find decks" placeholder="Search by deck, Leader or colour" value={query} onChange={(e) => setQuery(e.target.value)} />
-          <Button onClick={() => setBrowsingCards(true)}>Browse cards</Button>
-          <Button onClick={() => { setImported(null); setImporting(true); }}>Import deck</Button>
-          <Button kind="primary" onClick={() => setEditing({ id: makeId(), name: unusedDeckName("New deck", decks), cards: [...rules.rules!.fixed_cards] })}>New deck</Button>
         </div>
         {imported && <p role="status" className="text-sm text-good">Saved {imported} to your decks.</p>}
         {importing && <ImportDeckSheet pack={pack} rules={rules.rules!} onClose={() => setImporting(false)}
           onSaved={(deck) => { setImporting(false); setQuery(""); setImported(deck.name); }} />}
-        {query && !hasMatch && <div className="studio-empty"><p>No decks match your search.</p><Button onClick={() => setQuery("")}>Clear search</Button></div>}
-        {(!query || decks.some(matches)) && <Card title="Your decks">
-          {!decks.length && <p className="text-muted">Start a new deck to pick cards, or import a list from OPTCG Sim or a deck site. You can also edit a copy of a deck below.</p>}
-          <ul className="deck-saved-list">{decks.filter(matches).map((deck) => <SavedDeck key={deck.id} deck={deck} pack={pack} rules={rules.rules!} open={() => setEditing(deck)} />)}</ul>
-        </Card>}
-        {pack.decks.some(matches) && <Card title="Ready-made decks">
-          <ul className="studio-templates">{pack.decks.map((deck) => template(deck))}</ul>
+        {searching && !hasMatch && <div className="studio-empty"><p>No decks match your search.</p><Button onClick={() => setQuery("")}>Clear search</Button></div>}
+        {!decks.length && !searching && <p className="gym-sub">Start a new deck to pick cards, or import a list from OPTCG Sim or a deck site. You can also edit a copy of a deck below.</p>}
+        {searching && hasMatch && !decks.some(matches) && <p className="gym-sub">None of your decks match.</p>}
+        {decks.some(matches) && <ul aria-labelledby="own-decks-title" className="deck-saved-list">{decks.filter(matches).map((deck) => <SavedDeck key={deck.id} deck={deck} pack={pack} rules={rules.rules!} open={() => setEditing(deck)} />)}</ul>}
+        {starters.length > 0 && (!searching || starterMatch) && <StarterDecks pack={pack} rules={loaded!.rules!} formats={starters} view={starterView} onView={setStarterView}
+          searching={searching} matches={matches} own={decks} onEditCopy={editCopy} />}
+        {readyMade.some(matches) && <Card title="Ready-made decks">
+          <ul className="studio-templates">{readyMade.map((deck) => template(deck))}</ul>
           {[...notes].map((note) => <p key={note} className="mt-3 text-sm text-muted">{note.replace(/^\(|\)$/g, "")}</p>)}
         </Card>}
       </>}

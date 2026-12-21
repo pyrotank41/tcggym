@@ -160,3 +160,33 @@
 .studio-template b { display: block; font-size: var(--label); line-height: 1.3; overflow-wrap: anywhere; }
 .studio-template small { display: block; color: var(--muted); margin-top: 5px; font-size: 12px; overflow-wrap: anywhere; }
 .studio-template small:last-child { color: var(--accent); font-weight: 650; }
+/* The deck library: your decks first, then the game's starter decks. */
+.library-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.library-head h2 { margin: 0; font: 700 25px/1.2 var(--display); }
+.library-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.library-link, .starter-more { padding: 8px; border-radius: 8px; color: var(--accent); font-size: 13px; font-weight: 600; }
+.library-link:hover, .starter-more:hover { text-decoration: underline; }
+.starter-decks { min-width: 0; margin-top: 12px; padding-top: 20px; border-top: 1px solid var(--border); }
+.starter-switch { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; }
+.starter-switch button { padding: 6px 14px; border-radius: 7px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.starter-switch button:hover { color: var(--text); }
+.starter-switch button[aria-pressed=true] { background: var(--accent-soft); color: var(--text); }
+.starter-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-top: 14px; }
+.starter-grid[data-all] {
+  grid-template-columns: repeat(auto-fill,minmax(150px,1fr)); max-height: min(60dvh, 520px);
+  padding: 3px; margin-inline: -3px; overflow-y: auto; scrollbar-width: thin;
+}
+.starter-tile {
+  display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; height: 100%; padding: 12px 8px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+}
+.starter-tile:hover { border-color: var(--accent); background: var(--accent-soft); }
+:is(.starter-tile, .starter-switch button, .starter-more, .library-link):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.starter-art { width: min(80%, 117px); aspect-ratio: 5/7; }
+.starter-tile strong { font-size: 13px; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
+.starter-code { display: flex; align-items: center; justify-content: space-between; width: 90%; margin-top: auto; color: var(--muted); font-size: 12px; }
+.starter-code > span { color: var(--accent); font-size: 15px; }
+.starter-more { display: block; margin: 10px auto 0; }
+@media (max-width: 600px) {
+  .starter-grid, .starter-grid[data-all] { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}

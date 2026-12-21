@@ -94,7 +94,7 @@ The other optional fields are `program` (registry ID, up to 48 characters starti
 
 #### Room manifests
 
-Use the 0.3.6 release source for the seat client and worker. The engine source matches `37a0db2`, including the Life card cost in card list 1.1.0. Use `Cards::combine`, `for_format`, `Game::load` and `Manifest::new` on exactly the same files as the room. The package version and the ruleset's internal `rules_version` differ. These values use the pinned stable rules 0.1.1 and beta rules 0.1.2-beta.1 with card lists 1.0.0 and 1.1.0 (candidate `f4c7270`). Recheck the final package before publishing the feed.
+Use the 0.3.7 release source for the seat client and worker. The engine source matches `37a0db2`, including the Life card cost in card list 1.1.0. Use `Cards::combine`, `for_format`, `Game::load` and `Manifest::new` on exactly the same files as the room. The package version and the ruleset's internal `rules_version` differ. These values use the pinned stable rules 0.1.1 and beta rules 0.1.2-beta.1 with card lists 1.0.0 and 1.1.0 (candidate `f4c7270`). Recheck the final package before publishing the feed.
 
 Standard goes to the main referee even with Beta rules on. The desktop uses the newest retained stable rules with the same card list. If those rules aren't installed, setup asks for them. Extra Regulation also goes to the main referee. Here are the Standard manifests in card list order.
 
@@ -116,7 +116,7 @@ Red Bull Double DON!! uses the beta referee. These are the corresponding manifes
 {"protocol":2,"engine":"0.2.3","pack":"onepiece-ruleset","catalog":"3de635da7ff23526","pack_version":"0.1.2-beta.1+cards.1.1.0","ruleset":"onepiece-core","rules_version":"0.1.0","format":"red-bull-double-don-2026-11-27"}
 ```
 
-The 0.2.0 to 0.3.6 apps use the unchanged 0.1.40 engine identity for seat API v2. A room in a format with resource variants, such as a beta event format, names its own identity instead: the app version for 0.2.0 to 0.2.2, and 0.2.3 for 0.2.3 and later apps that play those games the same way. Compare the complete manifest and use the same game files, including the selected format.
+The 0.2.0 to 0.3.7 apps use the unchanged 0.1.40 engine identity for seat API v2. A room in a format with resource variants, such as a beta event format, names its own identity instead: the app version for 0.2.0 to 0.2.2, and 0.2.3 for 0.2.3 and later apps that play those games the same way. Compare the complete manifest and use the same game files, including the selected format.
 
 1. With an eligible bearer, send `{"action":"programs"}` for up to 100 public registry IDs. A signed-in person can add `"requested_program":"sample-4"` to a new room with `"has_program_seat":true` and `"code":null`. Only the registered account for that ID can redeem the invitation. Omit this field for manual pairing.
 2. The eligible registered account polls `{"action":"program_invites"}` with its own bearer. The response is an array of at most 25 open requests. First-game invitations precede later session proposals. Final declines are removed before applying the limit. Each contains `code`, the requesting person's verified 64-character hexadecimal `public_id`, `manifest` and, after an answer, `invite_status`. Use the current code in an authenticated program entry. Admission retires the request. A rotated invitation still checks the reserved account. Before the deal the creator can withdraw a targeted room with `{"action":"cancel_invite","key":KEY}`. Closing the desktop lobby attempts this automatically.

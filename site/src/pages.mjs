@@ -1,4 +1,4 @@
-import { emailLink, policyEmailLink, locale, positioning, source, trademark } from '../config.mjs'
+import { bugReport, emailLink, policyEmailLink, locale, positioning, source, trademark } from '../config.mjs'
 import { community, contributors } from './community.mjs'
 import { icon } from './icons.mjs'
 import { getApp, home } from './home.mjs'
@@ -70,7 +70,7 @@ function render(slug, body, metadata) {
 <footer><div class="wrap">
   <div>${brand}<p>${positioning}</p>
     <p>Created by <a href="https://karankochar.dev">Karan Kochar</a> with help from <a href="/contributors/">contributors</a>. Published by Solicia LLC.</p>
-    <p>${legal ? policyEmailLink : emailLink} · <a href="${source}/issues">Report a bug on GitHub</a></p>
+    <p>${legal ? policyEmailLink : emailLink} · <a href="${bugReport}">Report a bug on GitHub</a></p>
   </div>
   <nav aria-label="Footer">
     ${nav(['download', 'games'])}<a href="${source}">Source on GitHub</a>

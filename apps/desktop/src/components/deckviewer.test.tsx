@@ -27,6 +27,11 @@ describe("DeckViewer", () => {
     expect(screen.getByLabelText("Glow Moth ×2")).toBeInTheDocument();
     expect(screen.getByText("5 cards")).toBeInTheDocument();
   });
+  it("leaves the Leader and cards the rules add out of the total", () => {
+    renderWith(<DeckViewer {...base} rules={{ ...rules, leader_kind: "spell", fixed_cards: [["F-003", 2]] }} deck={mk("d", [["F-005", 1], ["F-002", 3], ["F-003", 2]])} others={[]} />);
+    expect(screen.getByText("3 cards")).toBeInTheDocument();
+    expect(screen.getByLabelText("Glow Moth ×2")).toBeInTheDocument();
+  });
   it("says allowed or not allowed", () => {
     const ok = renderWith(<DeckViewer {...base} deck={a} others={[]} rules={{ ...rules, banned: [] }} />);
     expect(screen.getByTestId("deck-viewer-legal")).toHaveTextContent(/^(Allowed|Not allowed) in Standard Regulation/);

@@ -14,7 +14,7 @@ For two players at one computer, choose **Play with a friend** and **Start pass 
 
 ## Try a deck change
 
-Open **Decks** and copy a ready-made list. In a game with a leader, choose the leader first to filter by color. Search by name, number, trait or effect. Select a card to add it or a deck thumbnail to remove one copy. Check the cost curve and legality warnings before saving.
+Open **Decks** and copy a ready-made list. If the installed game supplies starter lists, switch formats under **Starter decks**, pick a deck to preview its cards and choose **Edit a copy**. The original stays as it was. In a game with a leader, choose the leader first to filter by color. Search by name, number, trait or effect. Select a card to add it or a deck thumbnail to remove one copy. Check the cost curve and legality warnings before saving.
 
 Import and export use one quantity and card ID per line, such as `2xPEB-006` in [Pebble Duel](QUICKSTART_NEW_GAME.md). The engine checks size, copy limits, colors and format restrictions before the match. You can save a draft while you work.
 

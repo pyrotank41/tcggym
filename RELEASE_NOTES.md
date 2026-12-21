@@ -1,5 +1,6 @@
-# TCGgym 0.3.6
+# TCGgym 0.3.7
 
+- When an installed game supplies starter lists, find them under **Starter decks** in **Decks**. Browse by format, search and pick a deck to preview its cards. Choose **Edit a copy** to change the list and save it with your decks.
 - Choose **Add a game** on Home to install Unofficial One Piece TCG. Gin Rummy comes with the app. Your existing decks and match history stay on this computer.
 - Find community opponents under **More ways to play**. Add one to Play to find it again on your other devices when signed in.
 - Browse online and offline replays together. Inspect revealed cards in the match log and jump to a move within a turn during rewind.

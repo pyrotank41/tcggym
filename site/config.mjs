@@ -1,6 +1,8 @@
 import { installers, installerUrl, latestRelease } from './public/downloads.js'
 
 export const source = 'https://github.com/pyrotank41/tcggym'
+// Opens the public bug form directly. The app's Report a problem link uses the same form.
+export const bugReport = source + '/issues/new?template=bug.yml'
 export const generalEmail = 'hello@tcggym.org'
 export const policyEmail = 'contact@tcggym.org'
 const mailto = address => `<a href="mailto:${address}">${address}</a>`
@@ -19,7 +21,7 @@ export const trademark = showGameNames ? `${leaderGameFull} is a trademark of it
 
 export const effectiveDate = 'December 17, 2026'
 export const mailingAddress = null
-export const onlineStatus = 'Online play is open to anyone who signs in. At busy times there may be a short queue.'
+export const onlineStatus = 'Online play is open to anyone who signs in. Play a friend in a private room. Public matchmaking is coming soon.'
 export const statsStatus = 'Community statistics appear once there are enough games.'
 export const locale = 'en-US'
 export const positioning = 'A free, open-source practice table for trading card games.'

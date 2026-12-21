@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { rulesRepo, rummyGame, source, release as launch } from '../config.mjs'
+import { bugReport, rulesRepo, rummyGame, source, release as launch } from '../config.mjs'
 import { renderPages } from '../src/pages.mjs'
 import { latestVersion, validateRelease, verifyRelease } from '../src/release.mjs'
 
@@ -32,7 +32,7 @@ test('home and download name no version and read naturally until the latest one 
 
 test('launch pages distinguish available downloads, limited online play, sample results and future donations', () => {
   const pages = renderPages(null, launch)
-  assert.ok(plain(pages['']).includes(`for Mac and Windows Online play is open to anyone who signs in. At busy times there may be a short queue. Community statistics appear once there are enough games.`))
+  assert.ok(plain(pages['']).includes(`for Mac and Windows Online play is open to anyone who signs in. Play a friend in a private room. Public matchmaking is coming soon. Community statistics appear once there are enough games.`))
   assert.equal(launch.latest, source + '/releases/latest')
   assert.ok(pages.download.includes(`href="${launch.latest}"`))
   for (const file of [launch.mac, launch.windows]) {
@@ -62,9 +62,10 @@ test('both installers are checked before the release copy and links appear toget
   assert.deepEqual(checked, [release.mac.url, release.windows.url])
   const pages = renderPages(null, verified)
   assert.match(pages[''], /href="\/download\/" data-download>.*<span data-download-label>Download<span data-download-for><\/span><\/span>/)
+  assert.match(pages.download, /unknown publisher warning/)
   assert.match(pages.faq, /Download TCGgym for Mac or Windows/)
   assert.match(pages.download, /<title>Download TCGgym for Mac and Windows<\/title>/)
-  assert.ok(pages.download.includes(`href="${source}/issues">Report a problem</a>`))
+  assert.ok(pages.download.includes(`href="${bugReport}">Report a problem</a>`))
   for (const file of [release.mac, release.windows]) {
     assert.ok(pages.download.includes(`href="${file.url}"`))
     assert.ok(!pages[''].includes(file.url))
@@ -110,7 +111,7 @@ test('only the Games directory links to the rules repository, and ruling reports
       assert.ok(page.includes(`href="${rulesRepo}/issues"`))
     }
     // App bugs stay on TCGgym.
-    assert.ok(after.support.includes(`href="${source}/issues"`))
+    assert.ok(after.support.includes(`href="${bugReport}"`))
   } else {
     assert.doesNotMatch(Object.values(after).join(''), /View the .* rules on GitHub/)
   }

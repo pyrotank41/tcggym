@@ -1,9 +1,10 @@
-import { emailLink, policyEmailLink, finna, games, leaderCards, leaderRules, onlineStatus, rulingIssues, source } from '../config.mjs'
+import { emailLink, policyEmailLink, leaderRules, onlineStatus, rummyGame, rulingIssues, source } from '../config.mjs'
+import { installGame } from './games.mjs'
 import { icon } from './icons.mjs'
 
 export const about = `
   <h1>Our goals</h1>
-  <p class="lead">We're ${finna} and Karan Kochar, and we play card games. After a close match there's always one question: what if I'd played that turn differently? We wanted a place to find out. Free, played by the rules, with nothing hidden from the people using it. So we started building TCGgym in the fall of 2026.</p>
+  <p class="lead">After a close match, have you ever wondered what would have happened if you played a turn differently? We wanted a place to find out. Free, played by the rules, with nothing hidden from the people using it. So we started building TCGgym in the fall of 2026.</p>
   <h2>What we're building</h2>
   <p>A practice table on your computer. Build a deck, try a change, play it out and step back through the turns that mattered. Offline play works without an account. ${onlineStatus} Community statistics appear once there are enough games.</p>
   <h2>What we promise</h2>
@@ -11,6 +12,8 @@ export const about = `
   <p>The app and the online server are open source under the GNU AGPL, version 3 or later, so anyone can check how they work. Hidden cards stay hidden. We never publish names, emails, account IDs, moves or replays, and sharing your game results is a switch you control. If something isn't ready, we say so.</p>
   <h2>How it's made</h2>
   <p>We wrote the ${leaderRules} in our own words. These rules are unofficial. Karan Kochar (<a href="https://karankochar.dev">karankochar.dev</a>), who also builds the app, verified them against the official comprehensive rules, version 1.2.1. If you find a ruling we got wrong, <a href="${rulingIssues}">show us the turn on GitHub</a>.</p>
+  <h2>Who makes TCGgym?</h2>
+  <p>Karan Kochar created TCGgym with help from <a href="/contributors/">community contributors</a>.</p>
   <h2>Who publishes it</h2>
   <p>Solicia LLC is the small company that publishes TCGgym. Once donations open, you'll be able to give a voluntary gift to Solicia LLC. It won't unlock anything.</p>
   <p>TCGgym is an unofficial practice tool. It is not affiliated with, endorsed or sponsored by any card game publisher.</p>
@@ -32,11 +35,11 @@ export const faq = `
     <p>TCGgym runs on Mac (Apple Silicon and Intel) and Windows x64. The Windows version is new and still being tested. <a href="${source}/issues">Report a problem</a> if something breaks. TCGgym is a desktop app, so there's no version to play in a web browser.</p>
   </details>
   <details><summary>Which games come with it? Can I play my own deck?</summary>
-    <p>TCGgym comes with two games, ${games}. Both are ready to play offline. Updates to the ${leaderRules} and the ban list arrive without a new app version.</p>
-    <p>You can import a deck list, copy it and try changes. The app adds ${leaderCards} by itself when you're online, with no sign-in, and keeps it up to date. Card pictures aren't in the download and aren't on this website. Sign in to the app to add them for free (about 400 MB). Until the card list arrives, you can play two practice decks of invented cards.</p>
+    <p>${rummyGame} comes with TCGgym. ${installGame} <a href="/games/">See the Games directory</a>.</p>
+    <p>In games with deck building, you can import a list, copy it and try changes. Sign in to add available card pictures for free.</p>
   </details>
   <details><summary>Who makes TCGgym? Is it official?</summary>
-    <p>${finna} and Karan Kochar make it, and Solicia LLC is the small company that publishes TCGgym. It's an unofficial practice tool, not affiliated with, endorsed or sponsored by any card game publisher. We don't use official logos or card pictures on this site.</p>
+    <p>Karan Kochar created TCGgym with help from <a href="/contributors/">community contributors</a>. Solicia LLC publishes it. It's an unofficial practice tool, not affiliated with, endorsed or sponsored by any card game publisher. We don't use official logos or card pictures on this site.</p>
   </details>
   <details><summary>Who checked the rules, and what if one is wrong?</summary>
     <p>Karan Kochar, who also builds TCGgym, checked the ${leaderRules} against the official comprehensive rules, version 1.2.1. The rules are unofficial and written in our own words. If something looks wrong, <a href="${rulingIssues}">report it on GitHub</a> with the cards involved and what happened.</p>

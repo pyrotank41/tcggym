@@ -4,6 +4,7 @@ import type { CardView, Handle, MoveView, PackInfo, PendingObs, View } from "@tc
 import { useSettings } from "../app/context.tsx";
 import { ANIM_MS } from "../stores/settings.ts";
 import { blindSlots, ghostFace, ghostGeometry, ghostPose, planGhosts, withLifeOrigins, splitHeld, takenAnchor, takenHold, type Ghost, type Places, type Rect } from "../lib/anim.ts";
+import { discardCaption, paceFlight, readingProgress } from "../lib/publicFlight.ts";
 import { resourceDeck } from "../lib/cards.ts";
 import { CardBack, CardFace } from "./CardFace.tsx";
 import { CardEdges, useReducedMotion } from "./CardDepth.tsx";
@@ -160,12 +161,13 @@ function settleStacks(moves: readonly MoveView[], before: Map<string, Rect>, ms:
  * viewer cannot see are ghosts of card backs, so no identity leaks. `origins` says, for one step, which identical card the player
  * really used when the engine named another one of them (the flight then starts at the card they used).
  */
-export function useCardAnimations({ moves, view, pack, origins, blindPick, pending: obsPending }: { blindPick?: { view: View; index: number } | null | undefined; moves: MoveView[] | undefined; view: View; pack: PackInfo; origins?: RefObject<Map<Handle, Handle>>; /** The observation's pending queue: a card taken from a hidden stack that its owner may see is shown face up in place while the question is open. */ pending?: PendingObs[] | undefined }): ReactNode {
+export function useCardAnimations({ still = false, moves, view, pack, origins, blindPick, pending: obsPending }: { still?: boolean; blindPick?: { view: View; index: number } | null | undefined; moves: MoveView[] | undefined; view: View; pack: PackInfo; origins?: RefObject<Map<Handle, Handle>>; /** The observation's pending queue: a card taken from a hidden stack that its owner may see is shown face up in place while the question is open. */ pending?: PendingObs[] | undefined }): ReactNode {
   const reducedMotion = useReducedMotion();
-  const enabled = useSettings((s) => s.cardAnimations) && !reducedMotion;
+  const enabled = useSettings((s) => s.cardAnimations) && !still && !reducedMotion;
   const solid = useSettings(s => s.cardDepth === "3d");
   const speed = useSettings((s) => s.animSpeed);
-  const [ghosts, setGhosts] = useState<{ g: Ghost; id: number; next: View; prev: View | null }[]>([]);
+  const nextFlight = useRef(0);
+  const [ghosts, setGhosts] = useState<{ caption: string | undefined; g: Ghost; id: number; next: View; prev: View | null }[]>([]);
   const rects = useRef(new Map<string, Rect>());
   const prevView = useRef<View | null>(null);
   const seen = useRef<MoveView[] | undefined>(moves);
@@ -214,6 +216,13 @@ export function useCardAnimations({ moves, view, pack, origins, blindPick, pendi
   };
 
   useLayoutEffect(() => {
+    if (!enabled) {
+      nextFlight.current = 0;
+      if (ghosts.length) {
+        ghosts.forEach(({ g }) => unhide(g));
+        setGhosts([]);
+      }
+    }
     const movesChanged = moves !== seen.current;
     let now: MoveView[] = moves ?? [];
     let used: Map<Handle, Handle> | undefined;
@@ -266,7 +275,19 @@ export function useCardAnimations({ moves, view, pack, origins, blindPick, pendi
           seat === other?.seat && zone === hand && picked[depth] !== undefined ? count - 1 - picked[depth] : depth),
         before: (h) => shownAt.current.get(h) ?? base.before(h) }, { ms: ANIM_MS[speed], ...(used ? { origins: used } : {}) });
       if (plan.length > 0) {
-        const fresh = plan.map((g) => ({ g, id: ++serial.current, next: view, prev }));
+        const start = performance.now();
+        const fresh = plan.map((g) => {
+          // Large batches still fly, but never stack labels on top of one another.
+          const caption = pack.game === "onepiece" && nextFlight.current <= start + 2 * ANIM_MS[speed]
+            ? discardCaption(g, view, pack) : undefined;
+          if (pack.game === "onepiece" && g.faceTo && g.toEnd.seat !== view.viewer &&
+              (caption || (g.fromZone === hand && g.toEnd.zone === pack.roles.board))) {
+            const timing = paceFlight(start, nextFlight.current, ANIM_MS[speed], g.delay, !!caption);
+            g.delay = timing.delay;
+            nextFlight.current = timing.available;
+          }
+          return { g, caption, id: ++serial.current, next: view, prev };
+        });
         for (const { g } of fresh) {
           const hide = hideOf(g);
           if (hide) {
@@ -333,8 +354,8 @@ export function useCardAnimations({ moves, view, pack, origins, blindPick, pendi
   return (
     <div className="ghost-layer" aria-hidden="true" data-testid="ghost-layer">
       {flip && <TakenFlip key={flip.handle} rect={flip.rect} card={flip.face} pack={pack} ms={enabled ? Math.round(ms * 0.6) : 0} />}
-      {ghosts.map(({ g, id, next, prev }) => (
-        <GhostCard key={id} solid={solid} ghost={g} ms={ms} pack={pack} face={ghostFace(g, next, prev)} onDone={() => done(id)} />
+      {ghosts.map(({ g, caption, id, next, prev }) => (
+        <GhostCard caption={caption} key={id} solid={solid} ghost={g} ms={ms} pack={pack} face={ghostFace(g, next, prev)} onDone={() => done(id)} />
       ))}
     </div>
   );
@@ -389,7 +410,8 @@ export function TakenFlip({ rect, card, pack, ms }: { rect: Rect; card: CardView
   );
 }
 
-function GhostCard({ ghost, ms, pack, face, onDone, solid }: { solid: boolean; ghost: Ghost; ms: number; pack: PackInfo; face: ReturnType<typeof ghostFace>; onDone: () => void }) {
+function GhostCard({ caption, ghost, ms, pack, face, onDone, solid }: { caption: string | undefined; solid: boolean; ghost: Ghost; ms: number; pack: PackInfo; face: ReturnType<typeof ghostFace>; onDone: () => void }) {
+  const label = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const turn = useRef<HTMLDivElement>(null);
   const shadow = useRef<HTMLDivElement>(null);
@@ -405,11 +427,28 @@ function GhostCard({ ghost, ms, pack, face, onDone, solid }: { solid: boolean; g
       : ghost.handle !== null ? document.querySelector(`[data-card-handle="${ghost.handle}"]`) : null;
     let to = ghost.to;
     const place = (t: number) => {
+      if (caption && ghost.delay > 0) el.style.visibility = t === 0 ? "hidden" : "";
       if (target?.isConnected) {
         const measured = ghost.toSlot !== undefined ? slotRect(target) : rectOf(target);
         if (measured.w > 0 && measured.h > 0) to = measured;
       }
-      const p = ghostPose({ ...ghost, to }, t);
+      const reading = caption ? readingProgress(t) : null;
+      const p = ghostPose({ ...ghost, to }, reading?.travel ?? t);
+      if (reading) {
+        const { c0, up0 } = geo;
+        const h = Math.min(164, window.innerHeight * .22);
+        const x = window.innerWidth / 2, y = window.innerHeight * .29;
+        const k = reading.lift;
+        p.x += (x - c0.x - p.x) * k;
+        p.y += (y - c0.y - p.y) * k;
+        p.sx += (h * 5 / (7 * up0.w) - p.sx) * k;
+        p.sy += (h / up0.h - p.sy) * k;
+        p.rot *= 1 - k;
+        p.crop *= 1 - k;
+        p.lift *= 1 - k;
+        if (flip) p.flip = Math.min(180, reading.travel * 360);
+        if (label.current) label.current.style.opacity = String(Math.max(0, k * 5 - 4));
+      }
       el.style.transform = `translate(${p.x.toFixed(2)}px, ${p.y.toFixed(2)}px) rotate(${p.rot.toFixed(2)}deg) scale(${p.sx.toFixed(4)}, ${p.sy.toFixed(4)})`;
       // a soft shadow grows as the card lifts and shrinks as it lands
       const shade = shadow.current ?? el;
@@ -440,7 +479,9 @@ function GhostCard({ ghost, ms, pack, face, onDone, solid }: { solid: boolean; g
     // Use a bounded glide at the upper edge. A spring would overshoot and
     // move the sleeve past its resting position.
     const timing = { delay: ghost.delay / 1000, onUpdate: place, onComplete: end };
-    const run = solid
+    const run = caption
+      ? animate(0, 1, { ...timing, duration: ms * 1.6 / 1000, ease: "linear" })
+      : solid
       ? animate(0, 1, { ...timing, duration: ms / 1000, ease: [0.32, 0, 0.22, 1] })
       : ghost.from.handCrop !== undefined || ghost.to.handCrop !== undefined
         ? animate(0, 1, { ...timing, duration: ms * 0.8 / 1000, ease: [0.25, 0.08, 0.25, 1] })
@@ -464,6 +505,8 @@ function GhostCard({ ghost, ms, pack, face, onDone, solid }: { solid: boolean; g
     </div>
   );
   return (
+    <>
+    {caption && <div ref={label} className="public-flight-caption">{caption}</div>}
     <div ref={box} className="ghost" data-ghost={ghost.handle ?? "hidden"} data-delay={ghost.delay} style={{ left: c0.x - up0.w / 2, top: c0.y - up0.h / 2, width: up0.w, height: up0.h }}>
       {solid && <div ref={shadow} className="flight-shadow" />}
       <div ref={turn} className="ghost-turn">
@@ -479,5 +522,6 @@ function GhostCard({ ghost, ms, pack, face, onDone, solid }: { solid: boolean; g
         )}
       </div>
     </div>
+    </>
   );
 }

@@ -7,6 +7,7 @@ mod local;
 mod program_decks;
 mod sessions;
 pub use local::LocalRoom;
+mod push;
 mod refs;
 mod rewind;
 mod rollout;
@@ -31,7 +32,7 @@ pub use store::Records;
 use tcggym_engine::{Game, State};
 use tokio::{
     net::TcpListener,
-    sync::{Mutex as AsyncMutex, Semaphore},
+    sync::{Mutex as AsyncMutex, Semaphore, watch},
 };
 
 type Result<T> = std::result::Result<T, Status>;
@@ -87,44 +88,6 @@ fn on_channel(game: &Game, beta: bool) -> bool {
             || (!game.manifest.pack_version.contains("-beta.")
                 && !played_format(game)
                     .is_some_and(|f| f.allow_preview || !f.resource_variants.is_empty())))
-}
-
-impl PostGameReveal {
-    fn from_opponent(state: &State, opponent: usize) -> Option<Self> {
-        let game = state.game();
-        if !game.supports_online_rooms() || game.family_name().is_some() {
-            return None;
-        }
-        let recipe = game
-            .decks
-            .get(game.deck_index(state.deck_names().get(opponent)?)?)?;
-        let mut deck = recipe
-            .cards
-            .iter()
-            .map(|&i| Some(game.cards.get(i)?.id.clone()))
-            .collect::<Option<Vec<_>>>()?;
-        deck.sort_unstable();
-        let save = state.save();
-        let player = save.players.get(opponent)?;
-        let ids = |zone: usize| {
-            let mut cards: Vec<_> = player
-                .zones
-                .get(zone)?
-                .iter()
-                .map(|card| card.card.clone())
-                .collect();
-            cards.sort_unstable();
-            Some(cards)
-        };
-        Some(Self {
-            deck,
-            hand: ids(game.ruleset.roles.hand)?,
-            life: match game.ruleset.damage_zone {
-                Some(zone) => ids(zone)?,
-                None => Vec::new(),
-            },
-        })
-    }
 }
 
 struct Played {
@@ -257,10 +220,11 @@ impl Stream {
             );
         }
         self.refs = references;
+        let final_zones = (finished && meta.post_game_reveal && meta.program_seat.is_none())
+            .then(|| record::review_zones(state)).flatten();
         self.frames.push(Arc::new(Position {
-            post_game_reveal: (finished && meta.post_game_reveal && meta.program_seat.is_none())
-                .then(|| PostGameReveal::from_opponent(state, 1 - viewer))
-                .flatten(),
+            post_game_reveal: final_zones.as_ref().map(|z| PostGameReveal::from_zones(&z[1 - viewer])),
+            final_zones,
             reveals,
             revision,
             observation,
@@ -389,6 +353,7 @@ struct Room {
     // Held from reading the room until its change is committed and
     // published. Commits for different rooms overlap; one room's never do.
     turn: Arc<AsyncMutex<()>>,
+    updates: watch::Sender<()>,
 }
 
 impl Room {
@@ -444,6 +409,7 @@ impl Room {
             state: None,
             streams: Default::default(),
             turn: Default::default(),
+            updates: watch::channel(()).0,
         })
     }
     // The durable command log supplies older replies. Advance only the private
@@ -492,6 +458,13 @@ impl Room {
                 });
         }
         self.ended() && age >= SEAT_LIFETIME_MS
+    }
+    fn clock_or_state_changed(&self, next: &Self) -> bool {
+        self.meta.clock.view.paused != next.meta.clock.view.paused
+            || self.meta.clock.view.overtime_turn != next.meta.clock.view.overtime_turn
+            || self.ended() != next.ended()
+            || self.meta.generation != next.meta.generation
+            || self.meta.take_backs != next.meta.take_backs
     }
     fn seat(&self, key: &Key) -> Result<usize> {
         let hash = digest(&key.token);
@@ -1270,10 +1243,12 @@ pub struct Server {
     connections: usize,
     auth_slots: Arc<Semaphore>,
     in_flight: Arc<Semaphore>,
+    push_slots: Arc<Semaphore>,
+    push_shutdown: watch::Sender<bool>,
     idle: Duration,
 }
 
-/// The same pinned release used by the desktop.
+/// The pinned release hosted by the referee, also available from the desktop directory.
 pub fn one_piece_test_files() -> std::result::Result<Vec<(String, String)>, String> {
     Ok(tcggym_app::ONEPIECE_FILES
         .iter()
@@ -1374,12 +1349,18 @@ impl Server {
     /// combined with every public card release under `TCGGYM_CARD_RELEASES` (`<V>/{signed.json, cards.tar}`,
     /// verified with the app's pinned key). A bad card release stops the start.
     pub fn public_packs() -> std::result::Result<Self, String> {
-        let mut versions = vec![one_piece_test_files()?];
+        let mut versions = Vec::new();
+        if !tcggym_app::ONEPIECE_FILES.is_empty() {
+            versions.push(one_piece_test_files()?);
+        }
         // Only the operator can specify previously verified, unpacked releases.
         if let Some(paths) = std::env::var_os("TCGGYM_ROOM_PACKS").filter(|s| !s.is_empty()) {
             for path in std::env::split_paths(&paths) {
                 versions.push(tcggym_app::files::read_pack_files(&path)?);
             }
+        }
+        if versions.is_empty() {
+            return Err("Set TCGGYM_ROOM_PACKS or build the referee with --features hosted-game.".into());
         }
         let cards = match std::env::var_os("TCGGYM_CARD_RELEASES").filter(|s| !s.is_empty()) {
             Some(dir) => card_releases(
@@ -1489,6 +1470,8 @@ impl Server {
             connections: 32,
             auth_slots: Arc::new(Semaphore::new(24)),
             in_flight: Arc::new(Semaphore::new(32)),
+            push_slots: Arc::new(Semaphore::new(8)),
+            push_shutdown: watch::channel(false).0,
             idle: IDLE,
             budget: Arc::new(Mutex::new(Budget {
                 start: Instant::now(),
@@ -1579,6 +1562,7 @@ impl Server {
         self.in_flight = Arc::new(Semaphore::new(connections));
         self.max_rooms = max_rooms;
         self.connections = connections;
+        self.push_slots = Arc::new(Semaphore::new((connections / 4).max(1)));
         // Two positions and two status polls every 750ms, plus moves and retries.
         let limit = (max_rooms * 8).max(512);
         self.budget = Arc::new(Mutex::new(Budget {
@@ -1607,6 +1591,9 @@ impl Server {
     }
 
     async fn tick(&self) -> Result<()> {
+        if let Some(store) = &self.store {
+            store.release_idle_archive(Instant::now());
+        }
         let mut rooms = self.rooms.lock().await;
         let now = self.now();
         let occupied = !rooms.is_empty();
@@ -1660,6 +1647,7 @@ impl Server {
                 } else {
                     active.push((id.as_str(), json(&next.meta)?, next.meta.private_revision));
                 }
+                if room.clock_or_state_changed(&next) { room.updates.send_replace(()); }
                 *room = next;
             }
         }
@@ -2013,6 +2001,7 @@ impl Server {
                 t.reply = Some((now, status));
                 let id = id.clone();
                 self.persist(&id, Some(room), &next, now).await?;
+                next.updates.send_replace(());
                 rooms.insert(id, next);
                 return json(&());
             }
@@ -2037,6 +2026,7 @@ impl Server {
                     next.meta.invite = Some(key.code.clone());
                     next.reset(now);
                     self.persist(&key.code, Some(room), &next, now).await?;
+                    next.updates.send_replace(());
                     rooms.insert(key.code, next);
                 }
                 return json(&());
@@ -2323,6 +2313,7 @@ impl Server {
                     rooms = self.rooms.lock().await;
                     let room = rooms.get_mut(&id).ok_or(FULL)?;
                     *room = next.clone();
+                    room.updates.send_replace(());
                     room.seat(key)?;
                 }
                 if let Gate::Local { invite } = &self.gate
@@ -2360,7 +2351,9 @@ impl Server {
                 if self.hosted && self.store.is_some() {
                     next.compact();
                 }
-                *rooms.get_mut(&id).ok_or(FULL)? = next;
+                let current = rooms.get_mut(&id).ok_or(FULL)?;
+                if !read || current.clock_or_state_changed(&next) { current.updates.send_replace(()); }
+                *current = next;
                 return Ok(body);
             }
         };
@@ -2431,6 +2424,7 @@ impl Server {
             room.meta.target = target;
         }
         self.persist(&id, rooms.get(&id), &room, now).await?;
+        room.updates.send_replace(());
         rooms.insert(id.clone(), room);
         json(&Admission {
             key: Key { code: id, token },
@@ -2594,9 +2588,10 @@ impl Server {
             .clone()
             .try_acquire_owned()
             .map_err(|_| alerts::busy(alerts::Kind::Connections))?;
+        let ordered = head.headers.get(FINAL_ZONES_HEADER).is_some_and(|h| h == "1");
         let body = tokio::spawn(async move {
             let _permit = permit;
-            server.handle_as(request, owner, program).await
+            ORDERED_REVIEW.scope(ordered, server.handle_as(request, owner, program)).await
         })
         .await
         .map_err(|_| FULL)??;
@@ -2626,6 +2621,8 @@ impl Server {
         if !self.hosted && listener.local_addr()?.ip() != Ipv4Addr::LOCALHOST {
             return Err(std::io::Error::other("Loopback only."));
         }
+        self.push_shutdown.send_replace(false);
+        let _push_shutdown = push::PushShutdownGuard(self.push_shutdown.clone());
         let slots = Arc::new(Semaphore::new(self.connections));
         let mut last_pulse = None;
         let mut retiring: Option<Instant> = None;
@@ -2695,6 +2692,11 @@ impl Server {
                     // A commit finishes in its own task even if this reply
                     // times out, and a retry finds its receipt.
                     let mut target = None;
+                    if request.method() == hyper::Method::GET && request.uri() == "/rooms/v2/events" {
+                        let response = tokio::time::timeout(REQUEST_TIME, server.websocket_upgrade(request)).await
+                            .unwrap_or_else(|_| Response::builder().status(FULL).body(Full::new(Bytes::new())).unwrap());
+                        return Ok::<_, Infallible>(response);
+                    }
                     let (status, body) = match tokio::time::timeout(
                         REQUEST_TIME,
                         server.receive(request, &mut target),
@@ -2734,7 +2736,8 @@ impl Server {
                     .max_buf_size(16384)
                     .max_headers(32)
                     .keep_alive(reuse)
-                    .serve_connection(TokioIo::new(socket), service);
+                    .serve_connection(TokioIo::new(socket), service)
+                    .with_upgrades();
                 if reuse {
                     let _ = conn.await;
                 } else {

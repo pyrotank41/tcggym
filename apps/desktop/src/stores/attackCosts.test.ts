@@ -67,3 +67,42 @@ it("only orders a group when every discard is impossible and no earlier choice c
   expect(order([], [draw, reaction])).toBeUndefined();
   expect(order([], [reaction, { source: null, detail: null }])).toBeUndefined();
 });
+
+it("advances identical Life triggers once and keeps the next real choice", async () => {
+  const c = new FakeClient();
+  const base = await c.startGame(req);
+  const order = cost(base, 7);
+  const { view } = order.observation;
+  const trigger = { type: "trigger", card: 12, effect: 0 } as const;
+  const item = { source: 12, detail: { card: "OP11-041", effect: 0 } };
+  order.observation.pending = [{ kind: "order", player: 0, chosen: [], rest: [item, item] }];
+  view.prompt = { purpose: "order", options: [item, item].map(t =>
+    ({ kind: "trigger", card: t.source, effect: t.detail.effect, id: t.detail.card })) };
+  view.legal_choices = [trigger, trigger];
+  for (const other of [{ ...trigger, card: 13 }, { ...trigger, effect: 1 }]) {
+    expect(automaticPromptChoice({ ...view, legal_choices: [trigger, other] }, order.observation.pending, pack)).toBeUndefined();
+  }
+  vi.spyOn(c, "choose").mockResolvedValueOnce(order).mockResolvedValueOnce(cost(base, 7));
+  const g = createGameStore(c, () => 0);
+  await g.getState().start(req);
+  await g.getState().choose({ type: "end-phase" });
+  await vi.waitFor(() => expect(g.getState().busy).toBe(false));
+  expect(c.choose).toHaveBeenCalledTimes(2);
+  expect(c.choose).toHaveBeenLastCalledWith(expect.any(Number), trigger);
+  expect(g.getState().snapshot?.observation.view.prompt?.purpose).toBe("pay-cost");
+});
+
+it("orders a wrong-turn trigger out of the way without choosing between valid triggers", async () => {
+  const { view } = cost(await new FakeClient().startGame(req), 5).observation;
+  const game = structuredClone(pack);
+  const effect = game.cards[0]!.effects![1]!;
+  effect.owner_turn = true;
+  const rest = [{ source: 55, detail: { card: source.id, effect: 0 } }, reaction];
+  view.prompt = { purpose: "order", options: rest.map(t => ({ kind: "trigger", card: t.source, effect: t.detail.effect, id: source.id })) };
+  view.legal_choices = rest.map(t => ({ type: "trigger", card: t.source, effect: t.detail.effect }));
+  const group: PendingObs[] = [{ kind: "order", player: 0, chosen: [], rest }];
+  expect(automaticPromptChoice({ ...view, active: 1 }, group, game)).toEqual(view.legal_choices[1]);
+  expect(automaticPromptChoice({ ...view, active: 0 }, group, game)).toBeUndefined();
+  delete effect.owner_turn;
+  expect(automaticPromptChoice({ ...view, active: 1 }, group, game)).toBeUndefined();
+});

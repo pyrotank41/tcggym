@@ -1,5 +1,5 @@
 import type {
-  Choice,
+  Choice, FinalZones,
   HubCommands,
   HubUpdate,
   GameSnapshot,
@@ -49,7 +49,10 @@ export interface EngineClient extends Partial<HubCommands> {
   abandonRoom?(id: number, revision: number): Promise<GameSnapshot>;
   sendRoomMessage?(id: number, messageId: number, text: string, name?: string): Promise<void>;
   roomStatus?(id: number): Promise<RoomStatus>;
+  roomWait?(id: number): Promise<{ board?: GameSnapshot; lobby?: RoomStatus } | null>;
   readyRoom?(id: number, generation: number, program?: string): Promise<RoomStatus>;
+  openFinishedReplay?(id: number): Promise<ReplayInfo | null>;
+  finishedReplayCards?(id: number): Promise<{ cards: FinalZones[] | null } | null>;
   openRoomRecord?(id: number): Promise<number | null>;
   roomRecordFrame?(id: number, step: number, seat: number): Promise<ReplayFrame>;
   configureRoom?(id: number, generation: number, deck: RoomDeck, timer: RoomTimer): Promise<RoomStatus>;
@@ -62,6 +65,7 @@ export interface EngineClient extends Partial<HubCommands> {
   /** Run exactly one program move (random legal choice, on the engine side). */
   programMove(gameId: number): Promise<GameSnapshot>;
   concede(gameId: number, revision?: number): Promise<GameSnapshot>;
+  finishLocalRound?(gameId: number, previous: boolean): Promise<FinalZones[]>;
   closeGame(gameId: number): Promise<void>;
   /** Save an unfinished game in the app's own folder. */
   checkpoint?(gameId: number, key: string): Promise<SaveInfo>;

@@ -61,6 +61,7 @@ export interface SettingsState {
   selectPack(id: string): void;
   soloClock: boolean;
   allowUndo: boolean;
+  autoHideTopBar: boolean;
   timer: TimerSettings;
   glass: Glass;
   cardDepth: CardDepth;
@@ -114,18 +115,18 @@ export interface SettingsState {
   /** Apply background offers between matches, reopening for native changes. */
   autoInstallUpdates: boolean;
   /** False when a choice can only be kept for this session. */
-  set(patch: Partial<Pick<SettingsState, "soloClock" | "allowUndo" | "timer" | "glass" | "cardDepth" | "donFront" | "donPrint" | "backPrint" | "theme" | "artFolder" | "programDelayMs" | "advanced" | "developerAccounts" | "casualFormats" | "pictureUpdates" | "showAllMoves" | "confirmEffectSkip" | "showPhaseStrip" | "showPhaseInTurn" | "chatName" | "chatAcknowledged" | "chat" | "logExpanded" | "logHeight" | "logLayout" | "splitLogExpanded" | "cardAnimations" | "animSpeed" | "showAttackArrow" | "updateServer" | "autoCheckUpdates" | "autoInstallUpdates" | "opponentSide" | "tableBackground" | "tableDim" | "tableImage">>): boolean;
+  set(patch: Partial<Pick<SettingsState, "soloClock" | "autoHideTopBar" | "allowUndo" | "timer" | "glass" | "cardDepth" | "donFront" | "donPrint" | "backPrint" | "theme" | "artFolder" | "programDelayMs" | "advanced" | "developerAccounts" | "casualFormats" | "pictureUpdates" | "showAllMoves" | "confirmEffectSkip" | "showPhaseStrip" | "showPhaseInTurn" | "chatName" | "chatAcknowledged" | "chat" | "logExpanded" | "logHeight" | "logLayout" | "splitLogExpanded" | "cardAnimations" | "animSpeed" | "showAttackArrow" | "updateServer" | "autoCheckUpdates" | "autoInstallUpdates" | "opponentSide" | "tableBackground" | "tableDim" | "tableImage">>): boolean;
 }
 
 const KEY = "tcggym.settings";
-const DEFAULTS = { soloClock: false, allowUndo: false, timer: defaultTimer, glass: defaultGlass, cardDepth: "flat" as CardDepth, theme: "system" as Theme, artFolder: "", programDelayMs: 450, advanced: false, developerAccounts: false, casualFormats: {} as Record<string, string>, pictureUpdates: {} as SettingsState["pictureUpdates"], showAllMoves: false, confirmEffectSkip: false, showPhaseStrip: false, showPhaseInTurn: true, logExpanded: true, logHeight: "three-quarters" as SettingsState["logHeight"], logLayout: "adjustable" as SettingsState["logLayout"], splitLogExpanded: false, chat: true, chatName: "", chatAcknowledged: false, cardAnimations: true, animSpeed: "normal" as AnimSpeed, showAttackArrow: true, updateServer: DEFAULT_UPDATE_SERVER, autoCheckUpdates: true, autoInstallUpdates: false, opponentSide: "upright" as OpponentSide, tableBackground: "midnight" as TableBackground, tableDim: 0 };
+const DEFAULTS = { autoHideTopBar: false, soloClock: false, allowUndo: false, timer: defaultTimer, glass: defaultGlass, cardDepth: "flat" as CardDepth, theme: "system" as Theme, artFolder: "", programDelayMs: 450, advanced: false, developerAccounts: false, casualFormats: {} as Record<string, string>, pictureUpdates: {} as SettingsState["pictureUpdates"], showAllMoves: false, confirmEffectSkip: false, showPhaseStrip: false, showPhaseInTurn: true, logExpanded: true, logHeight: "three-quarters" as SettingsState["logHeight"], logLayout: "adjustable" as SettingsState["logLayout"], splitLogExpanded: false, chat: true, chatName: "", chatAcknowledged: false, cardAnimations: true, animSpeed: "normal" as AnimSpeed, showAttackArrow: true, updateServer: DEFAULT_UPDATE_SERVER, autoCheckUpdates: true, autoInstallUpdates: false, opponentSide: "upright" as OpponentSide, tableBackground: "midnight" as TableBackground, tableDim: 0 };
 type Stored = typeof DEFAULTS;
 
 const IMAGE_KEY = "tcggym.settings.tableImage";
 
 // Existing keys are migration defaults. A new game inherits those values,
 // never the last table the player edited.
-const tableKeys = ["soloClock", "allowUndo", "timer", "glass", "cardDepth", "artFolder", "showAllMoves",
+const tableKeys = ["autoHideTopBar", "soloClock", "allowUndo", "timer", "glass", "cardDepth", "artFolder", "showAllMoves",
   "confirmEffectSkip", "showPhaseStrip", "showPhaseInTurn", "logExpanded", "logHeight", "logLayout", "splitLogExpanded", "cardAnimations", "animSpeed",
   "showAttackArrow", "opponentSide", "tableBackground", "tableDim"] as const;
 const mediaKeys = ["tableImage", "donFront", "donPrint", "backPrint"] as const;
@@ -177,6 +178,7 @@ function readBase(suffix: string): Stored {
     const logHeight = height === "half" || height === "three-quarters" ? height : "full";
     const legacySplit = v.logLayout === undefined && v.previewBelowLog === true && logHeight !== "three-quarters";
     return {
+      autoHideTopBar: v.autoHideTopBar === true,
       allowUndo: v.allowUndo === true,
       soloClock: v.soloClock === true,
       // 0.1.37 wrote the old 15-minute default on every preference change.

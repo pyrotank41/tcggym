@@ -8,7 +8,9 @@ import { createStore } from "zustand/vanilla";
 import type { Choice, EngineClient, GameSnapshot, Handle, HandOver, HubRequest, HubUpdate, PackInfo, ReplayFrame, StartRequest } from "@tcggym/engine-client";
 import type { createProfileStore } from "./profile.ts";
 import { matchEntries, type MatchEntry } from "../lib/matchLog.ts";
+import { requiredOrder } from "../lib/cardSelection.ts";
 import { automaticPromptChoice } from "../lib/choices.ts";
+import { localCounter, onlineMoves } from "../lib/onlineMoves.ts";
 
 /** Whether the position on the table can be resumed later: stored (`saved`), being stored (`pending`), the write failed (`failed`)
  * or this host cannot store it (`unavailable`). A finished game or an online room needs none of it. */
@@ -55,12 +57,12 @@ export interface GameState {
   savedAs: string | null;
   start(request: StartRequest): Promise<boolean>;
   openRoom(snapshot: GameSnapshot, board?: PackInfo, appMatch?: AppMatch): Promise<boolean>;
-  pollRoom(): Promise<void>;
+  pollRoom(pushed?: GameSnapshot): Promise<void>;
   visibleFrames(): ReplayFrame[];
   startHub(request: HubRequest, selected?: TimerSettings): Promise<boolean>;
   resume(saveId: string): Promise<boolean>;
   revealSeat(): Promise<void>;
-  choose(choice: Choice, restedCards?: readonly Handle[]): Promise<void>;
+  choose(choice: Choice, restedCards?: readonly Handle[], remainingOrder?: readonly Handle[]): Promise<void>;
   /** Give several pool cards (e.g. DON!!) to one unit in one action: `first` now, then one attach per entry of `then` (the state of the card wanted), in sequence. */
   chooseAttachRun(first: Extract<Choice, { type: "attach" }>, then: readonly PoolCardState[]): Promise<void>;
   concede(): Promise<void>;
@@ -191,10 +193,15 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
         set(s => {
           // Room reads include the entire log for this seat, even
           // after a reconnect or a poll that skipped several decisions.
-          if (update.online) return { snapshot: update, handover: null, log: update.log, autosave: "saved" as const };
+          if (update.online) {
+            const moves = step && pack?.game === "onepiece" ? onlineMoves(pack, s.snapshot, update) : undefined;
+            const snapshot = moves || (pack?.game === "onepiece" && update.moves) ? { ...update, moves } : update;
+            return { snapshot, handover: null, log: update.log, autosave: "saved" as const };
+          }
           const entries = matchEntries(s.pack, s.snapshot, update);
           const visible = elapsed === null ? entries : entries.map(entry => ({ ...entry, elapsed }));
-          return { snapshot: update, handover: null, log: [...s.log, ...visible], autosave: autosaveFor(update),
+          const snapshot = step && pack?.game === "onepiece" ? localCounter(pack, s.snapshot, update) : update;
+          return { snapshot, handover: null, log: [...s.log, ...visible], autosave: autosaveFor(update),
             ...(update.status === "over" && { paused: false, ...clearHistory() }) };
         }, stamp);
         if (update.online || clock?.settings.mode === "tournament") {
@@ -274,7 +281,8 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
       set({ roundResult: result, clock: frozen, snapshot, log: [...get().log, entry], busy: true, ...clearHistory(), savedAs: null });
       const release = async () => {
         try {
-          await client.closeGame(s.game_id);
+          const collect = s.hub && !s.online && pack.life_tiebreaks && client.finishLocalRound;
+          if (!collect) await client.closeGame(s.game_id);
           const ids = new Set([slot, recoveryId].filter((id): id is string => !!id));
           // On a timeout the referee never sees a final move. Retire the
           // matching local manual slot too, including after a crash restore.
@@ -286,8 +294,13 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
               forgetClock(id);
             }
           }
+          if (collect) {
+            const final_zones = await client.finishLocalRound!(s.game_id, board !== s);
+            if (token === run) set({ snapshot: { ...snapshot, final_zones } });
+          }
         } catch (error) {
-          if (token === run) set({ error: "Match ended. Could not close the table or retire its save. " + msg(error) });
+          await client.closeGame(s.game_id).catch(() => undefined);
+          if (token === run) set({ error: "Match ended. Could not complete the final review. " + msg(error) });
         } finally {
           if (token === run) set({ busy: false });
         }
@@ -476,10 +489,10 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
           // A session replay can skip room revisions. Use the original
           // seat cursor for chat, not the index in this shorter replay.
           ...(revision !== undefined && { messages: snapshot.online?.messages?.filter(m => m.revision <= revision) ?? [] }),
-          ...(step === positions.length - 1 && { post_game_reveal: snapshot.post_game_reveal }),
+          ...(step === positions.length - 1 && { post_game_reveal: snapshot.post_game_reveal, final_zones: snapshot.final_zones }),
         }));
       },
-      async pollRoom() {
+      async pollRoom(pushed) {
         const { snapshot: s, busy, error } = get();
         // An incoming proposal can win the race with a gesture. Keep polling
         // so the answer and clock are reachable without a manual reconnect.
@@ -488,7 +501,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
         if (error && !proposalRace) return;
         const token = run;
         try {
-          const latest = await client.snapshot(s.game_id);
+          const latest = pushed?.game_id === s.game_id ? pushed : await client.snapshot(s.game_id);
           // A poll may race a gesture. Never apply its reply to a newer board.
           if (run !== token || get().busy || get().snapshot !== s || !latest.online ||
               latest.online.revision < s.online.revision) return;
@@ -609,9 +622,17 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
         }
         if (token === run) set({ busy: false });
       },
-      async choose(choice, restedCards) {
+      async choose(choice, restedCards, remainingOrder) {
         const s = get().snapshot;
         if (!s || s.online?.take_back?.pending || get().paused || get().busy || s.status !== "your-move" || roundDone()) return;
+        const initial = s.observation.view;
+        if (remainingOrder) {
+          const offered = requiredOrder(initial);
+          if (get().pack?.game !== "onepiece" || !offered || choice.type !== "select") return;
+          const arranged = new Set([choice.card, ...remainingOrder]);
+          if (remainingOrder.length + 1 !== offered.length || arranged.size !== offered.length ||
+              !offered.every(card => arranged.has(card))) return;
+        }
         const token = run;
         set({ busy: true, error: null });
         try {
@@ -622,6 +643,23 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
           if (token !== run) return;
           record(point);
           show(update);
+          if (remainingOrder) {
+            for (const [index, card] of remainingOrder.entries()) {
+              if (roundDone() || get().paused || "handover" in update || update.status !== "your-move" ||
+                  update.online?.take_back?.pending) break;
+              const next = update.observation.view;
+              const offered = requiredOrder(next);
+              // Auto-resolution can consume the last card. A new question may
+              // follow immediately, so match the exact expected remaining set.
+              const expected = remainingOrder.slice(index);
+              if (next.viewer !== initial.viewer || next.turn !== initial.turn ||
+                  next.prompt?.purpose !== initial.prompt?.purpose ||
+                  offered?.length !== expected.length || !offered.every(handle => expected.includes(handle))) break;
+              update = await submit(update, { type: "select", card });
+              if (token !== run) return;
+              show(update);
+            }
+          }
           if (gift && restedCards) {
             for (const card of restedCards) {
               if ("handover" in update || update.status !== "your-move") break;

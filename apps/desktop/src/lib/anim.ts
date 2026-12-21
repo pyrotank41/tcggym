@@ -45,6 +45,7 @@ export interface Places {
 }
 
 export interface Ghost {
+  counterValue?: number;
   key: string;
   /** Set only for a card the viewer may see (it is drawn with its face at one end or both). */
   handle: Handle | null;
@@ -186,6 +187,7 @@ export function planGhosts(moves: readonly MoveView[] | undefined, places: Place
     out.push({
       key: `${i}:${h ?? "hidden"}:${m.from.zone}>${m.to.zone}`,
       handle: h,
+      ...(m.counterValue ? { counterValue: m.counterValue } : {}),
       from,
       to,
       faceFrom: h !== null && m.face_from,

@@ -8,16 +8,16 @@
   --label: 14px;
   --panel-title: 20px;
   --discord: #525ee0;
-  --bar: #14101c;
-  --bar-text: #f5f2ff;
-  --bar-line: #3d3454;
-  --bar-muted: #bdb5cf;
-  --bar-soft: #2c2540;
-  --bar-control: #221c33;
-  --bar-brand: #beaaff;
+  --bar: light-dark(#fff, #14101c);
+  --bar-text: light-dark(#231d37, #f5f2ff);
+  --bar-line: light-dark(#d9d4e6, #3d3454);
+  --bar-muted: light-dark(#57516b, #bdb5cf);
+  --bar-soft: light-dark(#edeaf5, #2c2540);
+  --bar-control: light-dark(#f5f3fa, #221c33);
+  --bar-brand: light-dark(#6440c9, #beaaff);
   --bar-ink: #1d1235;
-  --bar-pink: #ffaed9;
-  --avatar: linear-gradient(135deg,var(--bar-pink),var(--bar-brand));
+  --bar-pink: light-dark(#993569, #ffaed9);
+  --avatar: linear-gradient(135deg, #ffaed9, #beaaff);
   --welcome: var(--accent-soft);
   --inset: var(--bg);
   --field: var(--surface);
@@ -94,8 +94,8 @@
 }
 .gym-shell .top-bar {
   height: 56px; padding: 0 24px; gap: 16px;
-  background: #1a1524; border-color: #2c2540;
-  --bar-muted: #b9aecf; --bar-line: #3a3150; --bar-brand: #b6a2ff;
+  background: light-dark(#fff, #1a1524); border-color: light-dark(#d9d4e6, #2c2540);
+  --bar-muted: light-dark(#57516b, #b9aecf); --bar-line: light-dark(#d9d4e6, #3a3150); --bar-brand: light-dark(#6440c9, #b6a2ff);
 }
 .gym-shell .top-bar :focus-visible { outline-color: var(--bar-brand); }
 .gym-shell .top-bar .game-tab:focus-visible { outline-offset: -4px; }
@@ -117,10 +117,10 @@
   background: var(--avatar); color: var(--bar-ink); font-size: 12px; font-weight: 700;
 }
 .user-card .avatar.guest { background: var(--bar-soft); color: var(--bar-muted); }
-.top-bar .room-button.sign-in-button { padding: 5px 11px; background: #251f37; border: 1px solid var(--bar-line); font-size: 12px; }
+.top-bar .room-button.sign-in-button { padding: 5px 11px; background: light-dark(#f1edff, #251f37); color: var(--bar-text); border: 1px solid var(--bar-line); font-size: 12px; }
 .top-bar .bounty-pill {
   display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 20px;
-  border: 1px solid color-mix(in srgb,var(--bar-pink) 33%,transparent); background: #2a1d2e; color: var(--bar-pink); font-size: 13px; font-weight: 700; white-space: nowrap;
+  border: 1px solid color-mix(in srgb,var(--bar-pink) 33%,transparent); background: light-dark(#fff1f8, #2a1d2e); color: var(--bar-pink); font-size: 13px; font-weight: 700; white-space: nowrap;
 }
 .bounty-pill .coming-soon-label { display: none; }
 .gym-shell .beta-chip {
@@ -131,7 +131,7 @@
 .gym-shell .user-card { background: none; padding-right: 12px; }
 .gym-shell .user-card .avatar { width: 24px; height: 24px; }
 .gym-shell .bounty-pill {
-  padding: 4px 12px; background: none; border-color: #5a3550; color: #e9a6d3; font-weight: 400;
+  padding: 4px 12px; background: none; border-color: light-dark(#edc4dd, #5a3550); color: light-dark(#923460, #e9a6d3); font-weight: 400;
 }
 .game-divider { width: 1px; height: 24px; flex: none; background: var(--bar-line); }
 .game-identity, .shelf-heading { display: flex; align-items: center; gap: 8px; }
@@ -155,7 +155,7 @@
 }
 .game-bar-name {
   margin: 0; flex: none; max-width: 20ch; overflow: hidden; white-space: nowrap;
-  text-overflow: ellipsis; font: 700 22px/1 var(--display); color: white;
+  text-overflow: ellipsis; font: 700 22px/1 var(--display); color: light-dark(#231d37, white);
 }
 .game-tabs {
   display: flex; align-self: stretch; gap: 4px; overflow-x: auto; scrollbar-width: none;
@@ -165,13 +165,16 @@
   display: flex; align-items: center; padding-inline: 12px; flex: none; white-space: nowrap;
   color: var(--bar-muted); font-size: 14px; font-weight: 600;
 }
-.game-tab:hover, .game-tab[aria-current="page"] { color: white; }
+.game-tab:hover, .game-tab[aria-current="page"] { color: light-dark(#46289b, white); }
 .game-tab[aria-current="page"] { box-shadow: inset 0 -2px var(--bar-brand); }
 @media (max-width: 1152px) {
   .gym-shell .top-bar, .gym-shell .top-bar-end { gap: 12px; }
   .gym-shell .beta-chip { margin-left: -4px; }
   .game-tab { padding-inline: 8px; font-size: 13px; }
   .game-bar-name, .gym-shell .user-card b { max-width: 12ch; }
+}
+@media (max-width: 1050px) {
+  .gym-shell .top-bar:has(.game-identity) .bounty-pill { display: none; }
 }
 /* Leave room for the return link during a match without pushing tabs off a laptop screen. */
 @media (max-width: 1280px) {
@@ -281,13 +284,13 @@
   text-align: left; transition: transform .15s ease-out;
 }
 button.shelf-tile:hover { transform: translateY(-2px); border-color: var(--accent); }
-button.shelf-tile { color: #f5f2ff; background: linear-gradient(150deg,#493875,#241d39 70%); }
+button.shelf-tile { color: light-dark(#281d48, #f5f2ff); background: linear-gradient(150deg, light-dark(#dfd4ff, #493875), light-dark(#f4efff, #241d39) 70%); }
 button.shelf-feature { border: 2px solid var(--accent); }
-.shelf-tile[data-game="gin-rummy"] { background: linear-gradient(150deg,#6a2a52,#2a1d33 70%); }
+.shelf-tile[data-game="gin-rummy"] { background: linear-gradient(150deg, light-dark(#fad4e8, #6a2a52), light-dark(#fff1f8, #2a1d33) 70%); }
 .shelf-copy { display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; padding-top: 32px; }
 .shelf-title { font: 700 30px/1 var(--display); }
-.shelf-detail { font-size: var(--small); color: #e3dcf5; }
-.shelf-badge { position: absolute; top: 12px; left: 12px; font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; background: #0006; padding: 3px 7px; border-radius: 5px; }
+.shelf-detail { font-size: var(--small); color: light-dark(#554968, #e3dcf5); }
+.shelf-badge { position: absolute; top: 12px; left: 12px; font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; background: light-dark(#ffffffcc, #0006); padding: 3px 7px; border-radius: 5px; }
 .shelf-add { border-style: dashed; align-items: center; }
 .shelf-add .coming-soon-body { display: flex; flex-direction: column; align-items: center; gap: 4px; font-weight: 600; }
 .shelf-plus { font-size: 34px; line-height: 1; font-weight: 400; }

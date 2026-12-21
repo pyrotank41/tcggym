@@ -215,3 +215,11 @@ it("opens the matching stable, card and beta release pages without treating note
   for (const button of screen.getAllByText("Release notes")) await userEvent.click(button);
   expect(openLink.mock.calls.map(args => args[0])).toEqual(urls);
 });
+
+
+it("keeps the top bar visible and leaves the log defaults intact", async () => {
+  const ui = renderGameSettings(desktop());
+  await screen.findByText("Confirm before skipping an effect");
+  expect(screen.queryByRole("switch", { name: /Auto-hide top bar/ })).toBeNull();
+  expect(ui.services.settings.getState()).toMatchObject({ logLayout: "adjustable", logHeight: "three-quarters" });
+});

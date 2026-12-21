@@ -84,6 +84,8 @@ impl LocalRoom {
             manifest,
             admission: Admission { seat: 0, key },
             next: AtomicU64::new(1),
+            #[cfg(feature = "host")]
+            events: Default::default(),
         };
         let task = tokio::spawn(server.listen(listener));
         Ok((Self { task, address }, seat))

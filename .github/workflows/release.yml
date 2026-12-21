@@ -34,7 +34,7 @@ jobs:
           npm test
           python3 -B scripts/test_card_storage.py
           npm --prefix site test
-      - name: Test with the published game archive
+      - name: Test the platform without an embedded game
         run: |
           rustup default stable
           cargo test --locked --workspace --exclude tcggym-desktop
@@ -109,6 +109,7 @@ jobs:
           rm -f "$APPLE_API_KEY_PATH"
           app=target/universal-apple-darwin/release/bundle/macos/TCGgym.app
           for a in arm64 x86_64; do lipo "$app/Contents/MacOS/tcggym-desktop" -verify_arch "$a"; done
+          node scripts/check-desktop-package.mjs "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
           # Tauri normally staples during notarization. Check the actual ticket.
@@ -198,6 +199,7 @@ jobs:
           set -euo pipefail
           : "${TAURI_SIGNING_PRIVATE_KEY:?}"
           npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+          node scripts/check-desktop-package.mjs target/x86_64-pc-windows-msvc/release/tcggym-desktop.exe
           shopt -s nullglob
           installers=(target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe)
           [[ ${#installers[@]} == 1 && $(head -c 2 "${installers[0]}") == MZ ]]
@@ -210,7 +212,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  # Online-room smoke test on the tagged code with the published game archive: two desktops
+  # Online-room smoke test on the tagged code with test-only fixtures: two desktops
   # create, join and play a room on a local referee, beta formats go to the beta referee, and
   # rule versions must match. No accounts or secrets. Linux can't build the desktop crate,
   # so this runs on macOS beside the packaging.

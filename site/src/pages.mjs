@@ -1,6 +1,8 @@
-import { emailLink, policyEmailLink, finna, locale, positioning, source, trademark } from '../config.mjs'
+import { emailLink, policyEmailLink, locale, positioning, source, trademark } from '../config.mjs'
+import { community, contributors } from './community.mjs'
 import { icon } from './icons.mjs'
 import { getApp, home } from './home.mjs'
+import { gamesPage } from './games.mjs'
 import { download } from './download.mjs'
 import { about, faq, support, privacySummary, openData } from './info.mjs'
 import { privacy, terms } from './legal.mjs'
@@ -18,8 +20,8 @@ const brand = `<a href="/" class="brand" aria-label="TCGgym home"><img src="/tcg
 export function renderPages(report, release) {
   const metadata = pageMetadata()
   const pages = {
-    '': home(report), download: download(release), statistics, 'open-data': openData,
-    support, about, faq, 'privacy-summary': privacySummary, privacy, terms, '404': notFound,
+    '': home(report), download: download(release), games: gamesPage, statistics, 'open-data': openData,
+    community, contributors, support, about, faq, 'privacy-summary': privacySummary, privacy, terms, '404': notFound,
   }
   for (const [slug, body] of Object.entries(pages)) {
     pages[slug] = render(slug, body, metadata)
@@ -56,7 +58,7 @@ function render(slug, body, metadata) {
   ${brand}
   <button id="menu" aria-controls="nav" aria-expanded="false" aria-label="Open menu">${icon('menu')}${icon('close')}</button>
   <nav id="nav" aria-label="Main">
-    ${nav(['statistics', 'about', 'faq', 'support'])}
+    ${nav(['games', 'statistics', 'community', 'about', 'faq', 'support'])}
     <a href="${source}">GitHub ${icon('external')}</a>
   </nav>
   <button id="theme" aria-label="Change theme">${icon('moon')}${icon('sun')}</button>
@@ -67,12 +69,12 @@ function render(slug, body, metadata) {
 </main>
 <footer><div class="wrap">
   <div>${brand}<p>${positioning}</p>
-    <p>Made by ${finna} and <a href="https://karankochar.dev">Karan Kochar</a>. Published by Solicia LLC.</p>
+    <p>Created by <a href="https://karankochar.dev">Karan Kochar</a> with help from <a href="/contributors/">contributors</a>. Published by Solicia LLC.</p>
     <p>${legal ? policyEmailLink : emailLink} · <a href="${source}/issues">Report a bug on GitHub</a></p>
   </div>
   <nav aria-label="Footer">
-    ${nav(['download'])}<a href="${source}">Source on GitHub</a>
-    ${nav(['statistics','open-data','about','faq','support','privacy-summary','privacy','terms'])}
+    ${nav(['download', 'games'])}<a href="${source}">Source on GitHub</a>
+    ${nav(['statistics','open-data','community','contributors','about','faq','support','privacy-summary','privacy','terms'])}
   </nav>
   <div class="legal"><span>Unofficial practice tool. Not affiliated with any card game publisher.${trademark ? ` ${trademark}` : ''}</span><span>© 2026 Solicia LLC · AGPL-3.0-or-later</span></div>
 </div></footer>

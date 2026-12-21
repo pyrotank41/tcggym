@@ -38,3 +38,13 @@ test("an image address on a real host fails; fixture hosts are allowed", () => {
 test("an art source file name fails the build", () => {
   assert.ok(scanDist(build({ "assets/app.js": 'read("ruleset/art_source.json")' }), []).length > 0);
 });
+
+test("desktop packages reject game resources and embedded rules but allow publisher metadata", async () => {
+  const { checkDesktopPackage } = await import('./check-desktop-package.mjs');
+  assert.deepEqual(checkDesktopPackage(build({ 'Contents/MacOS/app': 'onepiece-ruleset onepiece.json bundled_sha256 ruleset/ruleset.json ruleset/card_face.json' })), []);
+  for (const files of [
+    { 'Contents/Resources/game.tar': 'archive' },
+    { 'Contents/Resources/game/manifest.json': '{}' },
+    { 'Contents/MacOS/app': 'binary\0{"id": "onepiece-core"}\0embedded' },
+  ]) assert.ok(checkDesktopPackage(build(files)).length > 0);
+});

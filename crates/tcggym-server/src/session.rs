@@ -216,6 +216,8 @@ impl Seat {
             manifest,
             targeted,
             next: AtomicU64::new(1),
+            #[cfg(feature = "host")]
+            events: Default::default(),
         })
     }
 
@@ -252,6 +254,8 @@ impl Seat {
             manifest,
             targeted: false,
             next: AtomicU64::new(1),
+            #[cfg(feature = "host")]
+            events: Default::default(),
         })
     }
 
@@ -328,6 +332,8 @@ impl Seat {
             manifest,
             targeted: false,
             next: AtomicU64::new(1),
+            #[cfg(feature = "host")]
+            events: Default::default(),
         })
     }
 

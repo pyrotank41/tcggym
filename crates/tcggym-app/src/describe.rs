@@ -30,10 +30,21 @@ fn find_id(v: &View, h: Handle) -> Option<String> {
     None
 }
 
+// Preserve the exact printing when a public catalog has several cards with
+// the same name. Call only with identities already visible to this viewer.
+fn log_name(game: &Game, id: &str) -> String {
+    let Some(card) = game.card(id) else { return id.to_owned() };
+    if game.cards.iter().any(|other| other.name == card.name && other.id != id) {
+        format!("{} ({id})", card.name)
+    } else {
+        card.name.clone()
+    }
+}
+
 /// The card's name if either view shows it, else `None`.
 fn card_name(game: &Game, pre: &View, post: &View, h: Handle) -> Option<String> {
     let id = find_id(post, h).or_else(|| find_id(pre, h))?;
-    Some(game.card(&id).map(|d| d.name.clone()).unwrap_or(id))
+    Some(log_name(game, &id))
 }
 
 pub fn actor_label(players: usize, viewer: usize, who: usize) -> String {
@@ -55,7 +66,7 @@ fn public_card(game: &Game, view: &View, h: Handle) -> bool {
 
 fn public_effect(game: &Game, before: &Observation) -> Option<String> {
     let PendingObs::Effect { detail: Some(detail), .. } = before.pending.last()? else { return None };
-    let source = game.card(&detail.card).map(|d| &d.name).unwrap_or(&detail.card);
+    let source = log_name(game, &detail.card);
     Some(format!("the effect of {source}"))
 }
 
@@ -130,7 +141,7 @@ pub fn describe(game: &Game, who: usize, before: &Observation, post: &View, choi
             let zone = game.ruleset.damage_zone.map(|z| game.ruleset.zones[z].name.clone()).unwrap_or_else(|| "damage zone".into());
             let def = taken.and_then(|id| game.card(id));
             if you {
-                let nm = def.map(|d| d.name.clone()).unwrap_or_else(|| "A card".into());
+                let nm = def.map(|d| log_name(game, &d.id)).unwrap_or_else(|| "A card".into());
                 let has = def.is_some_and(|d| d.effects.iter().any(|e| e.trigger == Trigger::OnTaken));
                 let shown = shown_trigger(game, who, moves).is_some() || game.ruleset.damage_zone
                     .and_then(|z| game.ruleset.zones[z].damage).is_some_and(|d| d.check_in.is_none() && d.reveal_to.is_some());

@@ -117,8 +117,26 @@ it("keeps the leader action between the turn summary and the phase button on the
       turn={<span>Your turn</span>} slots={{ controls: <button>End main phase</button> }} />,
   );
   const action = container.querySelector<HTMLButtonElement>(".shared-turn > .leader-actions > .leader-action")!;
-  expect(action.parentElement?.previousElementSibling).toHaveTextContent("Your turn");
+  const choices = action.parentElement?.previousElementSibling;
+  expect(choices).toHaveClass("turn-choices");
+  expect(choices?.previousElementSibling).toHaveTextContent("Your turn");
   expect(action.parentElement?.nextElementSibling).toHaveTextContent("End main phase");
   await userEvent.click(action);
   expect(onChoose).toHaveBeenCalledWith(attack.legal_choices.find(c => c.type === "activate"));
+});
+
+it("keeps attack targeting beside the shared board controls and out of the turn summary", async () => {
+  const choice = attack.legal_choices.find(c => c.type === "attack");
+  if (!choice || choice.type !== "attack") throw Error("Missing attack fixture");
+  const { container } = renderWith(
+    <Table view={attack} pack={pack} onChoose={vi.fn()} sharedPlaymat
+      turn={<span>Your turn</span>} slots={{ controls: <button>End main phase</button> }} />,
+  );
+  await userEvent.click(container.querySelector<HTMLButtonElement>(`button[data-card-handle="${choice.attacker}"]`)!);
+  const prompt = screen.getByText(/^Choose a target for/);
+  expect(prompt.closest(".turn-summary")).toBeNull();
+  expect(prompt.closest(".shared-turn > .turn-choices")).toBeInTheDocument();
+  expect(container.querySelector(".turn-summary")).toHaveTextContent("Your turn");
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByText(/^Choose a target for/)).toBeNull();
 });

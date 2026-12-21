@@ -6,7 +6,7 @@ Start with [Pebble Duel](examples/pebble-duel/RULES.md), a small JSON pack for t
 
 Set `"unofficial": true` at the top level of the game’s `manifest.json` to show an **Unofficial** label beside its name on Home and in the game header. The room indicator shows it when space allows. Keep the game’s name in `title`. The label applies to the whole game, including its formats and card lists.
 
-Omitting the field or using `false` hides the label. A missing label makes no claim about publisher approval. The label is independent of package verification and online support. For a published pack, include it in a new rules release. Engines before 0.3.5 reject the new field. Set `min_engine` to `0.3.5` or later for the release.
+Omitting the field or using `false` hides the label. A missing label makes no claim about publisher approval. The label is independent of package verification and online support. For a published pack, include it in a new rules release. Engines before 0.3.6 reject the new field. Set `min_engine` to `0.3.6` or later for the release.
 
 ## Online rooms
 

@@ -1,4 +1,6 @@
-import type { CardInfo, PackInfo } from "@tcggym/engine-client";
+import type { CardInfo, PackInfo, RoomDeck } from "@tcggym/engine-client";
+import { inferredRules } from "../lib/decks.ts";
+import { BrandMark } from "./BrandMark.tsx";
 import { useCardArt } from "./CardFace.tsx";
 
 const tints: Record<string, string> = {
@@ -13,4 +15,13 @@ export function LeaderMark({ pack, card }: { pack: PackInfo; card?: CardInfo }) 
     style={{ backgroundImage: `linear-gradient(160deg,${first ?? "#a46be8"},${second ?? "#241d39"})` }}>
     {picture && <img src={picture} alt="" />}
   </span>;
+}
+
+/** Look up the submitted list directly, even when it has no local deck name. */
+export function DeckMark({ pack, deck }: { pack: PackInfo; deck?: RoomDeck }) {
+  const list = typeof deck === "string" ? pack.decks.find(d => d.id === deck) : deck;
+  const kind = inferredRules(pack).leader_kind;
+  const leader = kind && list && pack.cards.find(c => c.kind === kind && list.cards.some(([id]) => id === c.id));
+  return leader ? <LeaderMark key={leader.id} pack={pack} card={leader} /> :
+    <span className="friend-sleeve"><BrandMark /></span>;
 }

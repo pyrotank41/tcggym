@@ -1,0 +1,22 @@
+[
+  {
+    "id": "onepiece-ruleset",
+    "game": "onepiece",
+    "title": "Unofficial One Piece TCG",
+    "publisher": "Community",
+    "icon": "anchor",
+    "verified": true,
+    "builtin": false,
+    "unofficial": true
+  },
+  {
+    "id": "gin-rummy",
+    "game": "gin-rummy",
+    "title": "Gin Rummy",
+    "publisher": "TCGgym",
+    "icon": "cards",
+    "verified": false,
+    "builtin": true,
+    "unofficial": false
+  }
+]

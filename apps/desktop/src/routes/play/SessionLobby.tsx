@@ -3,12 +3,13 @@ import type { RoomStatus } from "@tcggym/engine-client";
 import { useAccount, useLibrary, useProfile, useServices } from "../../app/context.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
 import { Sheet } from "../../components/Sheet.tsx";
-import { BrandMark } from "../../components/BrandMark.tsx";
-import { initials } from "../../stores/account.ts";
+import { DeckMark } from "../../components/LeaderMark.tsx";
+import { SessionScore } from "./SessionScore.tsx";
 import type { Lobby } from "../../stores/room.ts";
 import { Invitation, rewindCount, clockName } from "./FriendRoom.tsx";
 import { SessionSetupForm, format } from "./SessionSetup.tsx";
 import { ProgramMessage } from "./ProgramMessage.tsx";
+import { PlayStatus } from "./PlayStatus.tsx";
 
 export function replyText(reply: RoomStatus["invite_status"], name: string) {
   if (!reply) return "Waiting for " + name + "…";
@@ -47,33 +48,36 @@ export function SessionLobby({ lobby, status, busy, error, leave, accept, editDe
     local.find(d => JSON.stringify(d.cards) === JSON.stringify(custom?.cards));
   const declined = reply?.state === "declined";
   const canEdit = !paired && !guest && !opponent && !status?.started && !!status?.session_id;
+  const inviting = canEdit && !!lobby.invitation && !error;
   const beta = !!pack.formats?.find(f => f.id === m?.format)?.beta;
   const summary = status && m && { manifest: m, timer: status.clock.timer, rewind: !!status.rewind,
     rewind_limit: status.rewind_limit === undefined ? status.rewind ? 2 : 0 : status.rewind_limit,
     post_game_reveal: status.post_game_reveal ?? true };
   const title = error ? "Reconnecting…" : !status ? "Connecting…" : status.started ? "Starting the game…" :
     opponent ? replyText(reply, opponent.name) : !paired ? "Waiting for a friend…" : status.peer_away ? "Reconnecting…" :
-      guest && !ready ? "Review the setup" : ready ? "Waiting for " + peer + " to accept" : "Friend joined · Ready to start";
+      guest && !ready ? "Check your deck, then press Play" : ready ? "Waiting for " + peer + " to press Play" : "Friend joined · Ready to start";
   return <section className="friend-room session-room" aria-label="Session">
     <header className="play-flow-head"><h2>{opponent ? "Play " + opponent.name : "Play a friend"}</h2><span className="gym-sub">Session</span>
       <button className="friend-leave" disabled={busy || status?.started} onClick={leave}>Leave session</button></header>
     <div className="gym-panel friend-summary">
-      <div className="friend-header">
-        {!opponent && <Invitation value={lobby.invitation} copy={!paired && !guest && !!status?.invite} />}
-        <span className="friend-presence">{declined ? "Declined" : reply?.state === "queued" ? "Queued" : status?.peer_away ? "Reconnecting…" : paired ? "Both here" : "Waiting"}</span>
-      </div>
-      <div className="friend-score">
-        <div><span className="friend-avatar" aria-hidden="true">{initials(username ?? "You")}</span>You</div>
-        <strong>0 – 0</strong>
-        <div className={paired || opponent ? "" : "friend-vacant"}>{peer}<span className="friend-avatar" aria-hidden="true">{paired || opponent ? initials(peer) : "?"}</span></div>
-      </div>
+      {inviting ? <section className="session-invite" aria-label="Invite your friend">
+        <h3>Send this code to your friend</h3>
+        <Invitation key={lobby.invitation} value={lobby.invitation} copy session />
+        <p>Ask them to open <strong>Play a friend</strong>, paste the code and click <strong>Join</strong>.</p>
+        <p>Stay here. The game starts when they press <strong>Play</strong>.</p>
+      </section> : <div className="friend-header">
+        {!opponent && <Invitation value={lobby.invitation} copy={false} session />}
+        <span className="friend-presence">{declined ? reply.reason === "unavailable" ? "Unavailable" : "Declined" : reply?.state === "queued" ? "Queued" : status?.peer_away ? "Reconnecting…" : paired ? "Both here" : "Waiting"}</span>
+      </div>}
+      {!inviting && <SessionScore own={username} peer={peer} vacant={!paired && !opponent} />}
       {title && <div className="friend-actions">
-        <h3 role="status">{title}</h3>
-        {paired && !opponent && !ready && !status?.started && !editor && <Button kind="primary" disabled={busy || !!error} onClick={accept}>{guest ? "Accept" : "Start"}</Button>}
+        <PlayStatus state={declined ? "unavailable" :
+          error || !status || status.started || status.peer_away || !paired || ready || opponent ? "pending" : "idle"}>{title}</PlayStatus>
+        {paired && !opponent && !ready && !status?.started && !editor && <Button kind="primary" disabled={busy || !!error} onClick={accept}>Play</Button>}
         {declined && <Button onClick={leave}>Back to Play</Button>}
       </div>}
-      {status && !status.session_id && <p role="status" className="gym-sub">Both players need to update TCGgym for sessions</p>}
-      {reply && opponent && <ProgramMessage program={opponent} reply={reply} />}
+      {status && !status.session_id && <PlayStatus state="unavailable">Both players need to update TCGgym for sessions</PlayStatus>}
+      {!error && reply && opponent && <ProgramMessage program={opponent} reply={reply} />}
       {summary && <div className="agreed-setup">
         <div><strong>{format(pack, {manifest: summary.manifest, beta})} · {clockName(summary.timer)}</strong>
           <small>Game {summary.manifest.pack_version.replace("+cards.", " · Card list ")} · {summary.rewind ? "Practice · " + rewindCount(summary.rewind_limit) : "Rewind off"}</small>
@@ -82,7 +86,7 @@ export function SessionLobby({ lobby, status, busy, error, leave, accept, editDe
         {canEdit && <button type="button" onClick={() => setEdit(true)}>Edit setup</button>}
       </div>}
       {editor ?? <div className="friend-deck">
-        <span className="friend-sleeve"><BrandMark /></span>
+        <DeckMark pack={pack} deck={custom} />
         <div><span className="gym-sub">Your deck</span><strong>{selected?.name ?? (custom ? "Submitted list" : "Loading…")}</strong></div>
         {!opponent && paired && !ready && !status?.started && <Button disabled={busy} onClick={editDeck}>Change deck</Button>}
       </div>}

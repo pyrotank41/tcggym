@@ -174,6 +174,21 @@ describe("giving a ready DON to the Leader on a later turn", () => {
   const pack: PackInfo = { ...op, layout, attach: { ...op.attach!, from_ready: true } as PackInfo["attach"] };
   const give: Choice = { type: "attach", action: 0, card: 20, target: 1 };
 
+  it.each(["live", "replay"] as const)("paints top and bottom face-up Life cards on the correct ends in %s", mode => {
+    const position = view();
+    for (const player of position.players) {
+      const life = player.zones.find(z => z.name === "life")!;
+      life.face_up = [{ pos: 0, card: card(80 + player.seat, "F-001") },
+        { pos: 4, card: card(90 + player.seat, "F-002") }];
+    }
+    const { container } = renderWith(<Table view={position} pack={pack} sharedPlaymat mode={mode} onChoose={vi.fn()} />);
+    for (const seat of [0, 1]) {
+      const pile = container.querySelector(`[data-zone-box="${seat}:life"]`)!;
+      expect(pile.querySelector(`[data-slot-index="4"] [data-card-handle="${80 + seat}"]`)).not.toBeNull();
+      expect(pile.querySelector(`[data-slot-index="0"] [data-card-handle="${90 + seat}"]`)).not.toBeNull();
+    }
+  });
+
   it.each(["live", "replay"] as const)("uses the test pack’s DON!! front and sleeve in %s play", mode => {
     const position = view();
     const zones = position.players[0]!.zones;
@@ -242,11 +257,10 @@ describe("giving a ready DON to the Leader on a later turn", () => {
       return position;
     };
 
-    it("has its own labelled spot in the cost area, kept out of the plain DON!! counts", () => {
+    it("hides the placeholder under Double DON!! and keeps plain counts separate", () => {
       const { container } = renderWith(<Table view={withDouble([])} pack={dpack} />);
       const spot = container.querySelector('[data-zone-box="0:cost-area"] [data-double-spot]');
-      expect(spot).toHaveAttribute("data-double-spot", "active");
-      expect(spot).toHaveTextContent("Double DON!!");
+      expect(spot).toBeNull();
       expect(container.querySelector('[data-card-handle="23"] [data-don-double]')).toHaveTextContent("+2000");
       expect(container.querySelector('[data-card-handle="20"] [data-don-double]')).toBeNull();
       expect(container.querySelector('[data-card-handle="20"] [data-don-front]')).toHaveTextContent("+1000");
@@ -317,12 +331,14 @@ describe("giving a ready DON to the Leader on a later turn", () => {
       expect(plain.container.querySelector("[data-double-spot]")).toBeNull();
       plain.unmount();
       // An unknown format falls back to what is in view.
-      const unknown = renderWith(<Table view={withDouble([])} pack={fpack} format="not-in-pack" />);
-      expect(unknown.container.querySelector('[data-zone-box="0:cost-area"] [data-double-spot]')).toHaveAttribute("data-double-spot", "active");
+      const rested = withDouble([]);
+      rested.players[0]!.zones.find(z => z.name === "cost-area")!.cards!.find(c => c.handle === 23)!.rested = true;
+      const unknown = renderWith(<Table view={rested} pack={fpack} format="not-in-pack" />);
+      expect(unknown.container.querySelector('[data-zone-box="0:cost-area"] [data-double-spot]')).toBeNull();
       expect(unknown.container.querySelector('[data-zone-box="1:cost-area"] [data-double-spot]')).toBeNull();
     });
 
-    it.each([[2, 20], [2, 23], [1, 23], [1, 20]])("selects %i DON!! on the mat and only commits on Pay (answer %i)", async (cost, answer) => {
+    it.each([[2, 20], [2, 23], [1, 23], [1, 20]])("selects %i DON!! on the mat and pays on the last selection (answer %i)", async (cost, answer) => {
       const position = withDouble([{ type: "select", card: 23 }, { type: "select", card: 20 }]);
       const eligible = [23, 20, 21];
       const pool = position.players[0]!.zones.find(z => z.name === "cost-area")!.cards!;
@@ -331,35 +347,39 @@ describe("giving a ready DON to the Leader on a later turn", () => {
         { kind: "card", card: 23, seat: 0, zone: "cost-area", id: "TX-DOUBLE" }, { kind: "card", card: 20, seat: 0, zone: "cost-area", id: "don" }] };
       const onChoose = vi.fn();
       function Board() {
-        const payment = useDonPayment(position, dpack);
+        const payment = useDonPayment(position, dpack, onChoose);
         return <Table sharedPlaymat view={position} pack={dpack} onChoose={onChoose} payment={payment}
-          slots={{ prompt: payment && <PaymentPanel payment={payment} disabled={false} onPay={onChoose} /> }} />;
+          slots={{ prompt: payment && <PaymentPanel payment={payment} disabled={false} /> }} />;
       }
       const { container } = renderWith(<Board />);
       const user = userEvent.setup();
       const at = (h: number) => container.querySelector<HTMLElement>(`[data-card-handle="${h}"]`)!;
-      const pay = screen.getByRole("button", { name: "Pay" });
-      expect(pay).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Pay" })).toBeNull();
+      expect(container.querySelector('[data-zone-box="0:cost-area"] [data-double-spot]')).toBeNull();
       expect(at(22)).toHaveAttribute("data-dimmed", "true");
       expect(at(22).closest(".z-item")).toHaveAttribute("data-rested");
       for (const h of eligible) expect(at(h).closest(".z-item")).not.toHaveAttribute("data-rested");
-      await user.click(at(21));
-      expect(at(21)).toHaveAttribute("aria-pressed", "true");
-      expect(at(21).querySelector(".sel-check")).toBeVisible();
-      await user.keyboard("{Escape}");
-      expect(at(21)).toHaveAttribute("aria-pressed", "false");
-      await user.click(at(23));
-      await user.click(screen.getByRole("button", { name: "Clear" }));
-      expect(pay).toBeDisabled();
       if (cost === 2) {
         await user.click(at(21));
-        expect(pay).toBeDisabled();
+        expect(at(21)).toHaveAttribute("aria-pressed", "true");
+        expect(at(21).querySelector(".sel-check")).toBeVisible();
+        await user.keyboard("{Escape}");
+        expect(at(21)).toHaveAttribute("aria-pressed", "false");
+        await user.click(at(23));
+        expect(at(23)).toHaveAttribute("aria-pressed", "true");
+        await user.click(at(23));
+        expect(at(23)).toHaveAttribute("aria-pressed", "false");
+        await user.click(at(23));
+        await user.click(screen.getByRole("button", { name: "Clear" }));
+        await user.click(at(21));
       }
-      at(answer === 23 ? 23 : cost === 1 ? 21 : 20).focus();
-      await user.keyboard(" ");
-      expect(pay).toBeEnabled();
       expect(onChoose).not.toHaveBeenCalled();
-      await user.click(pay);
+      const last = at(answer === 23 ? 23 : cost === 1 ? 21 : 20);
+      if (cost === 1) await user.click(last);
+      else {
+        last.focus();
+        await user.keyboard(" ");
+      }
       expect(onChoose).toHaveBeenCalledExactlyOnceWith({ type: "select", card: answer });
       expect(pool[0]!.rested).toBe(true);
     });
@@ -377,6 +397,18 @@ describe("giving a ready DON to the Leader on a later turn", () => {
       await userEvent.click(doubleButton);
       expect(onChoose).toHaveBeenCalledWith({ type: "select", card: 23 });
     });
+  });
+
+  it("keeps a visible search result from being submitted through the playmat", async () => {
+    const position = view([{ type: "select", card: 10 }]);
+    position.prompt = { purpose: "search", options: [
+      { kind: "card", card: 10, id: "T-C", seat: 0, zone: "character" },
+    ] };
+    const choose = vi.fn();
+    const { container } = renderWith(<Table view={position} pack={pack} sharedPlaymat onChoose={choose} />);
+    const visible = container.querySelector('[data-card-handle="10"]')!;
+    await userEvent.click(visible);
+    expect(choose).not.toHaveBeenCalled();
   });
 
   it("keeps the phase, program version and selection instruction in the right bar", async () => {

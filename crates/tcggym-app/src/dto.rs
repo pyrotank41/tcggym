@@ -102,6 +102,9 @@ pub struct CostInfo {
 /// What the interface may say about one effect of a card (same order as in the card file).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct EffectInfo {
+    /// A required turn condition directly on the effect, never a nested alternative.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_turn: Option<bool>,
     /// One Piece action cues indexed by the public pending action. Empty entries are bookkeeping.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<String>,
@@ -401,29 +404,7 @@ pub struct MoveView {
     pub face_to: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct FinalZones {
-    pub hand: Vec<String>,
-    pub life: Vec<String>,
-    pub deck: Vec<String>,
-}
-
-impl FinalZones {
-    /// Read the three piles in engine order (index zero is the top).
-    /// Call only for a completed match. Nothing is added to player observations.
-    pub fn from_finished(state: &tcggym_engine::State) -> Vec<Self> {
-        let game = state.game();
-        let rules = &game.ruleset;
-        state.save().players.iter().map(|player| {
-            let ids = |zone: usize| player.zones[zone].iter().map(|card| card.card.clone()).collect();
-            Self {
-                hand: ids(rules.roles.hand),
-                life: rules.damage_zone.map(ids).unwrap_or_default(),
-                deck: ids(rules.roles.library),
-            }
-        }).collect()
-    }
-}
+pub use tcggym_engine::save::FinalZones;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GameSnapshot {
@@ -502,6 +483,8 @@ pub enum ReplaySource {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReplayInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_seat: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     pub replay_id: u32,

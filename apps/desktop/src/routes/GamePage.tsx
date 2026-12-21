@@ -1,7 +1,7 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import type { PackInfo } from "@tcggym/engine-client";
 import { useServices } from "../app/context.tsx";
-import { availableTab, HUB_TAB_LABEL, type HubTab, type PlayModeId } from "../app/nav.ts";
+import { availableTab, HUB_TAB_LABEL, PLAY_MODE_INFO, type HubTab, type PlayModeId } from "../app/nav.ts";
 import { GameSettingsTab } from "./GameSettingsTab.tsx";
 import { OnePieceCards } from "../components/OnePieceCards.tsx";
 import { InTab } from "../components/Ui.tsx";
@@ -49,6 +49,8 @@ export function GamePage({ tab: asked }: { tab: HubTab }) {
 export function PlayPage({ mode }: { mode: PlayModeId }) {
   const pack = useSelectedPack();
   return <div className="game-page">
-    <main className="game-page-body play-body"><PlayFlow mode={mode} pack={pack} /></main>
+    <main className="game-page-body play-body" data-tab={PLAY_MODE_INFO[mode].online || mode === "app" ? "play" : undefined}>
+      <PlayFlow mode={mode} pack={pack} />
+    </main>
   </div>;
 }

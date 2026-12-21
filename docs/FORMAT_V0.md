@@ -33,7 +33,7 @@ The [loader](../crates/tcggym-engine/src/pack.rs) accepts relative paths with fo
 
 Use a stable `game` identifier and a distinct `pack_id` for each pack. Set `format` to the number zero. The manifest's `ruleset_version` must match the ruleset's `version`. Record the source of your rules and the license for your pack. The optional `title` is 1–80 characters of plain text. Without it the app shows the game ID. The optional `art` field accepts `own-faces` (default), `local-folder` or `player-source`.
 
-The optional top-level boolean `unofficial` defaults to `false`. Use `"unofficial": true` to display the [Unofficial label](GAME_AUTHORS.md#label-an-unofficial-game) beside the game name. This display field is available from engine 0.3.5. It does not change rules or grant capabilities.
+The optional top-level boolean `unofficial` defaults to `false`. Use `"unofficial": true` to display the [Unofficial label](GAME_AUTHORS.md#label-an-unofficial-game) beside the game name. This display field is available from engine 0.3.6. It does not change rules or grant capabilities.
 
 The optional boolean `online_rooms` declares support for two-seat rooms. Set it to `true` to opt in. It defaults to `false` except for [legacy declarations](GAMES.md#legacy-room-declarations). The game maker is responsible for [testing compatibility](GAME_AUTHORS.md#online-rooms).
 

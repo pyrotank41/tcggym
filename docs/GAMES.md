@@ -16,15 +16,25 @@ An attached card list leaves the rules release unchanged. The lookup preserves t
 
 ## Building One Piece
 
-The [game repository](https://github.com/pyrotank41/tcggym-onepiece) owns the rules, dated formats and two decks of invented cards. The [build pin](../crates/tcggym-app/onepiece.json) records the reviewed commit, version, repository, archive SHA-256 and download and feed URLs. Only the built-in ID gets the verified badge. Loading a folder cannot replace it.
+The [game repository](https://github.com/pyrotank41/tcggym-onepiece) owns the rules, dated formats and two decks of invented cards. The [build pin](../crates/tcggym-app/onepiece.json) records the reviewed commit, version, repository, archive SHA-256 and download and feed URLs. The verified badge is reserved for trusted catalog packages. Loading a folder cannot replace it.
 
-By default, the build downloads the pinned release from GitHub. For an offline build, set `TCGGYM_ONEPIECE_REPO` to a checkout containing the pinned commit. Git archives only the listed paths at that commit. Alternatively set `TCGGYM_ONEPIECE_ARCHIVE` to the release tar. Only debug builds can use `TCGGYM_TEST_FIXTURE=1` for the [fixture copy](../tests/fixtures/). This copy must match the pinned contents digest.
+Desktop 0.3.6 builds do not fetch or embed One Piece rules. No game-related environment variable is needed to build the desktop. Gin Rummy remains included. On desktop, One Piece installs from the publisher's signed, pinned release in `onepiece.json`, then receives signed updates. After installation it works offline. A first launch without internet cannot install One Piece; existing installed games and older bundled versions remain available.
 
-The build checks the archive hash, normalizes the paths under test-cards, validates the JSON with the engine and embeds the result. The desktop app and the browser development build start with this game. They need no connection to play. The private card importer takes `--rules DIR` pointing at the separate game checkout.
+Rust tests use a test-only fixture dependency, separate from production builds. Hosted referee images explicitly enable game embedding; their reviewed pinned archive and room compatibility checks remain separate from desktop packaging. The private card importer takes `--rules DIR` pointing at the separate game checkout.
+
+The desktop release workflow runs platform tests with isolated fixtures, preserves the separate two-desktop/referee tests, and checks the actual Mac app and Windows executable for embedded rule payloads. Release configuration rejects extra bundle resources and sidecars. These packaging checks supplement the publisher's signature, archive SHA-256 and engine validation; they do not replace them. `node scripts/release.mjs rules DIR v0.3.6` remains the separate publisher-artifact check (the tag follows the desktop version; game version follows the pin).
 
 For later upgrades change the commit, version, URL and SHA-256 together. Refresh the fixtures and append a digest to `bundled_sha256`. Keep all previous entries. This digest covers the compact UTF-8 JSON array of sorted [path, text] pairs after normalization. The game release script prints this digest and the build reports its computed value on mismatch. Verify the archive against the reviewed release first.
 
 To verify a candidate on the release computer, set `TCGGYM_GAME_CANDIDATE` to its dist directory and run `cargo test -p tcggym-desktop --lib verify_release_candidate -- --ignored`. It uses the production verification key by default. For a dry run with a throwaway key, point `TCGGYM_GAME_TEST_PUBLIC_KEY` at the signer’s public key file. Only the test reads this override.
+
+### Library behavior in 0.3.6
+
+The desktop and website read [the same catalog](../packages/games.json). The game identifier matches Community listings. The package identifier selects the rules. Only the native installer can choose download locations from the trusted signed metadata. The first installation stays hidden until the signed game and a compatible signed card list both pass validation. An interrupted installation can reuse the verified download on retry.
+
+Removing a game takes it off Home and pauses background updates. It keeps versioned files for offline reinstallation, saved games and replays. Previously bundled copies are checked against the pinned contents digests. The directory offers Restore when it finds old installation files without usable rules.
+
+To check a published release in a disposable profile, run `cargo test --locked -p tcggym-desktop --lib directory_public_download -- --ignored --nocapture`. The test downloads public data and exercises a local game, recovery and offline reinstallation. Build the hosted referee with `cargo build --locked -p tcggym-server --features hosted-game`. Keep that build separate from the desktop.
 
 ## Updates and history
 

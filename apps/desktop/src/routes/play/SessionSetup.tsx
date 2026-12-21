@@ -1,21 +1,35 @@
-import { useEffect, useRef, useState } from "react";
+import { roundLabels } from "../../lib/matchTimer.ts";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { PackInfo, ProgramDeck, RoomDeck, RoomManifest, RoomTimer, SessionSetup } from "@tcggym/engine-client";
 import { useAccount, useProfile, useServices } from "../../app/context.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
-import { initials } from "../../stores/account.ts";
-import { deckWarnings, parseDeck } from "../../lib/decks.ts";
-import { formatRules } from "../../lib/formats.ts";
+import { canPlayOnline, initials } from "../../stores/account.ts";
+import { DeckPicker } from "./DeckPreview.tsx";
+import { deckOptionName, deckWarnings, parseDeck } from "../../lib/decks.ts";
+import { formatRules, sessionFormatIds } from "../../lib/formats.ts";
 import { useDeckRules } from "../GameHub.tsx";
 import { RewindLimit, clockName } from "./FriendRoom.tsx";
 import { useProgramTerms } from "./ProgramTerms.tsx";
 import type { Program } from "./usePrograms.ts";
+import { PlayStatus } from "./PlayStatus.tsx";
 
 type Release = { manifest: RoomManifest; beta: boolean };
 type Selection = { remember(): void; setup: SessionSetup; beta: boolean; deck: RoomDeck; deckId: string; opponentDeck?: RoomDeck };
 type Saved = { version: string; format: string | null; deck: string; timer: RoomTimer; limit: number | null };
 const version = (m: RoomManifest) => m.pack_version.split("+cards.")[0]!;
-const cards = (m: RoomManifest) => m.pack_version.split("+cards.")[1] ?? "Included";
+const cards = (m: Pick<RoomManifest, "pack_version">) => m.pack_version.split("+cards.")[1] ?? "Included";
+// Prefer cards the desktop has installed. If unavailable, use the newest
+// list offered for the chosen rules version, independent of catalog order.
+function automaticRelease(options: Release[], pack: PackInfo) {
+  const installed = options.find(r => r.manifest.pack_version === pack.pack_version) ??
+    options.find(r => cards(r.manifest) === cards(pack));
+  if (installed || !options.length) return installed;
+  const rules = version(options[0]!.manifest);
+  return options.filter(r => version(r.manifest) === rules)
+    .sort((a, b) => cards(b.manifest).localeCompare(cards(a.manifest), "en", { numeric: true }))[0];
+}
+
 export function format(pack: PackInfo, { manifest: m, beta }: Release) {
   const label = pack.formats?.find(f => f.id === m.format)?.name ??
     m.format?.replace(/-\d{4}-\d{2}-\d{2}$/, "").replaceAll("-", " ") ?? "Open";
@@ -25,10 +39,10 @@ const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 function saved(key: string): Saved | undefined {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? undefined; } catch { return; }
 }
-export function SessionSetupForm({ pack, program, initial, beta, currentDeck, currentOpponentDeck, action, cancel, submit, join, busy, error, blocked }: {
+export function SessionSetupForm({ pack, program, initial, beta, currentDeck, currentOpponentDeck, action, cancel, submit, join, busy, error, blocked, waiting }: {
   pack: PackInfo; program?: Program; initial?: SessionSetup; beta?: boolean; currentDeck?: RoomDeck; currentOpponentDeck?: RoomDeck;
   action: string; cancel(): void; submit(s: Selection): Promise<boolean>; join?(code: string, deck: string): void;
-  busy: boolean; error?: string | null; blocked?: boolean;
+  busy: boolean; error?: string | null; blocked?: boolean; waiting?: boolean;
 }) {
   const { client } = useServices();
   const account = useAccount(s => s.status?.public_id);
@@ -39,6 +53,7 @@ export function SessionSetupForm({ pack, program, initial, beta, currentDeck, cu
   const decks = [...pack.decks, ...local];
   const rules = useDeckRules(pack);
   const [choices, setChoices] = useState<Release[]>(initial ? [{ manifest: initial.manifest, beta: !!beta }] : []);
+  const ids = useMemo(() => sessionFormatIds(pack), [pack]);
   const [index, setIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState("");
@@ -53,6 +68,8 @@ export function SessionSetupForm({ pack, program, initial, beta, currentDeck, cu
   const [timer, setTimer] = useState<RoomTimer>(initial?.timer ?? last?.timer ?? { preset: program ? "off" : "store" });
   const [limit, setLimit] = useState<number | null>(initial ? initial.rewind_limit : pack.supports_rewind && last ? last.limit : 0);
   const [problem, setProblem] = useState("");
+  const [dismissedError, setDismissedError] = useState<string | null>();
+  function changed() { setProblem(""); setDismissedError(error); }
   useEffect(() => {
     let stopped = false;
     const load = async (beta: boolean) => (await client.sessionCatalog!(pack.pack_id, beta)).map(manifest => ({ manifest, beta }));
@@ -60,35 +77,48 @@ export function SessionSetupForm({ pack, program, initial, beta, currentDeck, cu
     void Promise.allSettled([load(false), ...(betaAvailable ? [load(true)] : [])]).then(results => {
       if (stopped) return;
       const all = results.flatMap(r => r.status === "fulfilled" ? r.value : []);
-      const unique = all.filter((r, i) => all.findIndex(o => r.manifest.catalog === o.manifest.catalog && o.manifest.format === r.manifest.format) === i);
+      const distinct = all.filter((r, i) => all.findIndex(o => r.manifest.catalog === o.manifest.catalog && o.manifest.format === r.manifest.format) === i);
+      // A rules-only practice pack cannot host the installed card list's decks.
+      // Preserve an existing session's exact manifest when editing it.
+      const playable = ids ? ids.flatMap(id => distinct.filter(r => r.manifest.format === id)) : distinct;
+      const unique = playable.filter(r => cards(r.manifest) !== "Included" || !distinct.some(o =>
+        o.manifest.format === r.manifest.format && version(o.manifest) === version(r.manifest) &&
+        cards(o.manifest) !== "Included"));
       if (initial && !unique.some(r => r.manifest.catalog === initial.manifest.catalog && r.manifest.format === initial.manifest.format))
         unique.unshift({ manifest: initial.manifest, beta: !!beta });
       if (!unique.length && results.some(r => r.status === "rejected" && message(r.reason).includes("Both players need to update"))) {
-        for (const f of pack.formats?.length ? pack.formats : [undefined]) unique.push({ beta: !!f?.beta,
+        const fallback = pack.formats?.length ? pack.formats : [undefined];
+        for (const f of fallback.filter(f => !ids || (f && ids.includes(f.id)))) unique.push({ beta: !!f?.beta,
           manifest: { pack: pack.pack_id, pack_version: pack.pack_version, catalog: "", format: f?.id ?? null,
             ruleset: "", rules_version: "", protocol: 2, engine: "" } });
         setNotice("Both players need to update TCGgym for sessions");
       }
       if (!unique.length) setNotice("Couldn’t load game versions. Check your connection and try again.");
       // A null format is a real selection. Keep it when editing an existing game.
-      const wanted = initial ? initial.manifest.format : last?.format ?? pick?.format ?? pack.formats?.[0]?.id;
-      const v = initial?.manifest.pack_version ?? last?.version ?? pack.pack_version;
-      const preferred = unique.find(r => r.manifest.format === wanted && r.manifest.pack_version === v) ??
-        unique.find(r => r.manifest.format === wanted) ?? unique.find(r => r.manifest.pack_version === pack.pack_version) ?? unique[0];
+      const remembered = last?.format ?? pick?.format;
+      const wanted = initial ? initial.manifest.format : ids ?
+        (remembered && ids.includes(remembered) ? remembered : ids[0]) : remembered ?? pack.formats?.[0]?.id;
+      const exact = initial && unique.find(r => r.manifest.catalog === initial.manifest.catalog && r.manifest.format === wanted);
+      const preferred = exact ?? automaticRelease(unique.filter(r => r.manifest.format === wanted), pack) ??
+        automaticRelease(unique, pack);
       setChoices(unique);
       setIndex(preferred ? unique.indexOf(preferred) : 0);
       setLoading(false);
     });
     return () => { stopped = true; };
-  }, [client, pack.pack_id]);
+  }, [client, pack.pack_id, pack.pack_version, ids]);
   const release = choices[index];
   const m = release?.manifest;
+  // Keep an older session playable as-is. Its archived list is not a new format choice.
+  const currentChoices = choices.filter(r => !ids || ids.includes(r.manifest.format ?? ""));
+  const legacy = release && !currentChoices.includes(release);
   const sameFormat = choices.filter(r => r.manifest.format === m?.format);
-  const sameGame = sameFormat.filter(r => m && version(r.manifest) === version(m));
   const valid = (d: typeof decks[number]) => !rules?.rules || !deckWarnings(pack, formatRules(pack, rules.rules, m?.format ?? undefined), d).length;
   const available = decks.filter(valid);
   const submitted = deck === "submitted" && currentDeck;
   const deckId = submitted ? deck : available.find(d => d.id === deck)?.id ?? available[0]?.id ?? "";
+  const ownPreview = submitted && typeof submitted !== "string" ?
+    { id: "submitted", name: "Submitted list", cards: submitted.cards } : decks.find(d => d.id === deckId);
   const app = program?.id;
   const loadMenu = !!(app && client.programDecks && m?.catalog && !loading);
   useEffect(() => {
@@ -114,15 +144,20 @@ export function SessionSetupForm({ pack, program, initial, beta, currentDeck, cu
     previousSaved ? "local:" + previousSaved.id : "current";
   const opponent = other === "current" ? previous : other === "paste" || recommendations.some(d => "rec:" + d.id === other) ||
     local.some(d => "local:" + d.id === other && valid(d)) ? other : "";
+  const recommendation = recommendations.find(d => "rec:" + d.id === opponent);
+  const otherPreview = recommendation ? { id: recommendation.id, name: recommendation.name, cards: recommendation.deck.cards } :
+    opponent === "current" && typeof currentOpponentDeck === "object" ?
+      { id: "current", name: "Current deck", cards: currentOpponentDeck.cards } : local.find(d => "local:" + d.id === opponent);
   function select(next?: Release) {
     if (!next || next === release) return;
     if (other.startsWith("rec:") || other === "current") setOther("");
+    changed();
     setMenu(undefined);
     setIndex(choices.indexOf(next));
   }
   async function apply() {
     if (!release || !m || busy || !deckId) return;
-    setProblem("");
+    setProblem(""); setDismissedError(undefined);
     const custom = local.find(d => d.id === deckId);
     const own = submitted || (custom ? { cards: custom.cards } : deckId);
     const setup = { manifest: m, timer, rewind: limit !== 0, rewind_limit: limit, post_game_reveal: initial?.post_game_reveal ?? true };
@@ -154,72 +189,77 @@ export function SessionSetupForm({ pack, program, initial, beta, currentDeck, cu
         onKeyDown={e => { if (e.key === "Enter" && !busy && code.length === 12) join(code, deckId); }} />
         <Button disabled={busy || code.length !== 12} onClick={() => join(code, deckId)}>Join</Button></div>
     </div></div>}
-    {loading && <p role="status">Checking game versions…</p>}
-    {notice && <p role="status">{notice}</p>}
-    {m && <div className="session-row"><strong>Format</strong><div className="setup-columns">
-      <select className="hub-field" aria-label="Format" value={m.format ?? ""} onChange={e => {
+    {loading && <PlayStatus>Checking game versions…</PlayStatus>}
+    {notice && <PlayStatus state="unavailable">{notice}</PlayStatus>}
+    {m && <div className="session-row"><strong>Rules</strong><div className="setup-columns">
+      <label>Format<select className="hub-field" aria-label="Format" value={m.format ?? ""} onChange={e => {
         const options = choices.filter(r => (r.manifest.format ?? "") === e.target.value);
-        select(options.find(r => r.manifest.pack_version === m.pack_version) ?? options.find(r => cards(r.manifest) === cards(m)) ?? options[0]);
-      }}>{choices.filter((r, i) => choices.findIndex(o => o.manifest.format === r.manifest.format) === i)
-        .map(r => <option key={r.manifest.format ?? "default"} value={r.manifest.format ?? ""}>{format(pack, r)}</option>)}</select>
+        select(automaticRelease(options, pack));
+      }}>
+        {legacy && <option value={m.format ?? ""} disabled>Existing session · {format(pack, release)}</option>}
+        {currentChoices.filter((r, i) => currentChoices.findIndex(o => o.manifest.format === r.manifest.format) === i)
+        .map(r => <option key={r.manifest.format ?? "default"} value={r.manifest.format ?? ""}>{format(pack, r)}</option>)}</select></label>
       {new Set(sameFormat.map(r => version(r.manifest))).size > 1 && <label>Game version<select className="hub-field" value={version(m)} onChange={e => {
         const options = sameFormat.filter(r => version(r.manifest) === e.target.value);
-        select(options.find(r => cards(r.manifest) === cards(m)) ?? options[0]);
+        select(automaticRelease(options, pack));
       }}>{[...new Set(sameFormat.map(r => version(r.manifest)))].map(v => <option key={v}>{v}</option>)}</select></label>}
-      {sameGame.length > 1 && <label>Card list<select className="hub-field" value={cards(m)} onChange={e => select(sameGame.find(r => cards(r.manifest) === e.target.value))}>
-        {sameGame.map(r => <option key={r.manifest.catalog}>{cards(r.manifest)}</option>)}
-      </select></label>}
     </div></div>}
     <div className="session-row"><strong>Clock</strong><div className="setup-columns">
       <select className="hub-field" aria-label="Clock" value={timer.preset} onChange={e => {
         const preset = e.target.value as RoomTimer["preset"];
         setTimer(preset === "custom" ? { preset, minutes: 30 } : { preset });
       }}>
-        <option value="off">Off</option><option value="store">Store (35 min)</option>
-        <option value="championship">Championship (30 min)</option><option value="custom">Custom</option>
+        <option value="off">Off</option><option value="store">{roundLabels.store}</option>
+        <option value="championship">{roundLabels.championship}</option><option value="custom">Custom</option>
       </select>
       {timer.preset === "custom" && <label>Minutes<input className="hub-field" type="number" min={1} max={180} value={timer.minutes || ""}
         onChange={e => setTimer({ preset: "custom", minutes: Number(e.target.value) })} /></label>}
     </div></div>
     {pack.supports_rewind && <div className="session-row"><strong>Practice</strong><div>
-      <label className="session-rewind"><input type="checkbox" checked={limit !== 0} onChange={e => setLimit(e.target.checked ? 2 : 0)} />Allow rewind with your opponent’s OK</label>
+      <label className="session-rewind"><input type="checkbox" checked={limit !== 0} onChange={e => setLimit(e.target.checked ? 5 : 0)} />Allow rewind with your opponent’s OK</label>
       {limit !== 0 && <RewindLimit value={limit} change={setLimit} disabled={busy} />}
     </div></div>}
     <div className="session-row"><strong>Your deck</strong>
-      <select aria-label="Your deck" className="hub-field" value={deckId} onChange={e => setDeck(e.target.value)}>
-        {submitted && <option value="submitted">Submitted list</option>}
-        {!deckId && <option value="">No legal decks in this format</option>}
-        {decks.map(d => <option key={d.id} disabled={!valid(d)} value={d.id}>{d.name}</option>)}
-      </select>
+      <DeckPicker pack={pack} deck={ownPreview} format={m?.format} value={deckId}
+        change={value => { changed(); setDeck(value); }}>
+          {submitted && <option value="submitted">Submitted list</option>}
+          {!deckId && <option value="">No legal decks in this format</option>}
+          {decks.map(d => <option key={d.id} disabled={!valid(d)} value={d.id}>{deckOptionName(d, decks)}</option>)}
+      </DeckPicker>
     </div>
     {program && <div className="session-row"><strong>Opponent’s deck</strong><div>
-      <select className="hub-field" aria-label="Opponent’s deck" value={opponent} onChange={e => { setOther(e.target.value); setProblem(""); }}>
-        <option value="">Their choice</option>
-        {!!recommendations.length && <optgroup label="Recommended">{recommendations.map(d =>
-          <option key={d.id} value={"rec:" + d.id}>{d.name}</option>)}</optgroup>}
-        {previous === "current" && <option value="current">Current deck</option>}
-        {!!local.length && <optgroup label="Your saved decks · Experimental">{local.map(d =>
-          <option key={d.id} disabled={!valid(d)} value={"local:" + d.id}>{d.name}</option>)}</optgroup>}
-        <option value="paste">Paste a list · Experimental</option>
-      </select>
-      {loadMenu && !currentMenu && <small role="status">Loading recommended decks…</small>}
-      {currentMenu?.failed && <small role="status">Couldn’t load recommended decks.{" "}
-        <button type="button" className="friend-leave" onClick={() => { setMenu(undefined); setRetry(n => n + 1); }}>Try again</button></small>}
+      <DeckPicker pack={pack} deck={otherPreview} format={m?.format} opponent value={opponent}
+        change={value => { setOther(value); setProblem(""); }}>
+          <option value="">Their choice</option>
+          {!!recommendations.length && <optgroup label="Recommended">{recommendations.map(d =>
+            <option key={d.id} value={"rec:" + d.id}>{d.name}</option>)}</optgroup>}
+          {previous === "current" && <option value="current">Current deck</option>}
+          {!!local.length && <optgroup label="Your saved decks · Experimental">{local.map(d =>
+            <option key={d.id} disabled={!valid(d)} value={"local:" + d.id}>{deckOptionName(d, local)}</option>)}</optgroup>}
+          <option value="paste">Paste a list · Experimental</option>
+      </DeckPicker>
+      {loadMenu && !currentMenu && <PlayStatus>Loading recommended decks…</PlayStatus>}
+      {currentMenu?.failed && <PlayStatus state="unavailable">Couldn’t load recommended decks.{" "}
+        <button type="button" className="friend-leave" onClick={() => { setMenu(undefined); setRetry(n => n + 1); }}>Try again</button></PlayStatus>}
       {opponent === "paste" && <textarea aria-label="Opponent’s deck list" className="hub-field" placeholder="Paste the card list here" value={text} onChange={e => { setText(e.target.value); setProblem(""); }} />}
       {(opponent === "paste" || opponent.startsWith("local:")) &&
         <small>Experimental · {program.name} may decline this deck.</small>}
       {opponent.startsWith("rec:") && <small>Recommended by {program.name}</small>}
       {opponent && <small>Only the selected list goes to {program.name} before play.</small>}
     </div></div>}
-    <ErrorNote message={problem || error || null} />
-    <div className="session-submit">
-      <div className="gym-sub">{limit !== 0 ? "Practice game · Won’t count toward public stats." : clockName(timer) + " · Rewind off"}
-        {limit !== 0 && <small>Both players may have seen cards that a rewind puts back.</small>}
-        {program && <small>{program.name} receives the complete game after it ends.</small>}</div>
-      <Button disabled={busy} onClick={cancel}>Back</Button>
-      <Button kind="primary" disabled={busy || !release || !deckId || blocked || (timer.preset === "custom" &&
-        (!Number.isInteger(timer.minutes) || timer.minutes < 1 || timer.minutes > 180))} onClick={() => void apply()}>{action}</Button>
-    </div>
+    {!waiting && <>
+      {busy ? <PlayStatus>{initial ? "Sending changes…" : program ? "Connecting to " + program.name + "…" : "Connecting…"}</PlayStatus> :
+        <ErrorNote message={problem || (dismissedError === error ? null : error) || null} />}
+      <div className="session-submit">
+        <div className="gym-sub">{limit !== 0 ? "Practice game · Won’t count toward public stats." : clockName(timer) + " · Rewind off"}
+          {limit !== 0 && <small>Both players may have seen cards that a rewind puts back.</small>}
+          {program && initial && <small>If {program.name} is busy, you’ll join the queue.</small>}
+          {program && <small>{program.name} receives the complete game after it ends.</small>}</div>
+        <Button disabled={busy} onClick={cancel}>Back</Button>
+        <Button kind="primary" disabled={busy || !release || !deckId || blocked || (timer.preset === "custom" &&
+          (!Number.isInteger(timer.minutes) || timer.minutes < 1 || timer.minutes > 180))} onClick={() => void apply()}>{action}</Button>
+      </div>
+    </>}
   </fieldset>;
 }
 
@@ -235,13 +275,13 @@ export function StartSession({ pack, program }: { pack: PackInfo; program?: Prog
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Selection>();
-  const [queued, setQueued] = useState<Selection>();
+  const [queued, setQueued] = useState<{ choice: Selection }>();
   const local = useProfile(s => s.decks[pack.game]) ?? [];
   const address = import.meta.env.VITE_TCGGYM_ONLINE === "1" ? "https://tcggym-rooms.fly.dev" : "127.0.0.1:8787";
   async function enter(choice?: Selection, code?: string, deckId?: string) {
-    if (busy || room.getState().connecting || room.getState().lobby) return false;
+    if (!canPlayOnline(account.getState().status) || busy || room.getState().connecting || room.getState().lobby) return false;
     if (program && !terms.check()) { setPending(choice); return false; }
-    setBusy(true); setError(null); setQueued(undefined);
+    setBusy(true); setError(null);
     room.setState({ connecting: true });
     const owner = account.getState().status?.public_id;
     try {
@@ -270,15 +310,15 @@ export function StartSession({ pack, program }: { pack: PackInfo; program?: Prog
       return true;
     } catch (e) {
       setError(message(e));
-      if (choice && message(e).includes("in the queue")) setQueued(choice);
+      setQueued(choice && message(e).includes("in the queue") ? { choice } : undefined);
       return false;
     } finally { room.setState({ connecting: false }); setBusy(false); }
   }
   useEffect(() => {
-    if (!queued) return;
-    const timer = setTimeout(() => void enter(queued), 20_000);
+    if (!queued || busy) return;
+    const timer = setTimeout(() => void enter(queued.choice), 20_000);
     return () => clearTimeout(timer);
-  }, [queued]);
+  }, [queued, busy]);
   return <section className="session-create">
     <header className="play-flow-head">
       {program && <span className="friend-avatar" aria-hidden="true">{initials(program.name)}</span>}
@@ -287,10 +327,15 @@ export function StartSession({ pack, program }: { pack: PackInfo; program?: Prog
       {!program && <button className="friend-leave" onClick={() => void nav({ to: "/play/$mode", params: { mode: "friend-local" } })}>Play on this computer</button>}
     </header>
     <div className="gym-panel">
-      <SessionSetupForm pack={pack} program={program} busy={busy} error={error} blocked={!!queued}
+      <SessionSetupForm pack={pack} program={program} busy={busy} error={queued ? null : error} blocked={!!queued} waiting={!!queued}
         action={program ? "Start" : "Create session"} cancel={() => void nav({ to: "/hub" })} submit={enter}
         join={program ? undefined : (code, deck) => void enter(undefined, code, deck)} />
-      {queued && <Button onClick={() => { setQueued(undefined); setError(null); }}>Stop waiting</Button>}
+      {queued && <PlayStatus className="session-capacity">
+        <div><strong>Waiting for a game room</strong>
+          <small>We’ll try again automatically every 20 seconds.</small>
+        </div>
+        <Button disabled={busy} onClick={() => { setQueued(undefined); setError(null); }}>Stop waiting</Button>
+      </PlayStatus>}
       {terms.dialog(() => void enter(pending))}
     </div>
   </section>;

@@ -6,6 +6,9 @@ export type TimerMode = "off" | "practice" | "tournament" | "chess";
 export type TimerSettings = { mode: TimerMode; roundMinutes: number; playerMinutes: number };
 export const defaultTimer: TimerSettings = { mode: "practice", roundMinutes: 30, playerMinutes: 17.5 };
 
+// Keep the referee's preset IDs stable across saved games and online sessions.
+export const roundLabels = { store: "35 min + 5 min extra", championship: "30 min + 5 min extra" };
+
 export type RoundSetup = { preset: "off" | "store" | "championship" | "custom"; minutes: string };
 export function roundSetup(friend: boolean): RoundSetup {
   return { preset: friend ? "store" : "off", minutes: "30" };

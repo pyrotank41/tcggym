@@ -400,10 +400,8 @@ fn commit(shell: &mut crate::DesktopApp, stage: &Path, version: &str, updating: 
     Ok(())
 }
 
-fn activate(shell: &mut crate::DesktopApp, in_room: bool) -> Res<Option<String>> {
-    if in_room || shell.hub.has_live_game() || shell.app.has_live_game() {
-        return Ok(None);
-    }
+// Only swap the verified image reader. Rules, card data and games stay pinned.
+fn activate(shell: &mut crate::DesktopApp) -> Res<Option<String>> {
     let key = game_updates::key()?;
     let (version, path, release) = versions(&shell.data, &key).pop().ok_or(BAD)?;
     shell.card_images = Some(open(&path, &release)?);
@@ -416,13 +414,11 @@ pub async fn onepiece_pictures(
     s: State<'_, AppState>,
     accounts: State<'_, Accounts>,
     transfers: State<'_, Transfers>,
-    rooms: State<'_, crate::online::Rooms>,
     action: Action,
     on_progress: Channel<Progress>,
 ) -> Res<Option<String>> {
     if action == Action::Activate {
-        let in_room = rooms.in_room().await;
-        return with_shell(&s, |shell| activate(shell, in_room));
+        return with_shell(&s, activate);
     }
     let data = with_shell(&s, |shell| Ok(shell.data.clone()))?;
     let key = game_updates::key()?;
@@ -547,7 +543,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn staged_pictures_wait_for_an_idle_table_and_survive_a_restart() {
+    fn verified_pictures_activate_immediately_and_survive_a_restart() {
         let data = tempfile::tempdir().unwrap();
         fs::create_dir_all(data.path().join("card-pictures")).unwrap();
         let mut app = DesktopApp::new(data.path().into());
@@ -557,10 +553,8 @@ pub(crate) mod tests {
         prepare(stage.path(), &feed, &key, &None).unwrap();
         commit(&mut app, stage.path(), "1.1.0", true).unwrap();
         assert!(app.pending_pictures && app.card_images.is_none());
-        assert_eq!(activate(&mut app, true).unwrap(), None);
-        assert!(app.card_images.is_none());
         assert!(newest(data.path(), &key).is_some());
-        assert_eq!(activate(&mut app, false).unwrap().as_deref(), Some("1.1.0"));
+        assert_eq!(activate(&mut app).unwrap().as_deref(), Some("1.1.0"));
         assert!(!app.pending_pictures && app.card_images.is_some());
         game_updates::TEST_KEY.with(|k| *k.borrow_mut() = None);
     }
@@ -583,7 +577,7 @@ pub(crate) mod tests {
             let mut app = DesktopApp::new(data.path().into());
             fs::create_dir_all(hosted_root(data.path()).unwrap()).unwrap();
             commit(&mut app, stage.path(), "1.0.0", false).unwrap();
-            activate(&mut app, false).unwrap();
+            activate(&mut app).unwrap();
             let images = app.card_images.as_mut().unwrap();
             assert!(images.picture("TC-R01").unwrap().unwrap().starts_with("data:image/webp"));
             assert!(images.picture("unknown").unwrap().is_none());

@@ -5,7 +5,7 @@ RUN curl -fsSL https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/s
 WORKDIR /src
 COPY . .
 ENV TCGGYM_ONEPIECE_ARCHIVE=/src/game.tar
-RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target cargo build --release --locked -p tcggym-server --bin tcggym-server && cp target/release/tcggym-server /rooms
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target cargo build --release --locked -p tcggym-server --features hosted-game --bin tcggym-server && cp target/release/tcggym-server /rooms
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*

@@ -8,4 +8,10 @@ Open **One Piece → Game settings** to change how the table looks on your compu
 
 Empty zones show their names. When you drag a card or choose an attacker, outlines help you find legal destinations.
 
+## Reading cards during a match
+
+Every card named in the match log should be inspectable during play, rewind and replay. Hover over a name or focus it with the keyboard to preview the card. Click to read it at full size. The arrow beside the entry previews the move separately. If an older record gives only a shared name, choose a version to inspect.
+
+The same controls work on the card name in an effect prompt. Closing the reader leaves the decision open.
+
 [Back to the desktop app](APP_SHELL.md)

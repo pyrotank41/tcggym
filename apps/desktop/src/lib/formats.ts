@@ -70,3 +70,23 @@ export function formatRules(pack: PackInfo, rules: DeckRulesInfo, id?: string): 
   return { ...rules, block_errors: format.block_errors, banned: [...(rules.base_banned ?? []), ...format.banned],
     banned_pairs: format.banned_pairs ?? [], restricted: format.restricted ?? [] };
 }
+
+/** "Long-running" formats first, then the rest behind "More formats", then special events (beta). */
+export function formatGroups(pack: PackInfo | null, day = today()) {
+  const choices = formatChoices(pack, day);
+  const current = choices.find(c => c.id.startsWith("standard-") && !isBetaFormat(pack, c.id) &&
+    pack?.formats?.some(f => f.id === c.id && (f.effective_on ?? "") <= day));
+  const extra = choices.find(c => c.id.startsWith("extra-"));
+  const main = [current, extra].filter((c): c is NonNullable<typeof c> => !!c);
+  const events = choices.filter(c => isBetaFormat(pack, c.id) && !c.id.startsWith("preview-"));
+  const more = choices.filter(c => !main.includes(c) && !events.includes(c));
+  return { main, more, events, all: choices };
+}
+
+/** Pick one currently effective list per regulation and keep opted-in events.
+ * Games without dated regulations continue to use their own catalogue. */
+export function sessionFormatIds(pack: PackInfo, day = today()) {
+  if (!pack.formats?.some(f => f.effective_on && /^(standard|extra)-/.test(f.id))) return undefined;
+  const { main, events } = formatGroups(pack, day);
+  return [...main, ...events].map(choice => choice.id);
+}

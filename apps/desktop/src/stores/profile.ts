@@ -55,7 +55,7 @@ interface ProfileData {
 
 export interface ProfileState extends ProfileData {
   storageError: boolean;
-  pick(source: PackSource): void;
+  pick(source: PackSource | null): void;
   /** Remember the format and/or deck picked for a game. A field left out keeps its value; `undefined` clears it. */
   remember(game: string, picks: GamePicks): void;
   putDeck(pack: string, deck: LocalDeck): void;

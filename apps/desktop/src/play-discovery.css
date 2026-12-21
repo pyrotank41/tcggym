@@ -1,0 +1,37 @@
+.play-discovery-group { display: grid; gap: 10px; }
+.play-discovery-group h2, .play-listing h2 {
+  margin: 0;
+  font: 700 var(--panel-title)/1.2 var(--display);
+}
+.play-discovery-heading, .play-listing-head, .play-listing footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.play-discovery-heading { justify-content: space-between; }
+.play-discovery .play-modes { gap: 8px; }
+.play-shortcut-list { display: grid; gap: 8px; }
+.play-shortcut {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.play-shortcut > span:nth-child(2) { flex: 1; min-width: 0; }
+.play-shortcut > svg { flex: none; color: var(--accent); }
+.listing-icon { overflow: hidden; }
+.listing-icon img { width: 100%; height: 100%; object-fit: cover; }
+.play-listing {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--inset);
+  overflow-wrap: anywhere;
+}
+.play-listing .listing-icon { width: 48px; height: 48px; }
+.play-listing-head > div, .play-listing footer > span:first-child { flex: 1 1 auto; }
+.play-listing footer { border-top: 1px solid var(--border); padding-top: 10px; }
+@media (max-width: 520px) {
+  .play-listing-head > button { width: 100%; }
+}

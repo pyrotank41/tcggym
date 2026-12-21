@@ -1,0 +1,163 @@
+[data-rewind], [data-rewind] *, [data-rewind] *::before, [data-rewind] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+.rewind-notice {
+  position: absolute; z-index: 70; top: 12px; left: 50%; transform: translateX(-50%);
+  pointer-events: none; background: var(--surface); color: var(--text);
+  border: 1px solid var(--accent); border-radius: 12px; padding: 10px 16px;
+  font-weight: 600; text-align: center; text-wrap: balance;
+}
+
+.rewind-tray {
+  position: absolute;
+  z-index: 65;
+  inset: auto 0 0;
+  margin-inline: auto;
+  width: min(calc(100% - 24px), 720px);
+  max-height: 55%;
+  overflow: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px 12px 0 0;
+  box-shadow: 0 -4px 20px #0003;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.rewind-tray h2 { font-size: 14px; font-weight: 700; outline: none; }
+.rewind-tray p { color: var(--muted); }
+.rewind-tray .rewind-time { font-variant-numeric: tabular-nums; }
+.rewind-tray .rewind-mute { color: var(--accent); }
+.rewind-timeline {
+  order: -1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rewind-turn-picker, .rewind-move-picker, .rewind-tray .rewind-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rewind-turn-picker button, .rewind-move-picker button, .rewind-turn-picker select {
+  height: 28px;
+  min-width: 24px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.rewind-turn-picker select { padding-inline: 4px; }
+.rewind-turn-picker button:disabled, .rewind-move-picker button:disabled { opacity: .4; }
+.rewind-range { --thumb: 14px; flex: 1; min-width: 0; }
+.rewind-tray-slider {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 22px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.rewind-tray-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+}
+
+.rewind-tray-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--thumb);
+  height: var(--thumb);
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.rewind-tray-slider::-moz-range-track { height: 4px; background: var(--border); }
+.rewind-tray-slider::-moz-range-thumb {
+  width: var(--thumb);
+  height: var(--thumb);
+  border: none;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.rewind-stops {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 calc(var(--thumb) / 2 - 1px) 3px;
+}
+
+.rewind-stops span { width: 2px; height: 5px; background: var(--muted); }
+.rewind-stops span[data-selected] { background: var(--accent); }
+.rewind-log-jump, .rewind-log-card { text-align: start; text-decoration: underline; text-underline-offset: 2px; }
+.rewind-log-jump[aria-current] { color: var(--accent); font-weight: 700; }
+.rewind-log-card { color: var(--text); }
+.rewind-log-cards { display: flex; flex-wrap: wrap; gap: 2px 6px; }
+
+/* Reserve height only while browsing. Table's ResizeObserver fits the mat above the tray. */
+.game-board-screen > .rewind-tray {
+  position: relative; inset: auto; flex: none; width: min(100%, 1024px);
+  justify-content: center; gap: 4px 10px; padding: 6px 10px;
+}
+.game-board-screen > .rewind-tray .rewind-timeline { gap: 10px; }
+.game-board-screen > .rewind-tray > button { padding: 5px 10px; min-height: 32px; font-size: 13px; }
+@media (max-height: 650px), (max-width: 1050px) {
+  .game-board-screen > .rewind-tray { font-size: 12px; gap: 2px 8px; padding-block: 4px; }
+  .game-board-screen > .rewind-tray h2 { font-size: 13px; }
+}
+
+/* Slide the whole centre column as one piece. Keep side panels in place.
+   For smaller windows or longer confirmation messages, let the tray take its own row. */
+@media (min-width: 920px) and (min-height: 520px) {
+  .game-board-screen:has(.page-shared) > .rewind-tray[data-browsing] {
+    position: absolute; inset: auto 0 0; width: min(100%, 1240px); height: 44px;
+    display: grid; grid-template-columns: auto minmax(210px, 1fr) auto auto auto auto;
+    grid-template-rows: 1fr 1fr; padding: 3px 10px; gap: 0 10px;
+    font-size: 12px;
+  }
+  .game-board-screen:has(.page-shared) > .rewind-tray[data-browsing] > * { grid-row: 1 / 3; }
+  .game-board-screen:has(.page-shared) > .rewind-tray[data-browsing] > h2 { grid-area: 1 / 1; }
+  .game-board-screen:has(.page-shared) > .rewind-tray[data-browsing] > strong { grid-area: 2 / 1; }
+  .game-board-screen:has(.page-shared) > .rewind-tray[data-browsing] .rewind-timeline { grid-column: 2; gap: 6px; }
+  .game-board-screen:has(> .rewind-tray:is([data-browsing], [data-proposed])) .page-shared > .board-cell { translate: 0 -38px; }
+  .game-board-screen:has(> .rewind-tray:is([data-browsing], [data-proposed])) .page-shared > .bar { margin-bottom: 44px; }
+}
+@media (min-width: 920px) and (max-width: 1110px) and (min-height: 520px) {
+  /* The same turn and phase are already shown on the board. */
+  .game-board-screen:has(.page-shared) > .rewind-tray[data-browsing] .rewind-phase { display: none; }
+  .game-board-screen:has(.page-shared) > .rewind-tray[data-browsing] > [role=status] {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .game-board-screen:has(.page-shared) > .rewind-tray[data-browsing] {
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  }
+}
+
+/* Keep the mat and hand anchored until the referee answers our proposal. */
+@media (min-width: 920px) and (min-height: 520px) {
+  .game-board-screen:has(.page-shared) > .rewind-tray[data-proposed] {
+    position: absolute; inset: auto 0 0; width: min(100%, 1240px); height: 44px;
+    flex-wrap: nowrap; padding: 3px 10px; font-size: 12px;
+  }
+  .rewind-tray[data-proposed] > :is(h2, button, .rewind-time) { flex: none; }
+  .rewind-tray[data-proposed] > :is(p, strong) { line-height: 1.2; }
+}
+@media (min-width: 1111px) and (min-height: 520px) {
+  .game-board-screen:has(.page-shared) > .rewind-tray[data-browsing] {
+    grid-template-columns: 100px minmax(210px, 1fr) 165px 156px auto auto;
+  }
+}

@@ -4,7 +4,7 @@
 
 ## What you can see
 
-During a game, each player sees only what their seat can see. In a game between people, the final position can show each deck list, hand and remaining Life if the game has those zones. Check the room setting before you play. An organizer can turn off this reveal. It doesn't change what appears in earlier replay frames.
+During a game, each player sees only what their seat can see. In a game between people, the final position can show both players’ original deck lists, hands, remaining decks in draw order and remaining Life in order if the game has those zones. Check the room setting before you play. An organizer can turn off this reveal. It doesn't change what appears in earlier replay frames.
 
 You'll have **30 days** after the game to watch or download a replay. You can open a downloaded copy later. After 30 days we'll delete the full record unless there's an open report. If the deadline passes during a report, we'll delete the record when the report closes.
 

@@ -1,5 +1,5 @@
 import "./deck-studio.css";
-import { formatChoices, formatRules, useFormat } from "../lib/formats.ts";
+import { formatRules, useFormat } from "../lib/formats.ts";
 import { localId } from "../lib/localId.ts";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -11,9 +11,10 @@ import { FilterBar } from "../components/deck/FilterBar.tsx";
 import { copyText } from "../lib/clipboard.ts";
 import { ImportDeckSheet } from "../components/deck/ImportDeck.tsx";
 import { PreviewPanel } from "../components/Preview.tsx";
+import { PackInfoScreen } from "./PackInfoScreen.tsx";
 import { Button, Card, ErrorNote, Page } from "../components/Ui.tsx";
 import {
-  DECK_NAME_MAX, DEFAULT_FILTERS, addBlockReason, deckCode, deckCards, deckNameProblem, deckProgress, deckWarnings, exportDeck, filterCards, isPlayable, parseDeck, setOf, shortDeckName, sortDeckEntries, swapLeader, withFixed,
+  DECK_NAME_MAX, DEFAULT_FILTERS, addBlockReason, deckCode, deckCards, savedNameProblem, unusedDeckName, deckProgress, deckWarnings, exportDeck, filterCards, isPlayable, parseDeck, setOf, shortDeckName, sortDeckEntries, swapLeader, withFixed,
   type Filters,
 } from "../lib/decks.ts";
 import { EMPTY_DECKS, field, FormatNotes, useDeckRules, useSelectedPack } from "./GameHub.tsx";
@@ -87,7 +88,8 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
     setPreview(null);
   }, [leaderPicker]);
   const fixed = useMemo(() => new Set(rules.fixed_cards.map(([id]) => id)), [rules]);
-  const nameProblem = deckNameProblem(draft.name);
+  const savedDecks = useProfile(s => s.decks[pack.game]) ?? EMPTY_DECKS;
+  const nameProblem = savedNameProblem(draft.name, savedDecks, draft.id);
   const warnings = useMemo(() => deckWarnings(pack, rules, draft), [pack, rules, draft]);
   const progress = useMemo(() => deckProgress(pack, rules, draft, byId), [pack, rules, draft, byId]);
   const copies = useMemo(() => new Map(draft.cards), [draft]);
@@ -319,7 +321,7 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
             <Button onClick={async () => { setNotice(await copyText(exportDeck(draft, rules.fixed_cards, leader?.id)) ? "Deck copied. Paste it into OPTCG Sim or a deck site." : "Couldn't reach the clipboard. Use Export text and copy the list."); }}>Copy deck</Button>
             <Button onClick={() => { setTransfer("import"); setText(""); setError(null); }}>Import text</Button>
             <Button onClick={() => { setTransfer("export"); setText(exportDeck(draft, rules.fixed_cards, leader?.id)); setError(null); }}>Export text</Button>
-            <Button onClick={() => { const copy = { ...draft, id: makeId(), name: `${draft.name.slice(0, 73)} (copy)` }; profile.getState().putDeck(pack.game, copy); baseline.current = deckKey(copy); setDraft(copy); setSaved(true); }}>Duplicate</Button>
+            <Button onClick={() => { const copy = { ...draft, id: makeId(), name: unusedDeckName([...draft.name].slice(0, 73).join("") + " (copy)", savedDecks) }; profile.getState().putDeck(pack.game, copy); baseline.current = deckKey(copy); setDraft(copy); setSaved(true); }}>Duplicate</Button>
             <Button onClick={() => setConfirm("delete")}>Delete</Button>
           </div>
           {confirm === "delete" && <div className="mt-3 flex flex-wrap items-center gap-2"><p>Delete this deck?</p><Button kind="danger" onClick={() => { profile.getState().removeDeck(pack.game, draft.id); back(); }}>Delete deck</Button><Button autoFocus onClick={() => setConfirm(null)}>Cancel</Button></div>}
@@ -347,24 +349,17 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
   </>;
 }
 
-function LegalFormats({ pack, rules, deck }: { pack: PackInfo; rules: DeckRulesInfo; deck: LocalDeck }) {
-  const formats = formatChoices(pack);
-  if (!formats.length) return null;
-  const legal = formats.filter(c => !deckWarnings(pack, formatRules(pack, rules, c.id), deck).length);
-  return <small className="deck-formats">{legal.length
-    ? "Legal in " + legal.map(c => c.label).join(", ")
-    : "No legal format"}</small>;
-}
-
 function SavedDeck({ deck, pack, rules, open }: { deck: LocalDeck; pack: PackInfo; rules: DeckRulesInfo; open(): void }) {
   const leader = deck.cards.map(([id]) => pack.cards.find((c) => c.id === id)).find((c) => c && c.kind === rules.leader_kind);
   const progress = deckProgress(pack, rules, deck);
   const warnings = deckWarnings(pack, rules, deck);
   return <li><button type="button" className="deck-saved" onClick={open}>
     {leader ? <span className="deck-saved-leader"><CardFace pack={pack} info={leader} size="fill" hideText /></span> : <span className="deck-saved-leader deck-saved-empty" aria-hidden="true">?</span>}
-    <span className="deck-saved-text"><b>{deck.name}</b><LegalFormats pack={pack} rules={rules} deck={deck} /><small>{leader ? leader.name : "No Leader"}</small></span>
-    <span className="deck-saved-count">{progress.current} / {progress.target}</span>
-    <span className={`deck-badge ${warnings.length === 0 ? "deck-badge-ok" : ""}`} title={warnings[0]}>{warnings.length === 0 ? "Legal" : "Incomplete"}</span>
+    <span className="deck-saved-text"><b>{deck.name}</b><small>{leader ? leader.name : "Choose a Leader"}</small>
+      {warnings.length > 0 && <small className="text-bad">{warnings.slice(0, 2).join(" · ")}{warnings.length > 2 ? ` · +${warnings.length - 2} more` : ""}</small>}
+    </span>
+    {progress.current !== progress.target && <span className="deck-saved-count" aria-label={`${progress.current} of ${progress.target} cards`}>{progress.current} / {progress.target}</span>}
+    {warnings.length > 0 && <span className="deck-badge" title={warnings[0]}>Needs attention</span>}
   </button></li>;
 }
 
@@ -385,6 +380,7 @@ export function DecksScreen() {
   const [asking, setAsking] = useState(false);
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<string | null>(null);
+  const [browsingCards, setBrowsingCards] = useState(false);
   const leave = () => { setQuery(""); setEditing(null); setDirty(false); setAsking(false); };
   const requestLeave = () => dirty ? setAsking(true) : leave();
   useEffect(() => {
@@ -403,30 +399,30 @@ export function DecksScreen() {
   const template = (deck: LocalDeck, missing: string[] = []) => {
     if (!pack || !matches(deck)) return null;
     const leader = captain(deck);
+    const warning = rules?.rules && deckWarnings(pack, rules.rules, deck)[0];
     return <li key={deck.id}>
       <button type="button" aria-label={`Build from ${deck.name}`} disabled={!!missing.length}
         className="studio-template" title={missing.length ? `This pack lacks ${missing.join(", ")}.` : deck.name}
-        onClick={() => setEditing({ id: makeId(), name: shortDeckName(deck.name), cards: deck.cards })}>
+        onClick={() => setEditing({ id: makeId(), name: unusedDeckName(shortDeckName(deck.name), decks), cards: deck.cards })}>
         <span className="studio-cover">{leader ? <CardFace pack={pack} info={leader} size="fill" hideText /> : <CardBack size="fill" />}</span>
         <span><b>{shortDeckName(deck.name)}</b>
           {leader && <small>{deckCode(deck.name) ? `${deckCode(deck.name)} · ` : ""}{leader.id} · {leader.colors.join(" / ")}</small>}
-          {rules?.rules && <LegalFormats pack={pack} rules={rules.rules} deck={deck} />}
-          <small>{missing.length ? `Missing ${missing.join(", ")}` : "Build from this deck"}</small>
+          <small className={warning ? "text-bad" : undefined}>{missing.length ? `Missing ${missing.join(", ")}` : warning ?? "Build from this deck"}</small>
         </span>
       </button>
     </li>;
   };
   const hasMatch = decks.some(matches) || pack?.decks.some(matches);
-  return <Page title={editing ? "Deck builder" : "Decks"}>
+  return <Page title={browsingCards ? "Browse cards" : editing ? "Deck builder" : "Decks"}>
     <ErrorNote message={rules?.error ?? (storageError ? "Local storage is unavailable. Changes will last until you close this window." : null)} />
-    {(editing || choices.length > 0) && <div className={editing ? "deck-builder-bar" : "deck-library-format"}>
+    {editing && <div className="deck-builder-bar">
       {choices.length > 0 && <label className="deck-format-field flex items-center gap-3 text-sm">Format
         <select className={field} value={format} onChange={e => choose(e.target.value)}>
           {choices.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
         </select>
       </label>}
       {pack && <FormatNotes pack={pack} format={format} />}
-      {editing && <Button onClick={requestLeave}>Back to decks</Button>}
+      <Button onClick={requestLeave}>Back to decks</Button>
     </div>}
     {asking && <div className="deck-modal deck-confirm" onClick={() => setAsking(false)}>
       <section role="alertdialog" aria-modal="true" aria-label="Unsaved changes" className="deck-modal-inner" onClick={(e) => e.stopPropagation()}>
@@ -434,12 +430,13 @@ export function DecksScreen() {
         <div className="flex flex-wrap gap-2"><Button kind="danger" onClick={leave}>Leave without saving</Button><Button autoFocus onClick={() => setAsking(false)}>Keep editing</Button></div>
       </section>
     </div>}
-    {!pack ? <p className="text-muted">Choose a game to build a deck.</p> : !rules?.rules ? (rules?.error ? null : <p role="status" className="text-muted">Loading deck rules…</p>) : editing ?
+    {!pack ? <p className="text-muted">Choose a game to build a deck.</p> : browsingCards ? <PackInfoScreen compact onBack={() => setBrowsingCards(false)} /> : !rules?.rules ? (rules?.error ? null : <p role="status" className="text-muted">Loading deck rules…</p>) : editing ?
       <Editor format={format} pack={pack} rules={rules.rules} initial={editing} back={leave} requestLeave={requestLeave} onDirty={setDirty} /> : <>
         <div className="studio-library">
           <input type="search" className={field} aria-label="Find decks" placeholder="Search by deck, Leader or colour" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <Button onClick={() => setBrowsingCards(true)}>Browse cards</Button>
           <Button onClick={() => { setImported(null); setImporting(true); }}>Import deck</Button>
-          <Button kind="primary" onClick={() => setEditing({ id: makeId(), name: "New deck", cards: [...rules.rules!.fixed_cards] })}>New deck</Button>
+          <Button kind="primary" onClick={() => setEditing({ id: makeId(), name: unusedDeckName("New deck", decks), cards: [...rules.rules!.fixed_cards] })}>New deck</Button>
         </div>
         {imported && <p role="status" className="text-sm text-good">Saved {imported} to your decks.</p>}
         {importing && <ImportDeckSheet pack={pack} rules={rules.rules!} onClose={() => setImporting(false)}

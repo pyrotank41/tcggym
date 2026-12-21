@@ -22,7 +22,7 @@ it("says the card list isn't installed yet without asking anyone to sign in", as
   renderGameSettings({ account, art: tools(vi.fn<CardData>(async () => none)) });
   await userEvent.click(await screen.findByRole("button", { name: "Rules & formats" }));
   expect((await screen.findByText(NOT_INSTALLED)).closest("details")).toBeNull();
-  expect(NOT_INSTALLED).toBe("The One Piece card list isn't installed yet. You can play the practice decks. It's added automatically when you're online.");
+  expect(NOT_INSTALLED).toContain("import decks");
   // Signing in is only for pictures.
   await managePictures();
   expect(screen.getByText("Sign in to add One Piece card pictures.")).toBeInTheDocument();
@@ -92,7 +92,7 @@ it("keeps the practice decks in the hub when no card list is installed", async (
   expect(tile).toHaveTextContent("Verified by TCGgym");
   await userEvent.click(tile);
   await screen.findByText(NOT_INSTALLED);
-  expect(screen.getByRole("button", { name: /^Built-in opponent/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Play the computer/ })).toBeInTheDocument();
 });
 
 it("marks a community card source wherever the card version is shown", async () => {
@@ -128,4 +128,25 @@ it("says when a community card source doesn't work with the current rules", asyn
   act(() => ui.services.settings.getState().set({ advanced: true }));
   await userEvent.click(await screen.findByText("Community card source"));
   expect(await screen.findByRole("alert")).toHaveTextContent(problem);
+});
+
+it("offers a signed-out player a direct list download and retry without fetching artwork", async () => {
+  localStorage.setItem("tcggym.settings", JSON.stringify({ autoCheckUpdates: false }));
+  const data = vi.fn<CardData>().mockResolvedValue(none);
+  const art = tools(data);
+  const checkGames = vi.fn().mockRejectedValueOnce(new Error("offline")).mockImplementation(async () => {
+    data.mockResolvedValue(official);
+    return "New card list 1.0.0";
+  });
+  renderGameSettings({ art, account: vi.fn<Account>().mockResolvedValue(null), updater: {
+    appVersion: async () => "0.3.5", check: async () => null, download: vi.fn(), apply: vi.fn(),
+    confirm: vi.fn(), restart: vi.fn(), checkGames,
+  } });
+  const button = () => screen.findByRole("button", { name: "Download card list" });
+  await userEvent.click(await button());
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t download");
+  await userEvent.click(await button());
+  await waitFor(() => expect(screen.queryByText(NOT_INSTALLED)).toBeNull());
+  expect(checkGames).toHaveBeenCalledTimes(2);
+  expect(art.pictures).not.toHaveBeenCalled();
 });

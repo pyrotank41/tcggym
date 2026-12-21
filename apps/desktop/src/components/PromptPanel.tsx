@@ -1,9 +1,10 @@
-import type { Choice, OptionView, PackInfo, PendingObs, View } from "@tcggym/engine-client";
+import type { Choice, Handle, OptionView, PackInfo, PendingObs, View } from "@tcggym/engine-client";
 import { cardIndex, cardName, choiceKey, costLine, costText, describeChoice, optionChoice, purposeTitle, resourcePickTitle, seatLabel, effectTriggerText, hasTakenEffect, takenTerms } from "../lib/choices.ts";
 import { cardRules, infoOf, variantBonuses } from "../lib/cards.ts";
 import { currentAbility } from "../lib/ability.ts";
-import { AbilityDecision } from "./AbilityDecision.tsx";
-import { CardSearch, isCardSearch } from "./CardSearch.tsx";
+import { AbilityDecision, EffectSource } from "./AbilityDecision.tsx";
+import { CardSearch } from "./CardSearch.tsx";
+import { isCardSearch, privateCardPrompt } from "../lib/cardSelection.ts";
 import { LifeReveal } from "./LifeReveal.tsx";
 import { CardFace } from "./CardFace.tsx";
 import { usePreviewSetter } from "./Preview.tsx";
@@ -19,7 +20,7 @@ type Entry = { o: OptionView; choice: Choice };
  * the attack) and "Counter" (discard a card for a defence bonus). They get their own headings so
  * it is clear what each does, and the attack line shows what the counters have added so far.
  */
-export function PromptPanel({ view, pack, pending, onChoose, extra = [], touch = false, onTable = new Set<string>() }: { view: View; pack: PackInfo; pending: PendingObs[]; onChoose?: ((c: Choice) => void) | undefined; touch?: boolean; /** Choices already on clickable cards on the table. */ onTable?: ReadonlySet<string>; /** Legal choices the board cannot offer: shown as plain buttons so nothing is unreachable. */ extra?: Choice[] }) {
+export function PromptPanel({ view, pack, pending, onChoose, onOrder, extra = [], touch = false, onTable = new Set<string>() }: { view: View; pack: PackInfo; pending: PendingObs[]; onChoose?: ((c: Choice) => void) | undefined; onOrder?: ((cards: Handle[]) => void) | undefined; touch?: boolean; /** Choices already on clickable cards on the table. */ onTable?: ReadonlySet<string>; /** Legal choices the board cannot offer: shown as plain buttons so nothing is unreachable. */ extra?: Choice[] }) {
   const preview = usePreviewSetter();
   const prompt = view.prompt;
   if (!prompt && extra.length === 0) return null;
@@ -37,11 +38,11 @@ export function PromptPanel({ view, pack, pending, onChoose, extra = [], touch =
   }
   if (pack.game === "onepiece" && isCardSearch(prompt.purpose)) {
     if (view.decision_maker !== view.viewer) return null;
-    // Keep the ordinary panel for unusual prompts with other legal actions.
-    const offered = new Set(prompt.options.map(optionChoice).filter((c): c is Choice => c !== null).map(choiceKey));
-    if (view.legal_choices.length && extra.length === 0 && view.legal_choices.every(c =>
-      (c.type === "select" || c.type === "answer" && !c.yes) && offered.has(choiceKey(c)))) {
-      return <CardSearch view={view} pack={pack} ability={currentAbility(view, pack, pending)} onChoose={onChoose} />;
+    if (!extra.length && privateCardPrompt(view)) {
+      const effect = pending.at(-1);
+      const key = JSON.stringify([view.viewer, view.turn, view.phase, prompt, view.legal_choices,
+        effect?.kind === "effect" ? effect.detail : null]);
+      return <CardSearch key={key} view={view} pack={pack} ability={currentAbility(view, pack, pending)} onChoose={onChoose} onOrder={onOrder} />;
     }
   }
   if (pack.game === "onepiece" && view.decision_maker === view.viewer &&
@@ -110,7 +111,11 @@ export function PromptPanel({ view, pack, pending, onChoose, extra = [], touch =
   const takenName = takenId ? cardName(pack, takenId) : "a card";
   const entries = prompt.options.map((o) => ({ o, choice: optionChoice(o) })).filter((x): x is Entry => x.choice !== null);
   const isPlainButton = (o: OptionView) => o.kind === "pass" || o.kind === "yes" || o.kind === "no" || o.kind === "seat" || o.kind === "trigger" || o.kind === "mode";
-  const shown = entries.filter((e) => !onTable.has(choiceKey(e.choice)));
+  // Ordering effects needs explicit labels even when their sources are clickable.
+  // A trash pile only exposes its top card; keep every offered trash pick here.
+  const shown = entries.filter(({ o, choice }) => o.kind === "trigger" ||
+    o.kind === "card" && (o.zone === pack.roles.trash || idx.get(o.card)?.zone === pack.roles.trash) ||
+    !onTable.has(choiceKey(choice)));
   const buttons = shown.filter((e) => isPlainButton(e.o)).sort((a, b) => Number(b.o.kind === "pass") - Number(a.o.kind === "pass"));
   const cards = shown.filter((e) => e.o.kind === "card");
   const blocks = shown.filter((e) => e.o.kind === "redirect");
@@ -141,7 +146,7 @@ export function PromptPanel({ view, pack, pending, onChoose, extra = [], touch =
   if (prompt.purpose === "blind-hand" && pack.layout && buttons.length && !extra.length &&
       buttons.every(({ choice }) => choice.type === "mode") && buttons.length === entries.length) {
     return <section aria-label="Question" className="prompt-box">
-      {resolving && <p className="text-xs font-semibold text-accent">{resolving.name}</p>}
+      {resolving && <p className="text-xs font-semibold text-accent"><EffectSource ability={resolving} pack={pack} /></p>}
       <h2 className="text-sm font-semibold">Choose a card from your opponent’s hand</h2>
       <details className="blind-fallback">
         <summary>Choose by number</summary>
@@ -159,7 +164,7 @@ export function PromptPanel({ view, pack, pending, onChoose, extra = [], touch =
   const noTriggerHint = taken ? `This card has ${taken.terms.none}` : "";
   return (
     <section aria-label="Question" className="prompt-box">
-      {resolving && <p className="text-xs font-semibold text-accent">{resolving.name}{resolving.when && " · " + resolving.when}</p>}
+      {resolving && <p className="text-xs font-semibold text-accent"><EffectSource ability={resolving} pack={pack} />{resolving.when && " · " + resolving.when}</p>}
       <h2 className="text-sm font-semibold">{title}</h2>
       {resolving?.cue && <p className="text-sm">{resolving.cue}</p>}
       {taken && takenId && (
@@ -222,7 +227,13 @@ export function PromptPanel({ view, pack, pending, onChoose, extra = [], touch =
             onClick={() => onChoose?.(choice)}
             className={`rounded-md px-4 py-1.5 text-sm font-semibold disabled:opacity-50 ${o.kind === "pass" ? "bg-accent text-accent-ink" : "border border-line bg-surface2 text-ink"} hover:opacity-90`}
           >
-            {o.kind === "pass" ? "Pass" : prompt.purpose === "mulligan" && pack.game === "onepiece" && o.kind === "yes" ? "Mulligan" : describeChoice(choice, view, pack)}
+            {o.kind === "trigger" ? (() => {
+              const effect = o.id ? infoOf(pack, o.id)?.effects?.[o.effect] : undefined;
+              const timing = effect?.trigger === "on-play" ? "On Play" : effect ? effectTriggerText(effect) : "Effect";
+              const copies = prompt.options.filter(other => other.kind === "trigger" && other.id === o.id && other.effect === o.effect);
+              const copy = copies.length > 1 ? ` (copy ${copies.indexOf(o) + 1})` : "";
+              return `${o.id ? cardName(pack, o.id) : "a card"}${copy} · ${timing}`;
+            })() : o.kind === "pass" ? "Pass" : prompt.purpose === "mulligan" && pack.game === "onepiece" && o.kind === "yes" ? "Mulligan" : describeChoice(choice, view, pack)}
           </button>
           );
         })}

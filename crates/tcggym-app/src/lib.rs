@@ -279,6 +279,11 @@ impl App {
         Ok(info)
     }
 
+    pub fn unload_pack(&mut self, id: &str) {
+        self.packs.remove(id);
+        self.retained.retain(|(pack, _), _| pack != id);
+    }
+
     pub fn forget_cards(&mut self) {
         self.retained.retain(|(id, _), game| id != "onepiece-ruleset" || !game.manifest.pack_version.contains('+'));
     }
@@ -303,6 +308,7 @@ impl App {
             return Ok(g.clone());
         }
         for files in [ONEPIECE_FILES, GIN_RUMMY_FILES] {
+            if files.is_empty() { continue; }
             let bundled = Game::load(&bundled_files(files)).map_err(|e| e.to_string())?;
             if bundled.manifest.pack_id == pack_id && bundled.pack_hash == pack_hash {
                 let g = Arc::new(bundled);
@@ -801,7 +807,7 @@ impl App {
             conceded_by: None,
         });
         let id = self.id();
-        let info = ReplayInfo { notice: None, replay_id: id, pack_id: replay.pack_id.clone(), decks: replay.decks.clone(), total_steps: replay.choices.len(), players: game.ruleset.players, outcome };
+        let info = ReplayInfo { original_seat: None, notice: None, replay_id: id, pack_id: replay.pack_id.clone(), decks: replay.decks.clone(), total_steps: replay.choices.len(), players: game.ruleset.players, outcome };
         self.replays.insert(id, ReplaySession { replay, game });
         Ok(info)
     }
@@ -1258,6 +1264,10 @@ pub fn pack_info(g: &Game, bundled: bool) -> PackInfo {
                     .effects
                     .iter()
                     .map(|e| EffectInfo {
+                        owner_turn: e.conditions.iter().find_map(|cond| match cond {
+                            tcggym_engine::catalog::Cond::Turn { mine } => Some(*mine),
+                            _ => None,
+                        }),
                         trigger: trigger_name(e.trigger).into(),
                         optional: e.optional,
                         steps: if g.manifest.game == "onepiece" { effect_preview::steps(rs, &e.actions) } else { Vec::new() },

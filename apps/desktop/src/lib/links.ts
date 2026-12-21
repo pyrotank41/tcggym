@@ -31,6 +31,8 @@ export interface AppListing {
   /** Optional HTTPS page, opened only on a listed program domain. */
   terms_url?: string;
   homepage?: string;
+  /** Optional directory icon hosted on tcggym.org. */
+  icon_url?: string;
   games: string[];
   description: string;
   /** e.g. "Join the waitlist"; `link` opens with `openLink`. */

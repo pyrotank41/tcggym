@@ -301,3 +301,16 @@ describe("Between-match updates", () => {
     expect(screen.queryByRole("button", { name: "Update to 0.2.0" })).toBeNull();
   });
 });
+
+it("makes returning to the active game the first action on Play", async () => {
+  const ui = renderApp();
+  await enterTestGame();
+  await startTestMatch();
+  await screen.findByRole("region", { name: "Your hand" }, { timeout: 5000 });
+  await act(async () => { await ui.router.navigate({ to: "/hub" }); });
+  const play = await screen.findByRole("region", { name: "Ways to play" });
+  const back = await screen.findByRole("button", { name: "Back to your game" });
+  expect(play.querySelector("button")).toBe(back);
+  await userEvent.click(back);
+  expect(await screen.findByRole("region", { name: "Your hand" })).toBeVisible();
+});

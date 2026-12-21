@@ -22,3 +22,10 @@ writeFileSync('dist/dashboard-sample.json', JSON.stringify(samples))
 writeFileSync('dist/tcggym-sample-games.json', JSON.stringify(summaries))
 writeFileSync('dist/tcggym-sample-games.csv', toCsv(summaries))
 console.log(`Built ${Object.keys(pages).length} pages in dist/`)
+
+// Opt in only after verifying the signed application identifier.
+if (process.env.TCGGYM_APP_ID_PREFIX) {
+  const { association } = await import('./src/association.mjs')
+  mkdirSync('dist/.well-known', { recursive: true })
+  writeFileSync('dist/.well-known/apple-app-site-association', JSON.stringify(association(process.env.TCGGYM_APP_ID_PREFIX)))
+}

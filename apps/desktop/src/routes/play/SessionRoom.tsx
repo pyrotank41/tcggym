@@ -1,12 +1,15 @@
+import { SessionHistory } from "./SessionHistory.tsx";
+import { DeckPicker } from "./DeckPreview.tsx";
+import { deckOptionName } from "../../lib/decks.ts";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { PackInfo, RoomDeck, RoomManifest, SessionAction, SessionGame, SessionView } from "@tcggym/engine-client";
 import { useAccount, useLibrary, useProfile, useServices, useSettings } from "../../app/context.tsx";
 import { ChatInput, ChatLine } from "../../components/RoomChat.tsx";
 import { Sheet } from "../../components/Sheet.tsx";
-import { BrandMark } from "../../components/BrandMark.tsx";
+import { DeckMark } from "../../components/LeaderMark.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
-import { initials } from "../../stores/account.ts";
+import { SessionScore } from "./SessionScore.tsx";
 import type { Lobby } from "../../stores/room.ts";
 import { clockName, Invitation, rewindCount } from "./FriendRoom.tsx";
 
@@ -14,12 +17,12 @@ import { replyText } from "./SessionLobby.tsx";
 import { ProgramMessage } from "./ProgramMessage.tsx";
 import { usePrograms } from "./usePrograms.ts";
 import { SessionSetupForm, format } from "./SessionSetup.tsx";
+import { PlayStatus } from "./PlayStatus.tsx";
 const version = (m: RoomManifest) => m.pack_version.split("+cards.")[0]!;
 const cards = (m: RoomManifest) => m.pack_version.split("+cards.")[1] ?? "Included";
 const description = (m: RoomManifest) => `Game ${version(m)} · Card list ${cards(m)}`;
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 const time = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
-const result = (g: SessionGame, me: number) => g.winner === null ? "Draw" : g.winner === me ? "Win" : "Loss";
 
 export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean }) {
   const { client, room, game, replay, settings } = useServices();
@@ -198,30 +201,32 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
     setEditing(undefined);
   }
   if (lost) return <section className="friend-room">
-    <h2 role="status">This seat is no longer available.</h2>
+    <PlayStatus state="unavailable">This seat is no longer available.</PlayStatus>
     <p>Your completed games are in Stats.</p>
     <Button onClick={() => void close()}>Back to Play</Button>
   </section>;
-  if (!view) return <section className="friend-room"><h2 role="status">{offline ? "Reconnecting…" : "Getting the score…"}</h2>
+  if (!view) return <section className="friend-room"><PlayStatus>{offline ? "Reconnecting…" : "Getting the score…"}</PlayStatus>
     {offline && <Button onClick={() => setRefresh(n => n + 1)}>Try again</Button>}</section>;
   const currentSetup = offer?.setup ?? view.setup;
   const last = view.games[0];
+  const playAgain = program ? "Play again" : "Offer rematch";
   const title = ended ? view.ending === "idle" ? "Session ended after a break" : `${peer} left the session` :
     view.next ? "Starting the next game…" : queued ? "Waiting for a table…" : offer ?
       program ? replyText(offer.reply, peer) : sent ? `Waiting for ${peer} to accept` : `${peer} offered ${offer.setup.manifest.catalog === view.setup.manifest.catalog &&
         offer.setup.manifest.format === view.setup.manifest.format && offer.setup.rewind_limit === view.setup.rewind_limit &&
-        JSON.stringify(offer.setup.timer) === JSON.stringify(view.setup.timer) ? "a rematch" : "a new setup"}` :
+        JSON.stringify(offer.setup.timer) === JSON.stringify(view.setup.timer) ? "a rematch" : "a rematch with new settings"}` :
       last ? last.winner === null ? "You drew the last game" : last.winner === seat ? "You won the last game" : `${peer} won the last game` : "Between games";
-  const number = (i: number) => (view.game_count ?? view.games.length) - i;
   const release = { manifest: currentSetup.manifest, beta: offer?.beta ?? view.beta };
-  const deckSelect = <label>Your deck<select className="hub-field" value={deckId ?? ""} disabled={busy}
-    onChange={e => {
-      const saved = local?.find(d => d.id === e.target.value);
-      setSelected(saved ? { cards: saved.cards } : e.target.value);
+  const previewDeck = typeof selected === "object" ? { ...selected, id: deckId ?? "submitted", name: deckName } :
+    decks.find(d => d.id === selected);
+  const deckSelect = <DeckPicker pack={pack} deck={previewDeck} format={currentSetup.manifest.format}
+    value={deckId ?? ""} disabled={busy} change={value => {
+      const saved = local?.find(d => d.id === value);
+      setSelected(saved ? { cards: saved.cards } : value);
     }}>
     {!decks.some(d => d.id === deckId) && <option value={deckId ?? ""}>{deckName}</option>}
-    {decks.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-  </select></label>;
+    {decks.map(d => <option key={d.id} value={d.id}>{deckOptionName(d, decks)}</option>)}
+  </DeckPicker>;
   return <section className="friend-room session-room" aria-label={program ? "Program session" : "Friend session"}>
     <header className="play-flow-head">
       <h2>{program ? "Play " + program.name : "Play a friend"}</h2><span className="gym-sub">{ended ? "Final score" : "In a session"}</span>
@@ -231,16 +236,13 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
     <div className="gym-panel friend-summary">
       <div className="friend-header">
         {!program && <Invitation value={view.id} copy={false} />}
-        <span className="friend-format">{format(pack, release)} · {clockName(currentSetup.timer)}{currentSetup.rewind && " · Practice"}</span>
-        <span className="friend-presence">{ended ? "Session ended" : offline ? "Reconnecting…" : view.present ? "Both here" : `${peer} · Reconnecting…`}</span>
+        <span className="friend-format">{format(pack, release)} · {clockName(currentSetup.timer)}{currentSetup.rewind && " · Rewind allowed"}</span>
+        <div className="friend-presence">{ended ? "Session ended" : offline ? "Offline" : view.present ? "Both here" : <PlayStatus>{peer} · Reconnecting…</PlayStatus>}</div>
       </div>
-      <div className="friend-score">
-        <div><span className="friend-avatar" aria-hidden="true">{initials(view.names[seat] || own || "You")}</span>You</div>
-        <strong>{view.score[seat]} – {view.score[other]}</strong>
-        <div>{peer}<span className="friend-avatar" aria-hidden="true">{initials(peer)}</span></div>
-      </div>
+      <SessionScore own={view.names[seat] || own} peer={peer} wins={view.score[seat]} losses={view.score[other]} />
       <div className="friend-actions">
-        {title && <h3 role="status">{title}</h3>}
+        {offline && !ended ? <PlayStatus>Reconnecting…</PlayStatus> : title &&
+          <PlayStatus state={declined ? "unavailable" : !ended && (view.next || queued || sent) ? "pending" : "idle"}>{title}</PlayStatus>}
         {ended ? <Button kind="primary" disabled={busy || !selected} onClick={() => void fresh()}>New session</Button> :
           view.next ? <span>{format(pack, release)}</span> : offer ? <>
             {!declined && <span className="gym-sub">{time(view.offer_ms)} left</span>}
@@ -249,18 +251,18 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
             {!sent && !queued && <Button kind="primary" disabled={paused || !selected || !view.present}
               onClick={() => selected && void act({ kind: "accept", offer: offer.id, deck: selected }, offer.beta)}>Accept and play</Button>}
           </> : <>
-            <Button disabled={paused} onClick={() => { setBeforeEdit(selected); setEditing("setup"); }}>Change setup</Button>
+            <Button disabled={paused} onClick={() => { setBeforeEdit(selected); setEditing("setup"); }}>Edit next game</Button>
             <Button kind="primary" disabled={paused || !selected || !view.present}
-              onClick={() => selected && void offerGame(view.setup, selected, view.beta, programDeck)}>Offer rematch</Button>
+              onClick={() => selected && void offerGame(view.setup, selected, view.beta, programDeck)}>{playAgain}</Button>
           </>}
       </div>
-      {offer?.reply && program && <ProgramMessage program={program} reply={offer.reply} />}
+      {!offline && offer?.reply && program && <ProgramMessage program={program} reply={offer.reply} />}
       {offer && <div className="session-offer">
         <strong>Next game</strong> · {format(pack, release)} · {description(currentSetup.manifest)} · {clockName(currentSetup.timer)}
         <p>{currentSetup.rewind ? rewindCount(currentSetup.rewind_limit) + ", shared by both players. Cards may already have been seen. This game won’t count toward public stats." : "Rewind off"}</p>
       </div>}
       {!ended && !view.next && <div className="friend-deck">
-        <span className="friend-sleeve"><BrandMark /></span>
+        <DeckMark pack={pack} deck={previewDeck} />
         <div><span className="gym-sub">Your deck</span><strong>{deckName}</strong></div>
         {!sent && !queued && <Button disabled={paused} onClick={() => { setBeforeEdit(selected); setEditing("deck"); }}>Change deck</Button>}
       </div>}
@@ -281,21 +283,14 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
         if (current()) setRefresh(n => n + 1);
       }} />
     </details>}
-    <section className="gym-panel friend-history">
-      <h3>Games in this session</h3>
-      {(view.game_count ?? 0) > view.games.length && <p className="gym-sub">Showing the latest {view.games.length}. Find earlier games in Stats.</p>}
-      {view.games.map((g, i) => <div key={g.code}>
-        <span><strong>Game {number(i)} · {result(g, seat)}</strong> · {format(pack, { manifest: g.setup.manifest, beta: g.beta })}
-          {g.reason === "conceded" && " · Concession"}{g.setup.rewind && " · Practice"}</span>
-        <Button disabled={busy || !!view.next || sent} onClick={() => void watch(g)}>Watch replay</Button>
-      </div>)}
-    </section>
+    <SessionHistory view={view} pack={pack} seat={seat} peer={peer} programId={programId}
+      gameId={id} disabled={busy || !!view.next || sent} watch={watch} />
     <div className="friend-foot"><details className="room-options"><summary>Details</summary>
       <p>{description(currentSetup.manifest)}</p><p>Rules {currentSetup.manifest.rules_version} · Catalog {currentSetup.manifest.catalog}</p>
-    </details><span>{ended ? "You can find these games in Stats." : program ? "Set your opponent’s deck in Change setup." : "Your friend can change decks too."}</span></div>
-    {visible && editing === "setup" && <Sheet title={"Change setup · " + peer} className="setup-dialog" onClose={cancel}>
+    </details><span>{ended ? "You can find these games in Stats." : program ? "Choose Edit next game to change your opponent’s deck." : "Your friend can change decks too."}</span></div>
+    {visible && editing === "setup" && <Sheet title={"Next game with " + peer} className="setup-dialog" onClose={cancel}>
       <SessionSetupForm pack={pack} program={program} currentDeck={selected} currentOpponentDeck={programDeck} initial={view.setup} beta={view.beta}
-        cancel={cancel} busy={busy} blocked={paused || !view.present} action="Propose setup" error={error}
+        cancel={cancel} busy={busy} blocked={paused || !view.present} action={playAgain} error={error}
         submit={async c => {
           const ok = await offerGame(c.setup, c.deck, c.beta, c.opponentDeck);
           if (ok) setSelected(c.deck);
@@ -303,13 +298,13 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
         }} />
     </Sheet>}
     {visible && (editing === "deck" || editing === "leave") && <Sheet title={editing === "leave" ? "Leave this session?" : "Change deck"}
-      onClose={cancel} actions={<>
+      className={editing === "deck" ? "setup-dialog" : ""} onClose={cancel} actions={<>
         <Button disabled={busy} onClick={cancel}>{editing === "leave" ? "Stay" : "Cancel"}</Button>
         {editing === "leave" ? <Button kind="danger" disabled={busy} onClick={() => void act({ kind: "leave" })}>Leave session</Button> :
           <Button kind="primary" onClick={() => setEditing(undefined)}>Use deck</Button>}
       </>}>
       {editing === "leave" ? <p>This ends the session for both of you. Your score and replays will still be in Stats.</p> :
-        <div className="session-fields">{deckSelect}</div>}
+        <div className="session-form"><div className="session-row"><strong>Your deck</strong>{deckSelect}</div></div>}
       <ErrorNote message={error} onClose={() => setError(null)} />
     </Sheet>}
   </section>;

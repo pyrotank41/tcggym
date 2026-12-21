@@ -1,0 +1,48 @@
+button.shelf-add.game-directory-add {
+  justify-content: center;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+}
+.game-directory { width: min(560px, calc(100vw - 32px)); }
+.game-directory > h2 { margin-block: 14px 10px; }
+.game-directory-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.game-directory-entry {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.game-directory-icon {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--surface-2);
+  font-size: 23px;
+}
+.game-directory-icon[data-icon="anchor"] { background: light-dark(#e7dbff, #493875); }
+.game-directory-icon[data-icon="cards"] { background: light-dark(#f9dded, #6a2a52); }
+.game-directory-copy h3 { margin: 0; font-size: 1rem; font-weight: 700; }
+.game-directory-copy p, .game-directory-action > span { color: var(--muted); font-size: var(--small); }
+.game-directory-copy .rules-badge { margin-inline: 0; }
+.game-directory-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.game-directory-note { grid-column: 1 / -1; }
+.game-directory-note p { margin: 0 0 8px; }
+.game-directory-note button + button { margin-inline-start: 8px; }
+@media (max-width: 420px) {
+  .game-directory-entry { grid-template-columns: auto minmax(0, 1fr); }
+  .game-directory-action { grid-column: 2; }
+}
+
+.shelf-anchor { position: absolute; right: 12px; top: 12px; }
+.game-directory-help { margin-top: 16px; font-size: var(--small); color: var(--muted); }
+.game-directory-help summary { cursor: pointer; padding-block: 8px; }

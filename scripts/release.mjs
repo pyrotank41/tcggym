@@ -66,6 +66,9 @@ assert.equal(readFileSync('Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.
 assert.equal(updater.requireSignedVersion, true)
 assert.equal(updater.dangerousInsecureTransportProtocol, false)
 assert.equal(config.bundle.createUpdaterArtifacts, true)
+// Desktop games install as signed releases; no extra files or sidecars may bypass that path.
+assert.deepEqual(config.bundle.resources ?? [], [], 'Desktop must not bundle game resources')
+assert.deepEqual(config.bundle.externalBin ?? [], [], 'Unexpected desktop sidecar')
 assert.deepEqual(updater.endpoints, [root + '/latest/download/latest.json'])
 assert.ok(notes.startsWith('# TCGgym ' + version + '\n'))
 const tar = 'tcggym-onepiece-v' + pin.version + '.tar'

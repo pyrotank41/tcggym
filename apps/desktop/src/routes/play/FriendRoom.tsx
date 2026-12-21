@@ -1,16 +1,18 @@
+import { roundLabels } from "../../lib/matchTimer.ts";
 import { useState, type ReactNode } from "react";
-import type { RoomAdmission, RoomStatus, RoomTimer } from "@tcggym/engine-client";
+import type { PackInfo, RoomAdmission, RoomStatus, RoomTimer } from "@tcggym/engine-client";
 import { useAccount } from "../../app/context.tsx";
-import { BrandMark } from "../../components/BrandMark.tsx";
+import { DeckMark } from "../../components/LeaderMark.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
 import { copyText } from "../../lib/clipboard.ts";
-import { initials } from "../../stores/account.ts";
+import { SessionScore } from "./SessionScore.tsx";
+import { PlayStatus } from "./PlayStatus.tsx";
 
 export function clockName(timer: RoomTimer) {
   switch (timer.preset) {
     case "off": return "Clock off";
-    case "store": return "Store (35 min)";
-    case "championship": return "Championship (30 min)";
+    case "store": return roundLabels.store;
+    case "championship": return roundLabels.championship;
     case "custom": return `Custom (${timer.minutes} min)`;
   }
 }
@@ -28,11 +30,11 @@ export function RewindLimit({ value, change, disabled }: { value: number | null;
   </label>;
 }
 
-export function Invitation({ value, copy }: { value: string; copy: boolean }) {
+export function Invitation({ value, copy, session = false }: { value: string; copy: boolean; session?: boolean }) {
   const [copied, setCopied] = useState<boolean | null>(null);
   return <div className="friend-invite">
-    <strong aria-label={`Room code ${value}`}>{value.match(/.{1,4}/g)?.join(" ")}</strong>
-    {copy && <Button onClick={async () => setCopied(await copyText(value))}>{copied ? "Copied" : "Copy"}</Button>}
+    <strong aria-label={`${session ? "Session" : "Room"} code ${value}`}>{value.match(/.{1,4}/g)?.join(" ")}</strong>
+    {copy && <Button kind={session ? "primary" : undefined} onClick={async () => setCopied(await copyText(value))}>{copied ? "Copied" : session ? "Copy code" : "Copy"}</Button>}
     {copy && copied === false && <span role="status">Select the code to copy it.</span>}
   </div>;
 }
@@ -45,14 +47,14 @@ function Unavailable({ children }: { children: string }) {
 }
 
 type Props = {
-  room: RoomAdmission; status: RoomStatus | null; invitation: string; formatName: string; deckName: string;
+  room: RoomAdmission; status: RoomStatus | null; invitation: string; formatName: string; deckName: string; pack: PackInfo; deckId: string;
   busy: boolean; automatic: boolean; canEditClock: boolean; error: string | null;
   mismatch: ReactNode; editor: ReactNode; details: ReactNode;
   stay(): void; edit(): void; cancel(): void; apply(): void; ready(): void; reconnect(): void; leave(): void;
 };
 
 
-export function FriendRoom({ room, status, invitation, formatName, deckName, busy, automatic, canEditClock,
+export function FriendRoom({ room, status, invitation, formatName, deckName, pack, deckId, busy, automatic, canEditClock,
   error, mismatch, editor, details, edit, cancel, apply, ready, reconnect, leave, stay }: Props) {
   const own = useAccount(s => s.status?.username);
   const paired = status?.joined.every(Boolean);
@@ -80,13 +82,9 @@ export function FriendRoom({ room, status, invitation, formatName, deckName, bus
         </span>}
         <span className="friend-presence">{!status ? "" : status.session_id && (status.peer_away || error) ? "Reconnecting…" : paired ? status.session_id ? "Both here" : "Both in room" : "Waiting for your friend…"}</span>
       </div>
-      <div className="friend-score">
-        <div><span className="friend-avatar" aria-hidden="true">{own ? initials(own) : "Y"}</span>You</div>
-        <strong>0 – 0</strong>
-        <div className={!paired ? "friend-vacant" : ""}>{opponent}<span className="friend-avatar" aria-hidden="true">{paired ? initials(opponent) : "?"}</span></div>
-      </div>
+      <SessionScore own={own} peer={opponent} vacant={!paired} />
       <div className="friend-actions">
-        <h3 role="status">{gameStatus}</h3>
+        <PlayStatus state={!status || started || (!editor && !mismatch && confirmed) ? "pending" : "idle"}>{gameStatus}</PlayStatus>
         {canReady && <Button kind="primary" disabled={busy || !!error} onClick={ready}>Ready</Button>}
         <Unavailable>Offer rematch</Unavailable>
       </div>
@@ -99,7 +97,7 @@ export function FriendRoom({ room, status, invitation, formatName, deckName, bus
         <Button disabled={busy} onClick={cancel}>Cancel</Button>
         <Button kind="primary" disabled={busy || !!error} onClick={apply}>Apply settings</Button>
       </div> : <div className="friend-deck">
-        <span className="friend-sleeve"><BrandMark /></span>
+        <DeckMark pack={pack} deck={status?.own_deck ?? deckId} />
         <div><span className="gym-sub">Your deck</span><strong>{deckName}</strong></div>
         <Button disabled={!status || busy || !!error || started || !!mismatch} onClick={edit}>Change deck</Button>
       </div>}

@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { FAKE_PACK, FakeClient, type PackSource, type RoomDeck, type RoomStatus } from "@tcggym/engine-client";
 import { describe, expect, it, vi } from "vitest";
 import { enterTestGame, renderApp } from "../test/helpers.tsx";
-import { clockSettings, formatGroups } from "./play/PlayFlow.tsx";
+import { formatGroups } from "../lib/formats.ts";
+import { clockSettings } from "./play/PlayFlow.tsx";
+
+const eligible = { public_id: "test-player", accepted: true, online: true, blocked: false, invited: false, community_stats: false, one_piece: true };
 
 class Dated extends FakeClient {
   override async loadPack(source: PackSource) {
@@ -107,10 +110,10 @@ describe("play flow", () => {
     await waitFor(() => expect(app.services.game.getState().handover ?? app.services.game.getState().snapshot).toBeTruthy());
   });
 
-  it("opens Play a friend as a popup that closes on a click outside, and keeps Bounty and Quick match as Coming soon", async () => {
+  it("opens Play a friend as a popup that closes on a click outside, and keeps the public queue disabled", async () => {
     renderApp({ client: new Dated() });
     await enterTestGame();
-    expect(screen.getAllByText("Coming soon").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole("button", { name: /Find a player.*Coming soon/ })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: /^Play a friend/ }));
     const dialog = await screen.findByRole("dialog", { name: "Play a friend" });
     expect(within(dialog).getByRole("button", { name: /Online room/ })).toHaveAttribute("aria-disabled", "true");
@@ -143,7 +146,7 @@ describe("joining a room in another format", () => {
     const client = Object.assign(new ExtraRoom(), { readyRoom: vi.fn() });
     const app = renderApp({ client });
     await enterTestGame();
-    app.services.account.setState({ status: { signed_in: true } as never });
+    app.services.account.setState({ status: eligible });
     await act(() => app.router.navigate({ to: "/play/$mode", params: { mode: "friend-online" } as never }));
     await userEvent.click(await screen.findByRole("button", { name: /^Standard/ }));
     await waitFor(() => expect(deckButton("Moss")).not.toHaveAttribute("aria-disabled"));
@@ -166,7 +169,7 @@ describe("joining a room in another format", () => {
 });
 
 describe("play flow pieces", () => {
-  it("maps the clock: Official is the Championship timer, Untimed is off", () => {
+  it("maps the clock: 30 minutes uses the championship preset, Untimed is off", () => {
     expect(clockSettings("championship")).toMatchObject({ mode: "tournament", roundMinutes: 30 });
     expect(clockSettings("off")).toMatchObject({ mode: "off" });
   });

@@ -1,7 +1,10 @@
-# TCGgym 0.3.5
+# TCGgym 0.3.6
 
-- Play a series with a friend or an app. Keep the score, change decks between games and revisit your head-to-head history.
-- Choose a deck recommended by an app, request your own list or let the app choose. See your place in the queue while you wait.
+- Choose **Add a game** on Home to install Unofficial One Piece TCG. Gin Rummy comes with the app. Your existing decks and match history stay on this computer.
+- Find community opponents under **More ways to play**. Add one to Play to find it again on your other devices when signed in.
+- Browse online and offline replays together. Inspect revealed cards in the match log and jump to a move within a turn during rewind.
+- Play a series with a friend or a community opponent. Keep the score, change decks between games and revisit your head-to-head history.
+- When supported, choose a deck for your opponent or let them choose.
 - In supported matches, preview an earlier move and ask your opponent to rewind. Both players share the limit you choose for the game.
 - Find the main game controls at the bottom of the table. The turn indicator stays at the top. Choose your preferred match log and preview layout in Game settings.
 - In One Piece, click either trash pile to see every card, top card first. Double DON!! payment choices now preserve pending effects.
@@ -9,8 +12,8 @@
 - Each game remembers its own table and card settings. Existing choices serve as defaults.
 - Saved games and card lists stay with their game. Games can declare support for online rooms. Beta formats have separate rooms and records.
 - Open **Game settings** in One Piece to change card pictures, table options and Beta rules. Your saved choices carry over.
-- The first time you start a named app, you can read and accept the maker's terms before TCGgym sends the invitation. If the terms link changes, TCGgym asks again.
-- During the game, TCGgym never shares anything an opponent isn't allowed to see. The complete game is shared with the app only when it ends. Games between people stay separate.
+- The first time you play a community opponent, you can read and accept the maker's terms before TCGgym sends the invitation. If the terms link changes, TCGgym asks again.
+- During the game, TCGgym never shares anything an opponent isn't allowed to see. The complete game is shared with the community opponent only when it ends. Games between people stay separate.
 
 ## TCGgym 0.3.3
 

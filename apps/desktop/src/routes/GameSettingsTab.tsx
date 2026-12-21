@@ -180,6 +180,7 @@ function GameSettings({ pack }: { pack: PackInfo }) {
           <h2>{page}</h2>
           {page === "Rules & formats" && <GameUpdateCheck pack={pack} />}
         </div>}
+        {included && platform.art?.cardData && page !== "Rules & formats" && <CardListNote missingOnly />}
         {page === "General" && <>
           {table && <TableSettings onePiece={onePiece} shared={usesSharedPlaymat(pack)} />}
           {clock && <>

@@ -18,6 +18,11 @@ import { createAccountStore, type AccountState } from "../stores/account.ts";
  * command), so these return the picked path only for showing and sending back.
  */
 export interface Platform {
+  setSessionActive?(active: boolean): Promise<void>;
+  watchDeckLinks?(receive: (list: string) => void): Promise<void>;
+  gameInstallStatus?(): Promise<"absent" | "installed" | "restore">;
+  installGame?(): Promise<void>;
+  removeGame?(): Promise<void>;
   account?: import("../components/AccountCard.tsx").Account;
   /** Which new sign-ins the account service accepts. Absent or failing: show both. */
   accountMethods?: import("../components/AccountCard.tsx").SignInMethods;
@@ -28,6 +33,7 @@ export interface Platform {
   openLink?(url: string): Promise<void>;
   openProgramLink?(program: string, url: string): Promise<void>;
   /** The Apps list from tcggym.org. Rejects when offline: show only what comes with the app. */
+  playShortcuts?(owner: string, edit?: { listing: string; added: boolean }): Promise<string[]>;
   appsDirectory?(): Promise<import("../lib/links.ts").AppListing[]>;
   /** Tests can supply a platform without native integrations. */
   native: boolean;
@@ -48,7 +54,7 @@ export interface Services {
   replay: StoreApi<ReplayState>;
   updates: StoreApi<UpdatesState>;
   art: StoreApi<ArtState>;
-  /** Who is signed in. `platform.account` is wrapped so every answer updates it. */
+  /** Who is signed in. `platform.account` updates it on status and session changes. */
   account: StoreApi<AccountState>;
 }
 
@@ -66,9 +72,15 @@ export function createServices(client: EngineClient, native: Platform, opts: { p
     return st.cardAnimations ? ANIM_MS[st.animSpeed] : 0;
   }, profile, () => settings.getState().timer, () => settings.getState().allowUndo, settings.getState().selectPack);
   const updates = createUpdatesStore(platform.updater, () => settings.getState().updateServer, () => settings.getState().autoCheckUpdates);
+  let warned = false;
   const syncRoom = () => {
     const { lobby, connecting, restoring } = room.getState();
     const active = (!!lobby && !lobby.ended) || connecting || restoring || onlineTable(game.getState());
+    const warn = (!!lobby && !lobby.ended && !lobby.onDevice) || onlineTable(game.getState());
+    if (warn !== warned) {
+      warned = warn;
+      void platform.setSessionActive?.(warn).catch(() => { warned = !warn; });
+    }
     if (active !== updates.getState().roomActive) updates.setState({ roomActive: active });
   };
   room.subscribe(syncRoom);
@@ -87,6 +99,7 @@ export function createServices(client: EngineClient, native: Platform, opts: { p
   // A different account on this computer must never inherit the previous seat.
   account.store.subscribe((next, previous) => {
     if (!previous.status?.public_id || previous.status.public_id === next.status?.public_id) return;
+    replay.getState().accountChanged();
     const lobby = room.getState().lobby;
     if (lobby && !lobby.onDevice) {
       room.getState().clear(lobby.admission.game_id);

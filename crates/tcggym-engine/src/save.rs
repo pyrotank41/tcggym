@@ -21,6 +21,37 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+/// A result-only review, separate from live observations and resumable saves.
+/// Pile order is preserved. The original list is sorted independently.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalZones {
+    pub hand: Vec<String>,
+    pub life: Vec<String>,
+    pub deck: Vec<String>,
+    pub deck_list: Vec<String>,
+}
+
+impl FinalZones {
+    /// Call only once the match is irrevocably finished, including concessions.
+    pub fn from_finished(state: &State) -> Vec<Self> {
+        let game = state.game();
+        let rules = &game.ruleset;
+        state.save().players.iter().enumerate().map(|(seat, player)| {
+            let ids = |zone: usize| player.zones[zone].iter().map(|card| card.card.clone()).collect();
+            let recipe = &game.decks[state.deck_ids[seat]];
+            let mut deck_list: Vec<_> = recipe.cards.iter().map(|&i| game.cards[i].id.clone()).collect();
+            deck_list.sort_unstable();
+            Self {
+                hand: ids(rules.roles.hand),
+                life: rules.damage_zone.map(ids).unwrap_or_default(),
+                deck: ids(rules.roles.library),
+                deck_list,
+            }
+        }).collect()
+    }
+}
+
 pub const SAVE_FORMAT: u32 = 4;
 /// Largest save text accepted (16 MiB).
 pub const MAX_SAVE_BYTES: usize = 16 * 1024 * 1024;

@@ -61,7 +61,9 @@ test('assemble a signed universal feed and reject stale versions, changed bytes 
   assert.notEqual(run('verify').status, 0)
   // The app keeps its TCGgym name and the identifier its saved data lives under.
   assert.equal(run('check').status, 0)
-  for (const change of [{ productName: 'tcggym' }, { identifier: 'org.tcggym.app' }, { mainBinaryName: 'TCGgym' }]) {
+  for (const change of [{ productName: 'tcggym' }, { identifier: 'org.tcggym.app' }, { mainBinaryName: 'TCGgym' },
+    { bundle: { ...config.bundle, resources: ['onepiece.tar'] } },
+    { bundle: { ...config.bundle, externalBin: ['game-loader'] } }]) {
     writeFileSync(join(dir, conf), JSON.stringify({ ...config, ...change }))
     assert.notEqual(run('check').status, 0, JSON.stringify(change))
   }

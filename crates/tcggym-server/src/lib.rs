@@ -11,6 +11,8 @@ pub mod download;
 mod session;
 pub use session::*;
 #[cfg(feature = "host")]
+pub mod events;
+#[cfg(feature = "host")]
 pub mod host;
 mod record;
 pub use record::{PostGameRecord, RecordReplay, RecordedCommand, for_format};
@@ -26,6 +28,25 @@ pub const HOSTED_ADDRESS: &str = "https://tcggym-rooms.fly.dev";
 pub const BETA_ADDRESS: &str = "https://tcggym-rooms-beta.fly.dev";
 const PATH: &str = "/rooms/v2";
 const PROTOCOL: u8 = 2;
+const FINAL_ZONES_HEADER: &str = "x-tcggym-final-zones";
+
+// Older v2 clients reject unknown Position fields. HTTP requests opt in
+// independently, including when the two seats use different releases.
+#[cfg(feature = "host")]
+tokio::task_local! { static ORDERED_REVIEW: bool; }
+
+#[cfg(feature = "host")]
+fn ordered_review() -> bool {
+    ORDERED_REVIEW.try_with(|enabled| *enabled).unwrap_or(true)
+}
+
+fn omit_final_zones(zones: &Option<Vec<tcggym_engine::save::FinalZones>>) -> bool {
+    #[cfg(feature = "host")]
+    if !ordered_review() {
+        return true;
+    }
+    zones.is_none()
+}
 pub const UNSUPPORTED_GAME: &str =
     "This game doesn't support online rooms yet. You can play it on this computer.";
 pub const SESSION_UNSUPPORTED: &str = "Both players need to update TCGgym for sessions";
@@ -461,6 +482,9 @@ pub struct RewindView {
     pub revision: u64,
     /// Distinct positions previously delivered to this seat on the current branch.
     pub timeline: Vec<u64>,
+    /// First selectable revision for each turn, filtered to this seat's stream.
+    #[serde(default)]
+    pub turn_starts: Vec<u64>,
     pub pending: Option<RewindPrompt>,
     pub remaining: Option<u8>,
     pub cooldown_ms: u64,
@@ -562,7 +586,7 @@ pub struct Timeout {
 }
 
 /// The engine identity each app version sends to online rooms: (app, without resource variants,
-/// with resource variants). 0.2.0 to 0.3.5 play games without resource variants exactly like the
+/// with resource variants). 0.2.0 to 0.3.6 play games without resource variants exactly like the
 /// 0.1.40 referee (same moves, views and record hashes), so they keep its identity, including
 /// recovery. Games with resource variants (beta formats such as Double DON!!) play the same from
 /// 0.2.3 on, so later versions keep the 0.2.3 identity and meet 0.2.3 players and the beta referee.
@@ -583,6 +607,7 @@ const WIRE_ENGINES: &[(&str, &str, &str)] = &[
     ("0.3.3", "0.1.40", "0.2.3"),
     ("0.3.4", "0.1.40", "0.2.3"),
     ("0.3.5", "0.1.40", "0.2.3"),
+    ("0.3.6", "0.1.40", "0.2.3"),
 ];
 
 fn wire_engine(version: &str, resource_variants: bool) -> &str {
@@ -693,6 +718,9 @@ pub struct Position {
     pub observation: Observation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_game_reveal: Option<PostGameReveal>,
+    /// Both seats, only at the end of an authorized game. Absent on older referees.
+    #[serde(default, skip_serializing_if = "omit_final_zones")]
+    pub final_zones: Option<Vec<tcggym_engine::save::FinalZones>>,
     /// Public turn records, accumulated so a polling client can miss frames.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reveals: Vec<(usize, String)>,
@@ -765,6 +793,8 @@ pub struct Seat {
     targeted: bool,
     manifest: Manifest,
     next: AtomicU64,
+    #[cfg(feature = "host")]
+    events: std::sync::OnceLock<events::RoomEvents>,
 }
 
 // Client-side only. The desktop keeps this capability in the OS credential store.
@@ -779,11 +809,16 @@ pub struct SeatCredential {
 }
 
 impl Seat {
-    pub fn credential(&self) -> Result<SeatCredential, String> {
+    fn hosted_channel(&self) -> Result<bool, String> {
         let beta = self.endpoint == format!("{BETA_ADDRESS}{PATH}");
         if !beta && self.endpoint != format!("{HOSTED_ADDRESS}{PATH}") {
             return Err(BAD.into());
         }
+        Ok(beta)
+    }
+
+    pub fn credential(&self) -> Result<SeatCredential, String> {
+        let beta = self.hosted_channel()?;
         Ok(SeatCredential {
             admission: Admission {
                 key: self.admission.key.clone(),
@@ -815,6 +850,8 @@ impl Seat {
             targeted: saved.targeted,
             manifest: saved.manifest,
             next: AtomicU64::new(saved.next),
+            #[cfg(feature = "host")]
+            events: Default::default(),
         })
     }
 
@@ -1034,6 +1071,8 @@ impl Seat {
             targeted,
             manifest,
             next: AtomicU64::new(1),
+            #[cfg(feature = "host")]
+            events: Default::default(),
         })
     }
 
@@ -1168,6 +1207,8 @@ impl Seat {
             targeted: false,
             manifest: self.manifest.clone(),
             next: AtomicU64::new(1),
+            #[cfg(feature = "host")]
+            events: Default::default(),
         })
     }
 
@@ -1186,6 +1227,7 @@ impl Seat {
             || pos.observation.ruleset_version != self.manifest.rules_version
             || pos.observation.view.viewer != self.number()
             || (pos.post_game_reveal.is_some() && !pos.finished())
+            || (pos.final_zones.is_some() && (!pos.finished() || pos.post_game_reveal.is_none()))
         {
             return Err(BAD.into());
         }
@@ -1216,6 +1258,8 @@ impl Seat {
             },
         )
         .await?;
+        #[cfg(feature = "host")]
+        self.events.take();
         Ok(())
     }
 
@@ -1360,6 +1404,7 @@ async fn with_access<T: serde::de::DeserializeOwned>(
     }
     let mut response = post
         .header("Content-Type", "application/json")
+        .header(FINAL_ZONES_HEADER, "1")
         .body(body)
         .send()
         .await
@@ -1410,7 +1455,7 @@ mod endpoint_tests {
         );
         for app in [
             "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.3.0", "0.3.1", "0.3.2", "0.3.3",
-            "0.3.4", "0.3.5",
+            "0.3.4", "0.3.5", "0.3.6",
         ] {
             assert_eq!(wire_engine(app, false), "0.1.40");
         }
@@ -1425,7 +1470,7 @@ mod endpoint_tests {
         assert_eq!(wire_engine("0.3.2", true), "0.2.3");
         assert_eq!(wire_engine("0.3.3", true), "0.2.3");
         assert_eq!(wire_engine("0.3.4", true), "0.2.3");
-        assert_eq!(wire_engine("0.3.5", true), "0.2.3");
+        assert_eq!(wire_engine("0.3.6", true), "0.2.3");
         assert_eq!(wire_engine("9.9.9", false), "9.9.9");
         assert_eq!(wire_engine("9.9.9", true), "9.9.9");
     }
@@ -1439,12 +1484,15 @@ mod endpoint_tests {
                 "targeted":true,"beta":beta,"next":42
             });
             let seat = Seat::from_credential(serde_json::from_value(saved).unwrap()).unwrap();
-            let restored = Seat::from_credential(seat.credential().unwrap()).unwrap();
+            let mut restored = Seat::from_credential(seat.credential().unwrap()).unwrap();
             assert_eq!(restored.code(), seat.code());
             assert_eq!(restored.number(), 1);
             assert_eq!(restored.manifest, seat.manifest);
             assert_eq!(restored.endpoint, seat.endpoint);
             assert_eq!(restored.endpoint.starts_with(BETA_ADDRESS), beta);
+            assert_eq!(restored.hosted_channel(), Ok(beta));
+            restored.endpoint = connection("127.0.0.1:8787").unwrap().1;
+            assert!(restored.hosted_channel().is_err());
             assert!(restored.targeted);
             assert!(restored.next.load(Ordering::Relaxed) > 42);
         }

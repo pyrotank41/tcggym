@@ -16,11 +16,11 @@ export function PictureUpdates({ idle, lobby }: { idle: boolean; lobby: boolean 
   const pending = useArt(s => s.pendingPictures);
   const installed = useArt(s => s.pictureVersion);
   const signedIn = useAccount(s => !s.signInOpen && cardAccess(s.status) === "ready");
-  // Activation can be refused if a native room opened before the route changed.
-  // Retry on the next idle transition, never on the transfer's own busy flag.
+  // Automatic downloads still start while idle. A verified image reader can
+  // be swapped immediately, even if a session started during the transfer.
   useEffect(() => {
-    if (idle && pending) void art.getState().activatePictures();
-  }, [art, idle, pending]);
+    if (pending) void art.getState().activatePictures();
+  }, [art, pending]);
 
   const game = includedGames.find(g => g.feed && g.id === offer?.packId);
   if (!game || !offer || !signedIn || !platform.art?.pictures || pending || installed === null ||

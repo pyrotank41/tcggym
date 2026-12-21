@@ -64,6 +64,26 @@ export function Banner({
   );
 }
 
+export function TurnGuidance({ view, pack, pending = [], ending = false, canAct = false }: {
+  view: View; pack: PackInfo; pending?: PendingObs[]; ending?: boolean; canAct?: boolean;
+}) {
+  const panel = pack.game === "onepiece";
+  const step = stepText(pack, pending) ?? (ending ? "End of turn: effects are resolving" : null);
+  const actions = panel && canAct && !view.prompt && !step ? [
+    view.legal_choices.some(choice => choice.type === "play") && "Play a card",
+    view.legal_choices.some(choice => choice.type === "attach") && "Attach DON!!",
+    view.legal_choices.some(choice => choice.type === "attack") && "Attack",
+  ].filter(Boolean) : [];
+  return <>
+    {actions.length > 0 && <p className="turn-actions">{actions.join(" · ")}</p>}
+      {step && (
+        <span role="status" title={step} aria-label={ending && !pending.some((p) => p.kind === "battle" || p.kind === "window") ? "Turn step" : "Battle step"} className="rounded-full border border-accent bg-accent-soft px-2 text-xs font-semibold">
+          {step}
+        </span>
+      )}
+  </>;
+}
+
 export function TurnLine({ view, pack, status, replay = false, over = false, pending = [], ending = false, canAct = false }: { view: View; pack: PackInfo; status: string; pending?: PendingObs[]; ending?: boolean; canAct?: boolean; replay?: boolean; over?: boolean }) {
   const showPhase = useSettings((s) => s.showPhaseInTurn);
   const timed = !replay && pack.life_tiebreaks && view.players.length === 2;
@@ -74,14 +94,8 @@ export function TurnLine({ view, pack, status, replay = false, over = false, pen
   </header>;
   const mine = view.active === view.viewer;
   const who = replay ? `Player ${view.active + 1}’s turn` : mine ? "Your turn" : view.players.length === 2 ? "Opponent's turn" : `Seat ${view.active}'s turn`;
-  const step = stepText(pack, pending) ?? (ending ? "End of turn: effects are resolving" : null);
   const text = ["Turn " + view.turn, who, ...(showPhase ? [`${view.phase} phase`] : [])].join(" · ");
   const panel = pack.game === "onepiece";
-  const actions = panel && canAct && !view.prompt && !step ? [
-    view.legal_choices.some(choice => choice.type === "play") && "Play a card",
-    view.legal_choices.some(choice => choice.type === "attach") && "Attach DON!!",
-    view.legal_choices.some(choice => choice.type === "attack") && "Attack",
-  ].filter(Boolean) : [];
   return (
     <header className={panel ? "turn-panel" : "turn-line"} aria-label="Turn and phase">
       {panel ? <>
@@ -90,14 +104,9 @@ export function TurnLine({ view, pack, status, replay = false, over = false, pen
         {showPhase && <ol aria-label="Phases">{pack.phases.map(phase => (
           <li key={phase} aria-current={phase === view.phase ? "step" : undefined}>{phase}</li>
         ))}</ol>}
-        {actions.length > 0 && <p className="turn-actions">{actions.join(" · ")}</p>}
       </> : <span className="font-semibold" data-turn-text="" title={text}>{text}</span>}
       {!panel && timed && <MatchTimer turn={view.turn} />}
-      {step && (
-        <span role="status" title={step} aria-label={ending && !pending.some((p) => p.kind === "battle" || p.kind === "window") ? "Turn step" : "Battle step"} className="rounded-full border border-accent bg-accent-soft px-2 text-xs font-semibold">
-          {step}
-        </span>
-      )}
+      <TurnGuidance view={view} pack={pack} pending={pending} ending={ending} canAct={canAct} />
       {status && status !== "Your move" && (
         <span className="text-xs text-muted" role="status" aria-live="polite">
           {status}

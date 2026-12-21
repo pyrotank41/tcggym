@@ -84,7 +84,7 @@ export async function openPlayMode(mode: TestMode) {
     await userEvent.click(await screen.findByRole("button", { name: /^Play a friend/ }));
     await userEvent.click(await screen.findByRole("button", { name: /^On this computer/ }));
   } else {
-    await userEvent.click(await screen.findByRole("button", { name: mode === "solo" ? /^Solo practice/ : /^Built-in opponent/ }));
+    await userEvent.click(await screen.findByRole("button", { name: mode === "solo" ? /^Play both sides/ : /^Play the computer/ }));
   }
   await screen.findByRole("region", { name: "Pick a format" });
 }

@@ -1,3 +1,4 @@
+import { SharedDeckImport } from "../components/SharedDeckImport.tsx";
 import { useEffect, useRef, useState } from "react";
 import { createHashHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, lazyRouteComponent, Link, Outlet, redirect, useNavigate, useRouterState, type RouterHistory } from "@tanstack/react-router";
 import { RoomHost } from "../components/RoomPresence.tsx";
@@ -80,6 +81,54 @@ function RestoreMatch({ done }: { done: () => void }) {
   </main>;
 }
 
+/** Leave the board visible in the game store while browsing its hub. */
+function TableNavigation() {
+  const table = useGame(s => s.pack);
+  const installed = useVisiblePack();
+  const name = table ? displayName(table) : installed ? displayName(installed) : "Game";
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: Event) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("focusin", dismiss, true);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("focusin", dismiss, true);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [open]);
+
+  return <div className="table-nav" ref={root}>
+    <button type="button" ref={trigger} aria-expanded={open} aria-label={name + " menu"}
+      onClick={() => setOpen(!open)}>
+      <span>{name}</span>
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      </svg>
+    </button>
+    {open && <nav aria-label="Game menu" onClick={() => setOpen(false)}>
+      <Link to="/hub" search={{}}>{name} home</Link>
+      <Link to="/hub" search={{ tab: "settings" }}>Game settings</Link>
+      <Link to="/hub" search={{ tab: "replays" }}>Replays</Link>
+      <Link to="/" className="table-library">TCGgym home</Link>
+      <Link to="/settings">App settings</Link>
+    </nav>}
+  </div>;
+}
+
 function Shell() {
   const { platform, updates, settings, client, library } = useServices();
   const [restoring, setRestoring] = useState(() => !!(client.saveRecovery && interrupted()));
@@ -127,7 +176,15 @@ function Shell() {
         updates.setState({ gameNotice: "Could not load the game update. Reopen the game from Home." }));
     } else library.setState(s => ({ gameRevision: s.gameRevision + 1 }));
   }, [library, updates, pendingGameRefresh, atHub, gameSettings, lobby, safe]);
-  useEffect(() => { if (main.current) main.current.scrollTop = 0; }, [pathname, tab]);
+  const previousPage = useRef(pathname);
+  const profileScroll = useRef(0);
+  useEffect(() => {
+    if (main.current) {
+      if (pathname === "/profile" && previousPage.current !== "/profile") profileScroll.current = main.current.scrollTop;
+      main.current.scrollTop = previousPage.current === "/profile" ? profileScroll.current : 0;
+    }
+    previousPage.current = pathname;
+  }, [pathname, tab]);
   useEffect(() => {
     void updates.getState().startupCheck(pathname !== "/settings" && settings.getState().autoCheckUpdates);
   }, [updates, settings, pathname]);
@@ -160,19 +217,7 @@ function Shell() {
     updates.setState({ restartRequested: true });
     void updates.getState().download();
   };
-  const link = "room-link";
-  const menu = useRef<HTMLDetailsElement>(null);
   if (restoring) return <RestoreMatch done={() => setRestoring(false)} />;
-  const closeMenu = () => { if (menu.current) menu.current.open = false; };
-  // The compact menu on a small touch screen's table, where the top bar is hidden.
-  const links = (
-    <>
-      <Link to="/" className={link} onClick={closeMenu}>Home</Link>
-      <Link to="/hub" className={link} onClick={closeMenu}>Game page</Link>
-      <Link to="/hub" search={{ tab: "replays" }} className={link} onClick={closeMenu}>Replays</Link>
-      <Link to="/settings" className={link} onClick={closeMenu}>Settings</Link>
-    </>
-  );
   return (
     <>
     {status === "applying" && <div className="update-screen" role="status">Updating TCGgym…</div>}
@@ -182,19 +227,17 @@ function Shell() {
       </a>
       {!hideNav && <>
         <TopBar>
+          {pathname === "/game" && <TableNavigation />}
           {isGamePage(pathname) && <GameBar name={pack ? displayName(pack) : "Game"} unofficial={pack?.unofficial} decks={!pack?.family}
             tab={pathname === "/hub" ? availableTab(tab, !!pack?.family) : "play"} />}
         </TopBar>
-        {pathname === "/game" && <details ref={menu} className="compact-game-nav">
-          <summary>Menu</summary>
-          <nav aria-label="Game menu">{links}</nav>
-        </details>}
       </>}
       <div ref={main} id="main" className={`min-h-0 flex-1 ${hideNav ? "overflow-hidden" : "overflow-y-auto"}`}>
         {lobby && safe && (gameNotice || updated) && <div className="library-notices">
           {gameNotice && <button className="update-notice" onClick={() => updates.setState({ gameNotice: null })}>{gameNotice} ×</button>}
           {updated && <span role="status" className="update-notice">Updated to {updated}</span>}
         </div>}
+        <SharedDeckImport ready={safe && (lobby || (pathname === "/hub" && tab === "decks"))} />
         <Outlet />
         <RoomHost />
       </div>
@@ -241,6 +284,7 @@ const toTab = (path: string, tab: HubTab) => createRoute({
 });
 const routeTree = root.addChildren([
   createRoute({ getParentRoute: () => root, path: "/", component: Home }),
+  createRoute({ getParentRoute: () => root, path: "/games", component: () => <Home showDirectory /> }),
   createRoute({ getParentRoute: () => root, path: "/room", component: () => null }),
   createRoute({ getParentRoute: () => root, path: "/welcome", component: Welcome }),
   createRoute({ getParentRoute: () => root, path: "/profile", component: Profile }),

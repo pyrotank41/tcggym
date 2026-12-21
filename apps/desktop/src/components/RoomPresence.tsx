@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { nextRoomRead, type SeatUpdate } from "../lib/roomUpdates.ts";
 import { copyText } from "../lib/clipboard.ts";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useAccount, useGame, useRoom, useServices } from "../app/context.tsx";
@@ -20,6 +21,8 @@ function useRoomPhase() {
     const { status } = lobby;
     if (failed || status?.clock.paused || status?.peer_away) return "Reconnecting";
     if (status?.started) return "Playing";
+    if (status?.invite_status?.state === "declined") return status.invite_status.reason === "unavailable" ? "Unavailable" : "Declined";
+    if (status?.invite_status?.state === "queued") return "Queued";
     if (status?.session_id) return "Waiting";
     if (status?.joined.every(Boolean)) return "Waiting to start";
     return lobby.opponent || lobby.programCode || lobby.onDevice ? "Waiting for app" : "Waiting for friend";
@@ -227,7 +230,7 @@ export function RoomConflict({ local }: { local: boolean }) {
   </Sheet>;
 }
 
-// Keep contact while browsing. Use the same poll rate on and off the table.
+// Keep the same live seat while browsing.
 export function RoomHost() {
   const { client, room, game, account } = useServices();
   const user = useAccount(s => s.status?.public_id);
@@ -241,16 +244,20 @@ export function RoomHost() {
   useEffect(() => {
     if (active === null) return;
     let stopped = false;
-    const poll = async () => {
+    const poll = async (update?: SeatUpdate) => {
       const { snapshot, error } = game.getState();
       if (snapshot?.online?.session_id && error && /connection|reach online play|having trouble|busy right now/i.test(error))
         await game.getState().reconnect();
-      else await game.getState().pollRoom();
-      if (!stopped) timer = setTimeout(poll, game.getState().error ? 4000 : every);
+      else await game.getState().pollRoom(update?.board);
+      if (!stopped) cancel = schedule();
     };
-    let timer = setTimeout(poll, every);
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [game, active, every]);
+    const schedule = () => {
+      const retry = !!game.getState().error;
+      return nextRoomRead(client, active, retry ? 4000 : every, poll, retry);
+    };
+    let cancel = schedule();
+    return () => { stopped = true; cancel(); };
+  }, [client, game, active, every]);
   useEffect(() => {
     if (!user) {
       attempted.current = undefined;
@@ -290,9 +297,6 @@ export function RoomHost() {
     if (atRoom && !lobby) void nav({ to: active === null ? "/hub" : "/game", replace: true });
   }, [atRoom, lobby, active, nav]);
   useEffect(() => {
-    if (path === "/game" && lobby?.between && !active) void nav({ to: "/room", replace: true });
-  }, [path, lobby?.between, active, nav]);
-  useEffect(() => {
     if (!lobby?.ended || atRoom || path === "/game" || path === "/replay") return;
     const id = lobby.admission.game_id;
     room.getState().clear(id);
@@ -301,7 +305,7 @@ export function RoomHost() {
   }, [atRoom, path, lobby?.ended, lobby?.admission.game_id, client, room, game]);
   if (!lobby) return null;
   return <div style={atRoom ? undefined : { display: "none" }} className="game-page">
-    <main className="game-page-body play-body">
+    <main className="game-page-body play-body" data-tab="play">
       <section className="play-flow" data-mode="friend-online">
         {lobby.between ? <SessionRoom key={lobby.admission.game_id} lobby={lobby} visible={atRoom} /> :
         <OnlineRoom key={lobby.admission.game_id} resumed={lobby} background={!atRoom} pack={lobby.pack}

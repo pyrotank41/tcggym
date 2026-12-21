@@ -618,6 +618,38 @@ it.each([false, true])("turns the opposing hand face up only on finished boards 
   expect(within(screen.getByRole("region", { name: "Opponent hand" })).getAllByRole("img", { name: /Face-down/ })).toHaveLength(3);
 });
 
+it("opens online Life and the original deck list only for the finished opponent", async () => {
+  const view = await position([]);
+  const foe = view.players[1]!;
+  foe.zones.push({ name: "life", count: 2, cards: null });
+  const reveal = { hand: ["F-001"], life: ["F-001", "F-002"], deck: ["F-002", "F-001"] };
+  const base = { pack: { ...pack, game: "onepiece", damage_zone: "life" }, view, sharedPlaymat: true };
+  for (const mode of ["live", "rewind", "replay", "finished"] as const) {
+    const hidden = renderWith(<Table {...base} mode={mode} opponentReveal={mode === "finished" ? undefined : reveal} />);
+    expect(hidden.container.querySelector(".review-deck-list, [data-review-id]")).toBeNull();
+    hidden.unmount();
+  }
+  const show = vi.fn(function(this: HTMLDialogElement) { this.open = true; });
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: show });
+  try {
+    for (const zone of ["life", "deck"]) {
+      const board = renderWith(<Table {...base} mode="finished" opponentReveal={reveal} />);
+      expect(board.container.querySelector('[data-zone-box="0:deck"] button.review-deck-list')).toBeNull();
+      expect(board.container.querySelector('[data-zone-box="1:deck"] [data-review-id]')).toBeNull();
+      const life = board.container.querySelectorAll('[data-zone-box="1:life"] [data-review-id]');
+      expect(life).toHaveLength(2);
+      await userEvent.click(zone === "life" ? life[1]!.querySelector("button")! :
+        screen.getByRole("button", { name: "View opponent’s deck list" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Opponent’s cards" }));
+      expect(dialog.getByRole("button", { name: zone === "life" ? /Life.*2/ : /Deck list.*2/ })).toHaveAttribute("aria-pressed", "true");
+      expect(dialog.queryByText("Top card first")).toBeNull();
+      board.unmount();
+    }
+  } finally {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  }
+});
+
 it("pads only the perimeter and preserves the space between opposing rows", () => {
   const desktop = sharedPlaymatGeometry(1420, 830);
   const edge = (desktop.matW - desktop.halfW) / 2;

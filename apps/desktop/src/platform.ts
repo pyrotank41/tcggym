@@ -41,10 +41,10 @@ export const nativeArt: ArtTools = {
   sources: (pack, folder, edit) => invoke("picture_sources", { pack, folder, edit }),
   noticeVersion: () => invoke("picture_notice"),
   library: (pack, folder) => invoke<LibraryInfo>("library_status", { pack, folder }),
-  transfer: (action, pack, folder, link, progress, replace) => {
+  transfer: (action, pack, folder, link, progress, replace, rememberLink, sourceName) => {
     const onProgress = new Channel<Transfer>();
     onProgress.onmessage = progress;
-    return invoke<number | null>("card_package", { action, pack, folder, link, replace: replace ?? null, onProgress });
+    return invoke<number | null>("card_package", { action, pack, folder, link, sourceName: sourceName ?? null, rememberLink: !!rememberLink, replace: replace ?? null, onProgress });
   },
   status: (packId, folder) => invoke<{ total: number; present: number }>("art_status", { packId, folder }),
   start: (packId, folder, again, onProgress) => {
@@ -60,6 +60,15 @@ export const nativeArt: ArtTools = {
 export async function nativePlatform(): Promise<Platform> {
   return {
     native: true,
+    setSessionActive: active => invoke("set_session_active", { active }),
+    watchDeckLinks: async receive => {
+      const listener = new Channel<string>();
+      listener.onmessage = receive;
+      await invoke("watch_deck_links", { listener });
+    },
+    gameInstallStatus: () => invoke("game_install_status"),
+    installGame: () => invoke("install_game"),
+    removeGame: () => invoke("remove_game"),
     account: (action) => invoke("account", { action }),
     accountMethods: () => invoke("account_methods"),
     pickFolder: (title, purpose) => invoke<string | null>("pick_folder", { title, purpose }),
@@ -67,6 +76,7 @@ export async function nativePlatform(): Promise<Platform> {
     pickReplaySavePath: (defaultName) => invoke<string | null>("pick_replay_save_path", { defaultName }),
     openProgramLink: (program, url) => invoke<void>("open_program_link", { program, url }),
     openLink: (url) => invoke<void>("open_link", { url }),
+    playShortcuts: (owner, edit) => invoke("play_shortcuts", { owner, edit: edit ?? null }),
     appsDirectory: () => invoke("apps_directory"),
     updater: nativeUpdater,
     art: nativeArt,

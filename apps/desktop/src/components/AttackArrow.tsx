@@ -66,9 +66,9 @@ function describe(view: View, pack: PackInfo, battle: Battle) {
  * pointer (it never takes a click, drag or hover). The boxes are measured from the page like the card animations do, so it lands
  * on the real places, whichever half they are in. It follows the cards while they move, and glides when the target changes.
  */
-export function useAttackArrow({ view, pack, pending }: { view: View; pack: PackInfo; pending: readonly PendingObs[] | undefined }): ReactNode {
+export function useAttackArrow({ still = false, view, pack, pending }: { still?: boolean; view: View; pack: PackInfo; pending: readonly PendingObs[] | undefined }): ReactNode {
   const on = useSettings((s) => s.showAttackArrow);
-  const animations = useSettings((s) => s.cardAnimations);
+  const animations = useSettings((s) => s.cardAnimations) && !still;
   const speed = useSettings((s) => s.animSpeed);
   const battle = on ? currentBattle(pending) : null;
   const [geo, setGeo] = useState<(ArrowGeometry & { target: Rect }) | null>(null);

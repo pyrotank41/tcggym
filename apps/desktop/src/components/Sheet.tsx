@@ -26,7 +26,8 @@ export function Sheet({ title, onClose, children, actions, wide = false, classNa
     const first = panel.current?.querySelector<HTMLElement>(FOCUSABLE);
     (first ?? panel.current)?.focus();
     const key = (e: KeyboardEvent) => {
-      if (panel.current?.querySelector("dialog[open]")) return;
+      // When previewing a deck over setup, only the inner dialog owns Tab and Escape.
+      if (panel.current?.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close.current(); return; }
       if (e.key !== "Tab" || !panel.current) return;
       const items = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)];

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useAccount, useGame, useVisiblePack, useProfile, useServices } from "../app/context.tsx";
 import { isGamePage } from "../app/nav.ts";
@@ -8,6 +8,7 @@ import { ComingSoon } from "./ComingSoon.tsx";
 import { SignInSheet } from "./SignInSheet.tsx";
 import { RoomPill } from "./RoomPresence.tsx";
 import { onlineTable } from "../stores/room.ts";
+import "./match-shell.css";
 import { BrandMark } from "./BrandMark.tsx";
 
 export function Logo() {
@@ -45,9 +46,9 @@ export function BountyPill() {
 }
 
 /** A Sign in button that opens the sign-in popup (Discord, then the agreement). */
-export function SignInButton({ className, label = "Sign in" }: { className?: string; label?: string }) {
+export function SignInButton({ className, label = "Sign in", discord = false }: { className?: string; label?: string; discord?: boolean }) {
   const { account } = useServices();
-  return <button type="button" className={className} onClick={() => account.setState({ signInOpen: true })}>{label}</button>;
+  return <button type="button" className={className} onClick={() => account.setState({ signInOpen: discord ? "discord" : true })}>{discord ? "Sign in with Discord" : label}</button>;
 }
 
 /** Draws the sign-in popup when a Sign in button asked for it. Lives in the shell, so it outlasts the button. */
@@ -55,25 +56,63 @@ export function SignInHost() {
   const { account } = useServices();
   const open = useAccount((s) => s.signInOpen);
   const close = useCallback(() => account.setState({ signInOpen: false }), [account]);
-  return open ? <SignInSheet onClose={close} /> : null;
+  return open ? <SignInSheet startDiscord={open === "discord"} onClose={close} /> : null;
+}
+
+export function RetryAccount({ label, className }: { label: string; className: string }) {
+  const { platform } = useServices();
+  return <button type="button" className={className}
+    onClick={() => void platform.account?.({ type: "status" }).catch(() => {})}>{label}</button>;
 }
 
 /** Avatar and name (→ Profile), or the Guest card with Sign in. */
 export function UserCard() {
   const { platform, account } = useServices();
   const on = useAccountsOn();
+  const failed = useAccount((s) => s.checkFailed);
   const status = useAccount((s) => s.status);
   useEffect(() => {
     if (on && platform.account && account.getState().status === undefined) void platform.account({ type: "status" }).catch(() => {});
   }, [on, platform, account]);
-  if (on && status) {
-    const name = status.username?.trim() || "Signed in";
-    return <Link to="/profile" className="user-card" aria-label={`Profile: ${name}`}>
-      <span className="avatar" aria-hidden="true">{status.username?.trim() ? initials(name) : "•"}</span><b>{name}</b>
-    </Link>;
-  }
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const location = useRouterState({ select: s => s.location.href });
+  useEffect(() => { setOpen(false); }, [location]);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus(); }
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [open]);
+  const name = on && status ? status.username?.trim() || "Signed in" : "Guest";
   return <>
-    <Link to="/profile" className="user-card" aria-label="Profile: Guest"><span className="avatar guest" aria-hidden="true">?</span><b>Guest</b></Link>
+    <div className="account-dropdown" ref={root}>
+      <button type="button" ref={trigger} className="user-card" aria-label={`Profile: ${name}`}
+        aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className={`avatar${name === "Guest" ? " guest" : ""}`} aria-hidden="true">{name === "Guest" ? "?" : initials(name)}</span><b>{name}</b>
+      </button>
+      {open && <nav className="account-dropdown-panel" aria-label="Account">
+        <strong>{name}</strong>
+        <Link to="/profile" onClick={() => setOpen(false)}>Your profile</Link>
+        {on && status && <button type="button" onClick={() => {
+          setOpen(false); void platform.account?.({ type: "sign_out" }).catch(() => {});
+        }}>Sign out</button>}
+        {on && failed && <RetryAccount className="room-button" label="Try again" />}
+      </nav>}
+    </div>
+    {on && failed && <RetryAccount className="room-button sign-in-button" label="Retry account check" />}
     {on && status === null && <SignInButton className="room-button sign-in-button" />}
   </>;
 }
@@ -83,8 +122,9 @@ export function UserCard() {
  */
 export function TopBar({ children }: { children?: ReactNode }) {
   const pathname = useRouterState({ select: (st) => st.location.pathname });
-  const gameOpen = useGame((st) => !onlineTable(st) && (!!st.snapshot || !!st.handover));
-  return <nav aria-label="Main" className="main-nav top-bar flex items-center">
+  const gameOpen = useGame((st) => !onlineTable(st) && ((!!st.snapshot && st.snapshot.status !== "over") || !!st.handover));
+  return <div className="match-top-bar">
+    <nav aria-label="Main" className="main-nav top-bar flex items-center">
     <Logo />
     <span className="beta-chip">Beta</span>
     {pathname === "/" && <span className="home-notice">Unofficial; not affiliated with any card game publisher.</span>}
@@ -96,5 +136,5 @@ export function TopBar({ children }: { children?: ReactNode }) {
       <UserCard />
     </div>
     <SignInHost />
-  </nav>;
+  </nav></div>;
 }

@@ -116,6 +116,8 @@ impl Replay {
                     || o.decks.len() != 2
                     || o.view.players.iter().enumerate().any(|(i, p)| p.seat != i)
                     || (!replay.both_sides() && o.decks[1 - seat].is_some())
+                    || (pos.final_zones.is_some() && (!pos.finished()
+                        || (!replay.both_sides() && pos.post_game_reveal.is_none())))
                     || (pos.post_game_reveal.is_some() && (!pos.finished() || replay.both_sides()))
                 {
                     return Err(INVALID_FILE.into());
@@ -225,12 +227,25 @@ pub async fn history(
 
 pub async fn fetch(address: &str, access: &str, code: &str) -> Result<Vec<u8>, String> {
     let (client, url) = connection(address)?;
+    fetch_record(&client, &url, access, code).await
+}
+
+impl Seat {
+    /// Use the referee address and match code from this admission.
+    pub async fn download_finished(&self, access: &str) -> Result<Vec<u8>, String> {
+        // A local seat may predate sign-in. Never forward account access to it.
+        self.hosted_channel()?;
+        fetch_record(&self.client, &self.endpoint, access, self.code()).await
+    }
+}
+
+async fn fetch_record(client: &reqwest::Client, url: &str, access: &str, code: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     let mut size = None;
     loop {
         let part: Chunk = with_access(
-            &client,
-            &url,
+            client,
+            url,
             Request::Download {
                 code: code.to_owned(),
                 offset: bytes.len(),

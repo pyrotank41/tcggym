@@ -116,10 +116,10 @@ describe("FakeClient follows the engine-client contract", () => {
 
   it("pass and play names the seats and the handover says who plays", async () => {
     const c = new FakeClient();
-    const u = await c.startHub(hubReq("friend", { player_names: ["Fina", "Karan"] }));
-    expect(isHandover(u) && u.hub).toEqual({ match_id: "m-friend", mode: "friend", player_names: ["Fina", "Karan"] });
+    const u = await c.startHub(hubReq("friend", { player_names: ["Alex", "Karan"] }));
+    expect(isHandover(u) && u.hub).toEqual({ match_id: "m-friend", mode: "friend", player_names: ["Alex", "Karan"] });
     const s = await c.revealSeat(u.game_id);
-    expect(s.hub?.player_names).toEqual(["Fina", "Karan"]);
+    expect(s.hub?.player_names).toEqual(["Alex", "Karan"]);
     await expect(c.startHub(hubReq("friend", { match_id: "long", player_names: ["x".repeat(25)] }))).rejects.toThrow(/name/);
   });
 

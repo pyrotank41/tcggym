@@ -42,6 +42,19 @@ describe("nativePlatform", () => {
     expect(Object.keys(calls[1]![1] as object).sort()).toEqual(["again", "folder", "onProgress", "packId"]);
   });
 
+  it("syncs shortcut edits through native IPC using listing IDs", async () => {
+    calls.length = 0;
+    const p = await nativePlatform();
+    await p.playShortcuts!("owner");
+    await p.playShortcuts!("owner", { listing: "club-table", added: true });
+    await p.playShortcuts!("owner", { listing: "club-table", added: false });
+    expect(calls).toEqual([
+      ["play_shortcuts", { owner: "owner", edit: null }],
+      ["play_shortcuts", { owner: "owner", edit: { listing: "club-table", added: true } }],
+      ["play_shortcuts", { owner: "owner", edit: { listing: "club-table", added: false } }],
+    ]);
+  });
+
   it("asks the Rust side to open a link by its full address (the Rust side checks the allowlist)", async () => {
     calls.length = 0;
     const p = await nativePlatform();

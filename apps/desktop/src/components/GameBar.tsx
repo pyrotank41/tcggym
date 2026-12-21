@@ -16,8 +16,8 @@ export function GameBar({ name, unofficial, tab, decks = true }: { name: string;
       <UnofficialBadge unofficial={unofficial} />
     </div>
     <nav ref={tabs} aria-label="Game" className="game-tabs">
-      {HUB_TABS.filter((id) => decks || id !== "decks").map((id) => <Link key={id} to="/hub" search={id === "play" ? {} : { tab: id }}
-        activeOptions={{ exact: true }} className="game-tab" aria-current={id === tab ? "page" : undefined}>
+      {HUB_TABS.filter((id) => decks ? id !== "cards" : id !== "decks").map((id) => <Link key={id} to="/hub" search={id === "play" ? {} : { tab: id }}
+        activeOptions={{ exact: true }} className="game-tab" aria-current={id === (decks && tab === "cards" ? "decks" : tab) ? "page" : undefined}>
         {HUB_TAB_LABEL[id]}
       </Link>)}
     </nav>

@@ -377,6 +377,24 @@ export function automaticPromptChoice(view: View, pending: PendingObs[], pack: P
 
   const top = pending.at(-1);
   if (!top || (top.kind !== "effect" && top.kind !== "order") || top.player !== view.viewer) return;
+  // Multiple events can queue the same effect on one card. The referee
+  // accepts only (card, effect), so identical commands cannot change the order.
+  // Submit one and let the referee decide what happens to the remaining effects.
+  // A turn cannot change while this group resolves. Order an inapplicable
+  // trigger out of the way. Never pick between two live effects.
+  if (purpose === "order" && top.kind === "order") {
+    for (const { source, detail } of top.rest) {
+      if (!detail?.card || detail.effect === undefined || source == null) continue;
+      const mine = infoOf(pack, detail.card)?.effects?.[detail.effect]?.owner_turn;
+      if (typeof mine !== "boolean" || mine === (view.active === top.player)) continue;
+      const choice = view.legal_choices.find(c => c.type === "trigger" && c.card === source && c.effect === detail.effect);
+      if (choice) return choice;
+    }
+  }
+  const first = view.legal_choices[0];
+  if (purpose === "order" && top.kind === "order" && first?.type === "trigger"
+    && view.legal_choices.length > 1 && view.legal_choices.every(c =>
+      c.type === "trigger" && c.card === first.card && c.effect === first.effect)) return first;
   const count = zoneOf(view, view.viewer, pack.roles.hand)?.count;
   if (count === undefined) return;
   const impossible = (detail: TriggerObs["detail"]) => {

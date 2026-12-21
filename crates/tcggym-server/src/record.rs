@@ -92,6 +92,22 @@ impl RecordStep {
     }
 }
 
+impl PostGameReveal {
+    /// Preserve the original sorted reveal for older desktop clients.
+    pub(crate) fn from_zones(zones: &tcggym_engine::save::FinalZones) -> Self {
+        let mut hand = zones.hand.clone();
+        let mut life = zones.life.clone();
+        hand.sort_unstable();
+        life.sort_unstable();
+        Self { deck: zones.deck_list.clone(), hand, life }
+    }
+}
+
+pub(crate) fn review_zones(state: &State) -> Option<Vec<tcggym_engine::save::FinalZones>> {
+    (state.game().supports_online_rooms() && state.game().family_name().is_none())
+        .then(|| tcggym_engine::save::FinalZones::from_finished(state))
+}
+
 pub struct RecordReplay {
     initial: State,
     choices: Vec<RecordStep>,
@@ -100,6 +116,11 @@ pub struct RecordReplay {
 }
 
 impl RecordReplay {
+    /// Only constructed from an authorized, validated completed program record.
+    pub fn final_zones(&self) -> Option<Vec<tcggym_engine::save::FinalZones>> {
+        review_zones(&self.state(self.steps()).ok()?)
+    }
+
     pub fn steps(&self) -> usize {
         self.choices.len()
     }

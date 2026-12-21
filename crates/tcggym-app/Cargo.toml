@@ -8,6 +8,8 @@ version.workspace = true
 build = "build.rs"
 
 [features]
+hosted-game = []
+test-game = []
 # Public card releases (signature, package checks, combining with rules). The desktop and room server use it; the browser build doesn't.
 cards = ["dep:base64", "dep:minisign-verify", "dep:semver", "dep:sha2", "dep:tar"]
 
@@ -26,3 +28,6 @@ tcggym-engine = { path = "../tcggym-engine" }
 serde_json = "1"
 sha2 = "0.10"
 tar = "0.4"
+
+[dev-dependencies]
+tcggym-app = { path = ".", features = ["test-game"] }

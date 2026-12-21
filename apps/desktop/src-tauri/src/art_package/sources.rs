@@ -1,5 +1,5 @@
-//! Per-game picture sources. Only generated directory IDs ever reach the
-//! filesystem. The index is the commit point for imports and order changes.
+//! Per-game picture sources. Named folders use a safe label and a generated ID.
+//! A source update always stages a fresh folder. The index is the commit point for imports and order changes.
 use super::*;
 use std::sync::Mutex;
 
@@ -12,27 +12,75 @@ pub struct Source {
     pub id: String,
     kind: String,
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<String>,
+    #[serde(default)]
+    named: bool,
 }
 impl Source {
     pub(crate) fn new(kind: &str, name: &str) -> Self {
         Self {
             id: format!("set-{:016x}", tcggym_app::fresh_seed()),
             kind: kind.into(),
+            link: None,
+            named: false,
             name: name.chars().filter(|c| !c.is_control()).take(100).collect(),
         }
+    }
+    pub(super) fn from_link(raw: &str, remember: bool) -> Res<Self> {
+        let url = public_url(raw)?;
+        let mut source = Self::new("link", url.domain().ok_or(LINK)?);
+        // Query strings often carry temporary access tokens.
+        if remember && url.query().is_none() && url.as_str().len() <= 4096 {
+            source.link = Some(url.into());
+        }
+        Ok(source)
     }
     fn hosted() -> Self {
         Self {
             id: "hosted".into(),
             kind: "hosted".into(),
             name: "TCGgym".into(),
+            link: None,
+            named: false,
         }
+    }
+    pub(super) fn with_name(mut self, name: Option<&str>) -> Res<Self> {
+        if let Some(name) = name {
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > 48 || name.chars().any(char::is_control) {
+                return Err("Enter a source name of up to 48 characters.".into());
+            }
+            self.name = name.to_owned();
+            self.named = true;
+        }
+        Ok(self)
+    }
+    fn folder(&self) -> String {
+        if !self.named {
+            return self.id.clone();
+        }
+        // Never use a raw label as a path. The suffix also keeps replacements
+        // distinct until the new index has been committed.
+        let prefix: String = self
+            .name
+            .chars()
+            .take(48)
+            .map(|c| {
+                if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        format!("{prefix} - {}", self.id)
     }
     pub fn directory(&self, data: &Path, game: &str) -> Option<PathBuf> {
         if self.id == "hosted" {
             return None;
         }
-        let dir = data.join("art-library").join(game).join(&self.id);
+        let dir = data.join("art-library").join(game).join(self.folder());
         fs::symlink_metadata(&dir).ok()?.is_dir().then_some(dir)
     }
 }
@@ -113,6 +161,9 @@ fn save(root: &Path, list: &[Source]) -> Res<()> {
     if list.len() > 512 {
         return Err("Remove a picture source before adding another.".into());
     }
+    if serde_json::to_vec(list).map_err(|_| IO)?.len() > 512 * 1024 {
+        return Err("Remove a picture source before adding another.".into());
+    }
     write_internal(&root.join(INDEX), &list).map_err(|_| IO.into())
 }
 
@@ -191,12 +242,14 @@ fn migrate(cat: &Catalog, root: &Path) -> Res<Vec<Source>> {
                 id: id.to_string(),
                 kind: "library".into(),
                 name: "Imported pictures".into(),
+                link: None,
+                named: false,
             });
         } else {
             let stage = tempdir_in(root).map_err(|_| IO)?;
             if copy_folder(cat, dir, stage.path(), None)? > 0 {
                 let source = Source::new("folder", label(dir));
-                fs::rename(stage.path(), root.join(&source.id)).map_err(|_| IO)?;
+                fs::rename(stage.path(), root.join(source.folder())).map_err(|_| IO)?;
                 list.push(source);
             }
         }
@@ -216,7 +269,7 @@ fn delete(root: &Path, source: &Source) -> Res<()> {
     if source.id == "hosted" {
         return Err(INVALID.into());
     }
-    let dir = root.join(&source.id);
+    let dir = root.join(source.folder());
     if !dir.try_exists().map_err(|_| IO)? {
         return Ok(());
     }
@@ -229,9 +282,17 @@ pub(crate) fn publish(
     source: Source,
     stage: tempfile::TempDir,
     replace: Option<String>,
+    has_hosted: bool,
 ) -> Res<()> {
     let _guard = EDIT.lock().map_err(|_| IO)?;
     let mut list = load(root)?.unwrap_or_else(|| vec![Source::hosted()]);
+    if source.named
+        && list.iter().any(|s| {
+            Some(&s.id) != replace.as_ref() && s.name.to_lowercase() == source.name.to_lowercase()
+        })
+    {
+        return Err("That source name is already in use. Choose another name.".into());
+    }
     let old = if let Some(id) = replace {
         let entry = list
             .iter_mut()
@@ -239,10 +300,15 @@ pub(crate) fn publish(
             .ok_or(INVALID)?;
         Some(std::mem::replace(entry, source.clone()))
     } else {
-        list.push(source.clone());
+        // Games without a hosted feed use their first custom source.
+        if list.len() == 1 && !has_hosted {
+            list.insert(0, source.clone());
+        } else {
+            list.push(source.clone());
+        }
         None
     };
-    fs::rename(stage.path(), root.join(&source.id)).map_err(|_| IO)?;
+    fs::rename(stage.path(), root.join(source.folder())).map_err(|_| IO)?;
     if let Err(e) = save(root, &list) {
         let _ = delete(root, &source);
         return Err(e);
@@ -258,6 +324,7 @@ pub(super) fn import_folder(
     path: &Path,
     job: &Job,
     replace: Option<String>,
+    name: Option<&str>,
 ) -> Res<usize> {
     let root = root(&cat.data, &cat.game)?;
     let stage = tempdir_in(&root).map_err(|_| IO)?;
@@ -266,7 +333,13 @@ pub(super) fn import_folder(
         return Err("No pictures matched the card numbers in this game.".into());
     }
     job.report("Copying", count as u64, count as u64)?;
-    publish(&root, Source::new("folder", label(path)), stage, replace)?;
+    publish(
+        &root,
+        Source::new("folder", label(path)).with_name(name)?,
+        stage,
+        replace,
+        cat.has_hosted,
+    )?;
     Ok(count)
 }
 
@@ -288,7 +361,7 @@ pub enum Edit {
     List,
     Open,
     Remove { id: String },
-    Move { id: String, to: String },
+    Select { id: String },
 }
 
 pub(super) fn change(cat: &Catalog, edit: Edit) -> Res<Vec<Source>> {
@@ -307,17 +380,22 @@ pub(super) fn change(cat: &Catalog, edit: Edit) -> Res<Vec<Source>> {
             }
             let i = index(&id)?;
             let old = list.remove(i);
-            let dir = root.join(&old.id);
+            if i == 0 && cat.has_hosted {
+                if let Some(default) = list.iter().position(|s| s.id == "hosted") {
+                    list.swap(0, default);
+                }
+            }
+            let dir = root.join(old.folder());
             if dir.exists() {
                 checked_dir(&dir)?;
             }
             save(&root, &list)?;
             delete(&root, &old)?;
         }
-        Edit::Move { id, to } => {
-            let (i, j) = (index(&id)?, index(&to)?);
+        Edit::Select { id } => {
+            let i = index(&id)?;
             let source = list.remove(i);
-            list.insert(j, source);
+            list.insert(0, source);
             save(&root, &list)?;
         }
     }
@@ -341,6 +419,7 @@ pub async fn picture_sources(
     })?;
     tauri::async_runtime::spawn_blocking(move || {
         let list = change(&cat, edit)?;
+        let selected = list.first().map(|s| s.id.clone());
         Ok(list
             .into_iter()
             .filter_map(|source| {
@@ -359,11 +438,57 @@ pub async fn picture_sources(
                 };
                 Some(
                     serde_json::json!({"id":source.id, "name":source.name, "kind":source.kind,
-                "count":count, "version":version, "updated":updated}),
+                "selected":Some(&source.id) == selected.as_ref(), "link":source.link, "count":count, "version":version, "updated":updated}),
                 )
             })
             .collect())
     })
     .await
     .map_err(|_| IO)?
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_link_is_separate_from_default_and_updates_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = &dir.path().join("onepiece");
+        fs::create_dir(root).unwrap();
+        let stage = || tempdir_in(root).unwrap();
+        let link = "https://example.org/first.tcgart";
+        let first = Source::from_link(link, true)
+            .unwrap()
+            .with_name(Some("My / pictures"))
+            .unwrap();
+        let other = Source::from_link("https://example.org/second.tcgart", false).unwrap();
+        publish(root, first.clone(), stage(), None, true).unwrap();
+        publish(root, other.clone(), stage(), None, true).unwrap();
+        let mut sources = load(root).unwrap().unwrap();
+        assert_eq!(sources[0], Source::hosted());
+        assert_eq!(sources[1].link.as_deref(), Some(link));
+        assert_eq!(sources[2].link, None);
+        assert!(first.folder().starts_with("My _ pictures - "));
+        assert!(root.join(first.folder()).is_dir());
+        let duplicate = Source::new("file", "")
+            .with_name(Some(" my / PICTURES "))
+            .unwrap();
+        assert!(publish(root, duplicate, stage(), None, true).is_err());
+        sources.swap(0, 1);
+        save(root, &sources).unwrap();
+        let changed = Source::from_link("https://another.example/new.tcgart?key=temporary", true)
+            .unwrap()
+            .with_name(Some("My / pictures"))
+            .unwrap();
+        assert!(publish(root, changed.clone(), stage(), Some("missing".into()), true).is_err());
+        assert_eq!(load(root).unwrap().unwrap(), sources);
+        publish(root, changed.clone(), stage(), Some(first.id.clone()), true).unwrap();
+        assert_eq!(
+            load(root).unwrap().unwrap(),
+            [changed, Source::hosted(), other]
+        );
+        assert!(!root.join(first.folder()).exists());
+        let index = fs::read_to_string(root.join(INDEX)).unwrap();
+        assert!(!index.contains("temporary") && !index.contains("first.tcgart"));
+    }
 }

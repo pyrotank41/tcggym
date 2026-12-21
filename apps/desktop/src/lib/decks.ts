@@ -393,3 +393,30 @@ export function shortDeckName(name: string): string {
   const chars = [...clean];
   return chars.length > DECK_NAME_MAX ? chars.slice(0, DECK_NAME_MAX).join("").trim() : clean;
 }
+
+/** Names are unique within a game's saved decks. A previous name may keep its spelling. */
+const nameKey = (name: string) => name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+export function savedNameProblem(name: string, decks: LocalDeck[], editing?: string) {
+  const problem = deckNameProblem(name);
+  if (problem) return problem;
+  const key = nameKey(name);
+  if (editing && decks.some(d => d.id === editing && nameKey(d.name) === key)) return null;
+  return decks.some(d => nameKey(d.name) === key) ? "You already have a deck with this name. Choose another name." : null;
+}
+
+export function unusedDeckName(name: string, decks: LocalDeck[]) {
+  const used = new Set(decks.map(d => nameKey(d.name)));
+  let result = name;
+  for (let n = 2; used.has(nameKey(result)); n++) {
+    const suffix = ' (' + n + ')';
+    result = [...name].slice(0, DECK_NAME_MAX - suffix.length).join("").trimEnd() + suffix;
+  }
+  return result;
+}
+
+/** Older profiles and built-in lists can share names. Distinguish them without changing either list. */
+export function deckOptionName(deck: LocalDeck, decks: LocalDeck[]) {
+  const key = nameKey(deck.name);
+  const matches = decks.filter(d => nameKey(d.name) === key);
+  return matches.length < 2 ? deck.name : deck.name + " · " + (matches.findIndex(d => d.id === deck.id) + 1) + " of " + matches.length;
+}

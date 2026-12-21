@@ -5,7 +5,7 @@ import { Button } from "./Ui.tsx";
 import { LeaderMark } from "./LeaderMark.tsx";
 import { CardReader } from "./Preview.tsx";
 import { CardFace } from "./CardFace.tsx";
-import { deckWarnings, exportDeck, leaderOf, shortDeckName, sortDeckEntries } from "../lib/decks.ts";
+import { deckWarnings, exportDeck, leaderOf, shortDeckName, unusedDeckName, sortDeckEntries } from "../lib/decks.ts";
 import { localId } from "../lib/localId.ts";
 import { useServices } from "../app/context.tsx";
 import { copyText } from "../lib/clipboard.ts";
@@ -67,7 +67,7 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
     else { setManual(text); setStatus("Couldn't reach the clipboard. Select the list below and copy it."); }
   };
   const copyToMine = () => {
-    const copy = { id: `local-${localId()}`, name: shortDeckName(deck.name), cards: deck.cards };
+    const copy = { id: `local-${localId()}`, name: unusedDeckName(shortDeckName(deck.name), profile.getState().decks[pack.game] ?? []), cards: deck.cards };
     profile.getState().putDeck(pack.game, copy);
     setStatus(`Saved a copy as "${copy.name}" in your decks. Edit it in Decks.`);
   };

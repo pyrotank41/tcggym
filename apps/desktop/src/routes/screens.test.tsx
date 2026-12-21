@@ -62,13 +62,13 @@ describe("Home", () => {
     renderApp({ client });
     await enterTestGame();
     await userEvent.click(screen.getByRole("link", { name: "Replays" }));
-    const table = within(await screen.findByRole("table", { name: "Saved replays" }));
-    expect(table.getAllByRole("button", { name: "Watch" })).toHaveLength(2);
-    expect(table.queryByText("Other")).toBeNull();
-    expect(table.getByText("42 steps")).toBeVisible();
+    const history = within(await screen.findByRole("list", { name: "Match history" }));
+    expect(history.getAllByRole("button", { name: "Watch" })).toHaveLength(2);
+    expect(history.queryByText("Other")).toBeNull();
+    expect(history.getByText("42 steps")).toBeVisible();
     await userEvent.type(screen.getByRole("searchbox", { name: "Filter replays" }), "draw");
-    expect(table.getByText("Lee")).toBeVisible();
-    expect(table.queryByText("Ari")).toBeNull();
+    expect(history.getByText("Lee")).toBeVisible();
+    expect(history.queryByText("Ari")).toBeNull();
   });
 
   it("counts all saved games on Home and only offers matching games inside each mode", async () => {
@@ -311,7 +311,7 @@ describe("Game info and Settings", () => {
     await act(async () => { await ui.router.navigate({ to: "/pack" }); });
     const gameTabs = await screen.findByRole("navigation", { name: "Game" });
     expect(within(gameTabs).getAllByRole("link", { current: "page" })).toHaveLength(1);
-    expect(within(gameTabs).getByRole("link", { current: "page" })).toHaveTextContent("Cards");
+    expect(within(gameTabs).getByRole("link", { current: "page" })).toHaveTextContent("Decks");
     await userEvent.click(screen.getByText("Card support"));
     const needs = await screen.findByLabelText("Cards that need a building block");
     expect(needs).toHaveTextContent("Far Seer (F-006): missing search");
@@ -369,4 +369,25 @@ describe("a client that fails", () => {
     renderApp({ client });
     expect(await screen.findByRole("alert")).toHaveTextContent("cannot read");
   });
+});
+
+it("opens game home and settings from the board and returns to the same game", async () => {
+  const ui = renderApp();
+  await enterTestGame();
+  await startFromHub();
+  const id = ui.services.game.getState().snapshot!.game_id;
+  const trigger = () => screen.getByRole("button", { name: "Test game menu" });
+  const menu = () => within(screen.getByRole("navigation", { name: "Game menu" }));
+  await userEvent.click(trigger());
+  expect(menu().getAllByRole("link")[0]).toHaveAccessibleName("Test game home");
+  await userEvent.keyboard("{Escape}");
+  expect(trigger()).toHaveFocus();
+  for (const [link, region] of [["Test game home", "Ways to play"], ["Game settings", "Game settings"]] as const) {
+    await userEvent.click(trigger());
+    await userEvent.click(menu().getByRole("link", { name: link }));
+    await screen.findByRole("region", { name: region });
+    await userEvent.click(screen.getByRole("link", { name: "Back to your game" }));
+    await screen.findByRole("region", { name: "Your hand" });
+    expect(ui.services.game.getState().snapshot?.game_id).toBe(id);
+  }
 });

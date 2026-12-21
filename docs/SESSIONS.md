@@ -8,7 +8,7 @@ Integration contract for the session, rewind and history branches. Pending relea
 
 ## Setup and admission
 
-The Play entry fixes the opponent. Play a friend opens the invitation and setup page. A registered listing under Your apps opens the same page for that program. The directory supplies the public name. The selected referee supplies the app’s [recommended decks](SEAT_API.md#publishing-recommended-decks) for the exact manifest. A program controls access through its invitation reply. There is no opponent switch in a session.
+The Play entry fixes the opponent. Play a friend opens the invitation and setup page. A registered listing under More ways to play opens the same page for that program. The directory supplies the public name. The selected referee supplies the app’s [recommended decks](SEAT_API.md#publishing-recommended-decks) for the exact manifest. A program controls access through its invitation reply. There is no opponent switch in a session.
 
 Use `session_catalog` to find exact manifests, then `session_enter` to create or join with an authenticated account and optional chat name. The host can use `edit_session` with its seat proof and the current generation until a guest joins. Edits on the same referee keep the invite. A switch of referee before the first deal issues a replacement invite and invalidates the old lobby. The guest reviews the actual setup and chooses Accept or changes deck. Generation checks reject stale approvals.
 
@@ -30,7 +30,15 @@ A registered worker polls `program_invites` on each supported referee. Session i
 
 The database writer requires the sessions, rewind and `20261219040000_program_decks.sql` migrations before starting this build. Leave `TCGGYM_SESSIONS` unset until both writers support the schema and existing games drain, then enable it with `1` on both. Without durable records the feature stays off. An older peer can play an ordinary single game. A practice setup cannot silently lose rewind consent. Verify the ignored two-referee and program tests against disposable databases before rollout.
 
+## Between games
+
+**Edit next game** opens the session settings. **Play again** requests another game against the same app and may enter its queue. **Offer rematch** asks the other player. **Change deck** only selects a deck. The return shortcut disappears when the game finishes.
+
+The history pairs the two leaders using the completed public board or the signed-in player’s Stats summary matched by game code and channel. Results and replay controls work without Stats. No replay is downloaded to populate these rows.
+
 ## Rewind mode
+
+The timeline holds the previous preview while loading another frame. A proposal can only refer to a fully loaded target. Motion is suppressed for the rewind board and resumes according to the saved preference. The referee’s match log supplies the outcome, even when a program answers between polls.
 
 Accepting a rewind continues the same game. It creates no new session game, summary or score. See [program memory and events](SEAT_API.md#after-an-approved-rewind). A new game inherits only the agreed setup. It has its own timeline, shared allowance, cooldown and mute state. The initial deal and every later offer use identical consent rules. `rewind: false` is the default. A missing limit on an enabled entry means two. Explicit `null` means unlimited. A player can propose any earlier visible position on the current branch after the opening choices. See the [seat API](SEAT_API.md#agreed-rewind-in-practice-games) for program support.
 

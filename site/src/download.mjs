@@ -1,6 +1,6 @@
-import { cardsRepo, leaderGame, onlineStatus, rulesRepo, rulingIssues, source } from '../config.mjs'
+import { onlineStatus, rummyGame, source } from '../config.mjs'
 import { icon } from './icons.mjs'
-import { openEngine, supported } from './games.mjs'
+import { installGame } from './games.mjs'
 import { latestVersion } from './release.mjs'
 
 // public/downloads.js swaps the download icon for the Apple or Windows logo.
@@ -43,11 +43,4 @@ export const download = release => `
   <h2>Updates</h2>
   <p>TCGgym checks for new versions on its own. To turn that off, or to check yourself, open <strong>Settings → App updates</strong>. Update checks don't send your games.</p>
   <h2 id="games">Games</h2>
-  <p>Both games come with the app and work offline.</p>
-  ${supported.map(([name, lines], i) => `<section class="panel">
-    <h3>${name} <span class="version">${i === 0 ? 'Pre-installed' : 'Built in'}</span></h3>
-    ${lines.map(line => `<p>${line}</p>`).join('')}
-    ${i === 0 ? `<p>Pick Standard, Upcoming, Previous or Extra Regulation from the Format menu.</p>
-    <p class="fine">Unofficial rules, written in our own words and checked by Karan Kochar (<a href="https://karankochar.dev">karankochar.dev</a>) against the official comprehensive rules, version 1.2.1. The app updates the rules and ban list without a new app version.${rulesRepo ? ` <a href="${rulesRepo}">View the ${leaderGame} rules on GitHub ${icon('external')}</a>` : ''}${cardsRepo ? ` <a href="${cardsRepo}">View the card list on GitHub ${icon('external')}</a>` : ''} If a ruling looks wrong, <a href="${rulingIssues}">report it on GitHub</a>.</p>` : ''}
-  </section>`).join('')}
-  <p>${openEngine}</p>`
+  <p>${rummyGame} comes with TCGgym. ${installGame} <a href="/games/">Browse games</a>.</p>`

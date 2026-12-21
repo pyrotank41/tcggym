@@ -6,9 +6,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ProgramWait } from "./play/ProgramWait.tsx";
 import { createServices, ServicesProvider } from "../app/context.tsx";
 import type { Updater } from "../stores/updates.ts";
-import { testPlatform, enterTestGame, pickFormatAndDeck, renderApp } from "../test/helpers.tsx";
+import { testPlatform, enterTestGame, pickFormatAndDeck, renderApp as renderTestApp } from "../test/helpers.tsx";
 import { programsFor } from "./play/usePrograms.ts";
 import { QUEUE_RETRY_MS } from "./OnlineRoom.tsx";
+
+const eligible = { public_id: "test-player", accepted: true, online: true, blocked: false, invited: false, community_stats: false, one_piece: true };
 
 class RoomClient extends FakeClient {
   position!: GameSnapshot;
@@ -55,13 +57,22 @@ class RoomClient extends FakeClient {
 
 afterEach(() => { vi.unstubAllEnvs(); });
 
-type App = ReturnType<typeof renderApp>;
+type App = ReturnType<typeof renderTestApp>;
+
+// These tests start with the available directory fixtures already saved on Play.
+function renderApp(opts: Parameters<typeof renderTestApp>[0] = {}): App {
+  const directory = opts.platform?.appsDirectory;
+  return renderTestApp({ ...opts, platform: {
+    ...(directory && { playShortcuts: async () => (await directory()).map(app => app.id) }),
+    ...opts.platform,
+  } });
+}
 /** Play tab -> Play a friend -> Online room (signed in): format, then deck, then the room panel. */
 async function openRoom(app: App, deck = "Ash", format?: RegExp, hosted = false) {
   if (hosted) vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
   else act(() => app.services.settings.getState().set({ advanced: true }));
   if (!screen.queryByRole("region", { name: "Ways to play" })) await enterTestGame();
-  app.services.account.setState({ status: { signed_in: true } as never });
+  app.services.account.setState({ status: eligible });
   await act(() => app.router.navigate({ to: "/play/$mode", params: { mode: "friend-online" } as never }));
   if (format) {
     const more = screen.queryByRole("button", { name: "More formats" });
@@ -76,7 +87,7 @@ it("disables rooms up front and blocks direct links without a declaration", asyn
   await enterTestGame();
   act(() => {
     app.services.settings.getState().set({ advanced: true });
-    app.services.account.setState({ status: { signed_in: true } as never });
+    app.services.account.setState({ status: eligible });
     app.services.library.getState().select({ ...FAKE_PACK, online_rooms: false });
   });
   await userEvent.click(screen.getByRole("button", { name: /^Play a friend/ }));
@@ -123,7 +134,7 @@ it("gates test rooms, waits for the other seat and watches a personal replay", a
   await userEvent.click(screen.getByRole("button", { name: "Change settings" }));
   await userEvent.selectOptions(screen.getByLabelText("Clock"), "championship");
   await userEvent.click(screen.getByRole("button", { name: "Apply and clear ready" }));
-  await screen.findByText("Clock · Championship (30 min)");
+  await screen.findByText("Clock · 30 min + 5 min extra");
   await userEvent.click(screen.getByRole("button", { name: "Ready" }));
   await screen.findByRole("region", { name: "Your hand" }, { timeout: 3500 });
   expect(client.entered).toHaveBeenCalledWith("127.0.0.1:8787", FAKE_PACK.pack_id, FAKE_PACK.decks[0]!.id, "ABCDEFGHIJKL", false, undefined);
@@ -358,7 +369,7 @@ it("lets the creator change the clock while waiting and returns to setup on Leav
   await userEvent.selectOptions(screen.getByLabelText("Your deck"), deck.id);
   await userEvent.click(screen.getByRole("button", { name: "Apply settings" }));
   expect(configure).toHaveBeenCalledWith(client.position.game_id, 2, deck.id, { preset: "championship" });
-  expect(await screen.findByText(/Open · Championship/)).toBeVisible();
+  expect(await screen.findByText(/Open · 30 min/)).toBeVisible();
   expect(screen.getByText(deck.name)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Leave room" }));
   expect(close).toHaveBeenCalledWith(client.position.game_id);
@@ -437,7 +448,7 @@ it("reserves a program seat by code from the advanced app page", async () => {
   const app = renderApp({ client });
   await enterTestGame();
   act(() => {
-    app.services.account.setState({ status: { signed_in: true } as never });
+    app.services.account.setState({ status: eligible });
     app.services.settings.getState().set({ advanced: true });
   });
   await userEvent.click(await screen.findByRole("button", { name: /^Play a program/ }));
@@ -453,11 +464,13 @@ const listing = {
   description: "An online opponent.", action: { label: "Join the waitlist", link: "https://example.com/join" },
 };
 
-async function openApp(app: App, format?: RegExp, name = /^Sparring Partner/) {
+async function openApp(app: App, format?: RegExp, name = /^Sparring Partner/, player = eligible.public_id) {
   vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
   await enterTestGame();
-  act(() => app.services.account.setState({ status: { signed_in: true } as never }));
-  await userEvent.click(await screen.findByRole("button", { name }));
+  act(() => app.services.account.setState({ status: { ...eligible, public_id: player } }));
+  const shortcut = await screen.findByRole("button", { name });
+  await waitFor(() => expect(shortcut).toBeEnabled());
+  await userEvent.click(shortcut);
   await screen.findByRole("region", { name: "Pick a format" });
   await pickFormatAndDeck("Ash", format);
 }
@@ -527,8 +540,7 @@ it("remembers agreement without a URL separately for each player", async () => {
   const client = Object.assign(new RoomClient(), { registeredPrograms: async () => [listing.program] });
   const start = async (player: string) => {
     const app = renderApp({ client, platform: { appsDirectory: async () => [listing] } });
-    await openApp(app);
-    act(() => app.services.account.setState({ status: { public_id: player } as never }));
+    await openApp(app, undefined, undefined, player);
     await userEvent.click(await screen.findByRole("button", { name: "Start" }));
     return app;
   };
@@ -574,6 +586,7 @@ it("keeps program replies separate from the app and checks the link domain", asy
       <ProgramWait program={program} reply={reply} busy={false} cancel={() => {}} retry={retry} />
     </ServicesProvider>;
   const ui = render(view({ state: "queued", position: 2, message: "Waiting for a table." }));
+  expect(ui.container.querySelector(".play-status-spinner")).not.toBeNull();
   expect(screen.getByText("#2")).toBeVisible();
   expect(screen.getByText("1 player ahead of you")).toBeVisible();
   ui.rerender(view({ state: "queued", position: 1 }));
@@ -587,6 +600,8 @@ it("keeps program replies separate from the app and checks the link domain", asy
   expect(screen.getByText("No more tables.")).toBeVisible();
   expect(screen.queryByText("Try again")).toBeNull();
   ui.rerender(view({ state: "declined", reason: "unavailable" }));
+  expect(ui.container.querySelector(".play-status-unavailable")).not.toBeNull();
+  expect(ui.container.querySelector(".play-status-spinner")).toBeNull();
   expect(screen.getByText("Sparring Partner isn't available right now. Try again later.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(retry).toHaveBeenCalledOnce();
@@ -624,7 +639,7 @@ it("checks the minimum version at both entry points and updates through the safe
     download: vi.fn(async () => {}), apply: vi.fn(async () => false), restart: vi.fn(async () => {}) };
   const app = renderApp({ client, platform: { updater, appsDirectory: async () => [{ ...listing, min_app_version: "0.3.10" }] } });
   await enterTestGame();
-  act(() => app.services.account.setState({ status: { signed_in: true } as never }));
+  act(() => app.services.account.setState({ status: eligible }));
   await userEvent.click(await screen.findByRole("button", { name: /^Sparring Partner/ }));
   const dialog = await screen.findByRole("dialog", { name: "Update TCGgym to play Sparring Partner" });
   expect(dialog).toHaveTextContent("Sparring Partner needs TCGgym 0.3.10 or newer. You have 0.3.4.");
@@ -873,8 +888,15 @@ it("discloses sharing for an unlisted ID and switches replay seats only after th
   Object.assign(client, { openRoomRecord: open, roomRecordFrame: frame, rematchRoom: vi.fn() });
   const app = renderApp({ client });
   const { services } = app;
-  act(() => services.settings.getState().set({ advanced: true }));
-  await openApp(app, undefined, /^sample-4/);
+  await enterTestGame();
+  act(() => {
+    services.settings.getState().set({ advanced: true });
+    services.account.setState({ status: eligible });
+  });
+  expect(screen.queryByRole("button", { name: /^sample-4/ })).toBeNull();
+  await act(() => app.router.navigate({ to: "/play/$mode", params: { mode: "app" }, search: { program: "sample-4" } }));
+  await screen.findByRole("region", { name: "Pick a format" });
+  await pickFormatAndDeck();
   await userEvent.click(screen.getByRole("button", { name: "Start" }));
   expect(screen.getByRole("dialog")).toHaveTextContent("The complete game is shared with sample-4 only when it ends.");
   await userEvent.click(screen.getByRole("button", { name: "Agree and play" }));
@@ -888,9 +910,9 @@ it("discloses sharing for an unlisted ID and switches replay seats only after th
   await act(async () => services.game.getState().pollRoom());
   expect(screen.queryByRole("button", { name: "Rematch" })).toBeNull();
   await userEvent.click(await screen.findByRole("button", { name: "Watch replay" }));
-  const select = await screen.findByRole("combobox", { name: "Seen from" });
-  await userEvent.selectOptions(select, "1");
-  await waitFor(() => expect(services.replay.getState().seat).toBe(1));
+  await userEvent.click(await screen.findByRole("checkbox", { name: "Reveal both sides" }));
+  await waitFor(() => expect(services.replay.getState().otherFrame?.observation.view.viewer).toBe(1));
+  expect(services.replay.getState().seat).toBe(0);
   expect(services.replay.getState().info?.total_steps).toBe(8);
   expect(frame).toHaveBeenLastCalledWith(client.position.game_id, 0, 1);
 });
@@ -933,22 +955,55 @@ it("downloads only available history entries to the selected file and leaves exp
   client.loadPack = async () => ({ ...FAKE_PACK, game: "onepiece", pack_id: "onepiece-ruleset" });
   const entry = { code: "ABCDEFGHIJKL", beta: false, seat: 0, pack: "onepiece-ruleset", has_program_seat: false, replay_available: true,
     result: { winner: 0, reason: "conceded" }, finished_at: "2026-12-17T12:00:00Z" };
-  const history = vi.fn(async () => [entry, { ...entry, beta: true, rewind_enabled: true, replay_available: false, result: { winner: 1, reason: "abandoned" } }]);
+  const history = vi.fn(async () => [entry, entry, { ...entry, beta: true, rewind_enabled: true, replay_available: false,
+    result: { winner: 1, reason: "abandoned" }, finished_at: "2026-12-19T12:00:00Z" }]);
   const download = vi.fn(async () => {});
   Object.assign(client, { onlineHistory: history, downloadReplay: download });
   const pick = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce("/chosen/game.replay.json");
-  renderApp({ path: "/replays", client, platform: { pickReplaySavePath: pick } });
-  await userEvent.click(await screen.findByRole("button", { name: "Show online games" }));
+  client.listReplays = async () => [{ id: "local", pack_id: "onepiece-ruleset", decks: [], steps: 42,
+    modified: Date.parse("2026-12-18T12:00:00Z") / 1000, label: { game: "One Piece", players: ["You", "Ari"], detail: "Win" } }];
+  const ui = renderApp({ path: "/replays", client, platform: { pickReplaySavePath: pick } });
+  act(() => ui.services.account.setState({ status: eligible }));
   await screen.findByText("Replay expired");
-  expect(screen.getByText("Win · Player · One Piece")).toBeVisible();
-  expect(screen.getByText("Beta · Practice · Loss · Player · One Piece")).toBeVisible();
+  const rows = within(await screen.findByRole("list", { name: "Match history" })).getAllByRole("listitem");
+  expect(rows).toHaveLength(3);
+  for (const label of ["Online", "Beta", "Practice"]) expect(rows[0]).toHaveTextContent(label);
+  expect(rows[1]).toHaveTextContent("Offline");
+  expect(rows[2]).toHaveTextContent("Online");
   expect(screen.getByText(/abandoned/)).toBeVisible();
   const button = screen.getByRole("button", { name: "Download replay" });
   await userEvent.click(button);
   expect(download).not.toHaveBeenCalled();
   await userEvent.click(button);
   expect(download).toHaveBeenCalledWith(entry.code, "/chosen/game.replay.json", false);
-  expect(await screen.findByText(/Replay saved to/)).toBeVisible();
+  expect(await screen.findByText("Replay saved.")).toBeVisible();
+});
+
+it("keeps local history through sign-out and ignores the old account's delayed page", async () => {
+  const client = new FakeClient();
+  client.loadPack = async () => ({ ...FAKE_PACK, game: "onepiece", pack_id: "onepiece-ruleset" });
+  client.listReplays = async () => [{ id: "local", pack_id: "onepiece-ruleset", decks: [], steps: 1,
+    modified: 1797630000, label: { game: "One Piece", players: ["You", "Ari"], detail: "Win" } }];
+  const old = { code: "ABCDEFGHIJKL", pack: "onepiece-ruleset", seat: 0, has_program_seat: true,
+    replay_available: true, result: { winner: 0, reason: "conceded" }, finished_at: "2026-12-20T12:00:00Z" };
+  let resolveOld!: (page: typeof old[]) => void;
+  const onlineHistory = vi.fn()
+    .mockImplementationOnce(() => new Promise<typeof old[]>(resolve => { resolveOld = resolve; }))
+    .mockRejectedValueOnce(new Error("Denied"));
+  Object.assign(client, { onlineHistory });
+  const { services } = renderApp({ path: "/replays", client });
+  expect(await screen.findByText("Ari")).toBeVisible();
+  expect(onlineHistory).not.toHaveBeenCalled();
+  act(() => services.account.setState({ status: eligible }));
+  await waitFor(() => expect(onlineHistory).toHaveBeenCalledOnce());
+  act(() => services.account.setState({ status: null }));
+  await act(async () => resolveOld([old]));
+  expect(screen.queryByText("conceded")).toBeNull();
+  expect(onlineHistory).toHaveBeenCalledOnce();
+  act(() => services.account.setState({ status: { ...eligible, public_id: "another-account" } }));
+  expect(await screen.findByText(/Online history couldn’t load/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Watch" })).toBeEnabled();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it.each([false, true])("opens a downloaded file as seat two without room calls (both sides %s)", async both => {
@@ -956,11 +1011,14 @@ it.each([false, true])("opens a downloaded file as seat two without room calls (
   const start = await client.startGame({ pack_id: FAKE_PACK.pack_id, decks: FAKE_PACK.decks.slice(0,2).map(d => d.id), human_seat: 0 });
   const file = { manifest: { ...new RoomClient().setup.manifest, rules_version: "older-1" },
     board: FAKE_PACK, finished_at: "2026-12-17T12:00:00Z", timer: { preset: "store" } };
+  const [top, bottom] = FAKE_PACK.cards;
+  const piles = { hand: [top!.id], deck: [top!.id, bottom!.id], life: [bottom!.id, top!.id], deck_list: [top!.id] };
   const history = vi.fn();
   const remote = vi.fn();
   const read = vi.fn(async (id: number, step: number, seat: number) => ({
     replay_id: id, step, total_steps: 2, log: [],
     observation: { ...start.observation, view: { ...start.observation.view, viewer: seat } },
+    ...(both && step === 2 && { final_zones: [piles, piles] }),
     ...(!both && step === 2 && { post_game_reveal: { hand: [], deck: [], life: [] } }),
   }));
   Object.assign(client, {
@@ -977,10 +1035,27 @@ it.each([false, true])("opens a downloaded file as seat two without room calls (
   await userEvent.click(screen.getByRole("button", { name: "Go to the end" }));
   await waitFor(() => expect(services.replay.getState().frame?.step).toBe(2));
   if (both) {
-    await userEvent.selectOptions(screen.getByLabelText("Seen from"), "0");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Reveal both sides" }));
     await waitFor(() => expect(read).toHaveBeenCalledWith(0, 2, 0));
+    expect(services.replay.getState().seat).toBe(1);
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.final-cards")!;
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new Event("close")); };
+    await userEvent.click(screen.getByRole("button", { name: "Opponent’s cards" }));
+    const cards = within(screen.getByRole("dialog", { name: "Opponent’s cards" }));
+    await userEvent.click(cards.getByRole("button", { name: "Deck 2" }));
+    expect(cards.getByText("Next draw first")).toBeVisible();
+    expect(cards.getByRole("button", { name: `1. ${top!.name}` })).toBeVisible();
+    await userEvent.click(cards.getByRole("button", { name: "Life 2" }));
+    expect(cards.getByText("Top card first")).toBeVisible();
+    expect(cards.getByRole("button", { name: `1. ${bottom!.name}` })).toBeVisible();
+    await userEvent.click(cards.getByRole("button", { name: "Deck list 1" }));
+    expect(cards.queryByText("Next draw first")).toBeNull();
+    await userEvent.click(cards.getByRole("button", { name: "Close" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Reveal both sides" }));
+    expect(screen.queryByRole("button", { name: "Opponent’s cards" })).toBeNull();
   } else {
-    expect(screen.queryByLabelText("Seen from")).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Reveal both sides" })).toBeNull();
     expect(screen.getByRole("button", { name: "Opponent’s cards" })).toBeVisible();
   }
   expect(remote).not.toHaveBeenCalled();
@@ -1122,6 +1197,13 @@ it("returns to a playing seat across games, blocks replacing it and clears the p
   await openRoom(app);
   await userEvent.click(screen.getByRole("button", { name: "Create room" }));
   await screen.findByRole("region", { name: "Your hand" }, { timeout: 3500 });
+  const original = app.services.game.getState().snapshot!.game_id;
+  await userEvent.click(screen.getByRole("button", { name: "Test game menu" }));
+  await userEvent.click(within(screen.getByRole("navigation", { name: "Game menu" })).getByRole("link", { name: "Game settings" }));
+  await screen.findByRole("region", { name: "Game settings" });
+  await userEvent.click(screen.getByRole("button", { name: /Test game room · Playing/ }));
+  await screen.findByRole("region", { name: "Your hand" });
+  expect(app.services.game.getState().snapshot?.game_id).toBe(original);
   await act(() => app.router.navigate({ to: "/" }));
   act(() => {
     app.services.game.setState({ pack: { ...FAKE_PACK, unofficial: true } });
@@ -1150,7 +1232,7 @@ it.each([true, false])("recovers only a still-live seat for the signed-in player
   const restoreRoom = vi.fn(async () => alive ? { game_id: 7, code: "private", seat: 0, board: FAKE_PACK, status: client.setup } : null);
   const app = renderApp({ client: Object.assign(client, { restoreRoom }) });
   await screen.findByRole("button", { name: "Test game" });
-  act(() => app.services.account.setState({ status: { public_id: "player" } as never }));
+  act(() => app.services.account.setState({ status: { ...eligible, public_id: "player" } }));
   await waitFor(() => expect(restoreRoom).toHaveBeenCalledOnce());
   if (alive) {
     await userEvent.click(await screen.findByRole("button", { name: "Test game room · Waiting for friend" }));
@@ -1193,7 +1275,7 @@ it("never attaches a late recovery reply to another account", async () => {
   const close = vi.spyOn(client, "closeGame");
   const app = renderApp({ client: Object.assign(client, { restoreRoom }) });
   await screen.findByRole("button", { name: "Test game" });
-  act(() => app.services.account.setState({ status: { public_id: "first" } as never }));
+  act(() => app.services.account.setState({ status: { ...eligible, public_id: "first" } }));
   await waitFor(() => expect(restoreRoom).toHaveBeenCalledOnce());
   act(() => app.services.account.setState({ status: null }));
   await act(async () => { release(); await hold; });
@@ -1285,6 +1367,31 @@ it("keeps practice off by default and previews the invitation before accepting r
   expect(enter).toHaveBeenCalledWith(expect.anything(), FAKE_PACK.pack_id, expect.anything(), "ABCDEFGHIJKL", false, undefined, true);
 });
 
+it("joins a friend by code and waits for Play before marking the guest ready", async () => {
+  vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
+  const base = new RoomClient();
+  const code = "ABCDEFGHIJKL";
+  base.setup = { ...base.setup, ready: [true, false], programs: [null, null], session_id: code };
+  const enter = base.enterRoom.bind(base);
+  const client = Object.assign(base, {
+    sessionCatalog: async () => [base.setup.manifest],
+    previewRoom: async () => ({ rewind: false, manifest: base.setup.manifest, timer: base.setup.clock.timer }),
+    enterRoom: async (...args: Parameters<typeof enter>) => ({ ...await enter(...args), seat: 1 }),
+    readyRoom: vi.fn(async () => ({ ...base.setup, ready: [true, true] })),
+  });
+  const app = renderApp({ client });
+  await enterTestGame();
+  act(() => app.services.account.setState({ status: eligible }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Play a friend/ }));
+  await userEvent.type(await screen.findByLabelText("Join code"), code);
+  await userEvent.click(screen.getByRole("button", { name: "Join" }));
+  const play = await screen.findByRole("button", { name: "Play" });
+  expect(screen.queryByText("Send this code to your friend")).toBeNull();
+  expect(client.readyRoom).not.toHaveBeenCalled();
+  await userEvent.click(play);
+  await waitFor(() => expect(client.readyRoom).toHaveBeenCalledTimes(1));
+});
+
 it("creates a friend session from one page and edits the empty seat without losing the invite", async () => {
   vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
   const base = new RoomClient();
@@ -1299,19 +1406,39 @@ it("creates a friend session from one page and edits the empty seat without losi
   });
   const app = renderApp({ client });
   await enterTestGame();
-  act(() => app.services.account.setState({ status: { signed_in: true, public_id: "alpha" } as never }));
+  act(() => app.services.account.setState({ status: { ...eligible, public_id: "alpha" } }));
   await userEvent.click(await screen.findByRole("button", { name: /^Play a friend/ }));
   expect(await screen.findByRole("heading", { name: "Play a friend" })).toBeVisible();
   expect(screen.queryByLabelText("Opponent’s deck")).toBeNull();
   await screen.findByLabelText("Format");
+  expect(screen.queryByLabelText("Card list")).toBeNull();
+  expect(screen.getByLabelText("Format").closest(".game-page-body")).toHaveAttribute("data-tab", "play");
   await userEvent.click(screen.getByRole("button", { name: "Create session" }));
-  expect(await screen.findByText("Waiting for a friend…")).toBeVisible();
+  expect((await screen.findByText("Waiting for a friend…")).closest(".play-status-pending")).toBeVisible();
+  const invite = screen.getByRole("region", { name: "Invite your friend" });
+  expect(invite.closest(".game-page-body")).toHaveAttribute("data-tab", "play");
+  expect(invite).toHaveTextContent("Send this code to your friend");
+  expect(within(invite).getByRole("button", { name: "Copy code" })).toBeVisible();
+  expect(invite).toHaveTextContent("The game starts when they press Play");
   expect(screen.queryByText(/rematch/i)).toBeNull();
+  // A newer list becomes available after creation. Editing the clock must not migrate this room.
+  client.sessionCatalog.mockResolvedValue([{ ...base.setup.manifest, catalog: "newer",
+    pack_version: base.setup.manifest.pack_version.split("+cards.")[0] + "+cards.2.0.0" }]);
   await userEvent.click(screen.getByText("Edit setup"));
   const sheet = within(screen.getByRole("dialog"));
   await userEvent.selectOptions(sheet.getByLabelText("Clock"), "championship");
+  const previewDeck = sheet.getByRole("button", { name: "Preview your deck" });
+  await userEvent.click(previewDeck);
+  expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  await userEvent.keyboard("{Escape}");
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(previewDeck).toHaveFocus();
+  expect(sheet.getByLabelText("Clock")).toHaveValue("championship");
+  expect(client.editSession).not.toHaveBeenCalled();
   await userEvent.click(sheet.getByText("Save setup"));
   await waitFor(() => expect(client.editSession).toHaveBeenCalledOnce());
+  expect(sheet.queryByLabelText("Card list")).toBeNull();
+  expect(client.editSession.mock.calls[0]![2].manifest).toEqual(base.setup.manifest);
   expect(client.editSession.mock.calls[0]![2].timer.preset).toBe("championship");
   expect(app.services.room.getState().lobby?.invitation).toBe(code);
 });
@@ -1329,13 +1456,14 @@ it("shows program replies inside the session and sends the requested list separa
   });
   const app = renderApp({ client, platform: { appsDirectory: async () => [listing] } });
   await enterTestGame();
-  act(() => app.services.account.setState({ status: { signed_in: true, public_id: "beta" } as never }));
+  act(() => app.services.account.setState({ status: { ...eligible, public_id: "beta" } }));
   await userEvent.click(await screen.findByRole("button", { name: /^Sparring Partner/ }));
   expect(await screen.findByRole("heading", { name: "Play Sparring Partner" })).toBeVisible();
   expect(screen.queryByLabelText("Join code")).toBeNull();
   expect(screen.queryByLabelText(/Share the finished game/)).toBeNull();
   expect(screen.getByText(/receives the complete game after it ends/)).toBeVisible();
   await screen.findByRole("option", { name: suggested.name });
+  expect(screen.getByLabelText("Opponent’s deck").closest(".game-page-body")).toHaveAttribute("data-tab", "play");
   expect(client.programDecks).toHaveBeenCalledWith(listing.program, base.setup.manifest, false);
   const picker = screen.getByLabelText("Opponent’s deck");
   expect(picker).toHaveValue("");
@@ -1343,7 +1471,12 @@ it("shows program replies inside the session and sends the requested list separa
     .toEqual(["Their choice", suggested.name, "Paste a list · Experimental"]);
   await userEvent.selectOptions(picker, "paste");
   expect(screen.getByText(/Sparring Partner may decline this deck/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Preview opponent’s deck" })).toBeNull();
   await userEvent.selectOptions(picker, "rec:example");
+  await userEvent.click(screen.getByRole("button", { name: "Preview opponent’s deck" }));
+  expect(screen.getByRole("dialog", { name: suggested.name })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  expect(picker).toHaveValue("rec:example");
   await userEvent.click(screen.getByRole("button", { name: "Start" }));
   const agree = screen.queryByRole("button", { name: "Agree and play" });
   if (agree) await userEvent.click(agree);
@@ -1351,7 +1484,8 @@ it("shows program replies inside the session and sends the requested list separa
   expect(screen.getByText("2 players ahead of you")).toBeVisible();
   expect(base.entered.mock.calls[0]![5]).toMatchObject({ requested_program: listing.program, program_deck: suggested.deck });
   base.setup = { ...base.setup, invite_status: { state: "declined", reason: "update_required", component: "card_list", message: "Please update." } };
-  expect(await screen.findByText("Update your card list to play", {}, { timeout: 4000 })).toBeVisible();
+  expect((await screen.findByText("Update your card list to play", {}, { timeout: 4000 })).closest(".play-status-unavailable")).toBeVisible();
+  expect(document.querySelector(".play-status-spinner")).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
@@ -1373,7 +1507,7 @@ it("requires agreement before inviting and always signs Ready for the verified a
   await enterTestGame();
   act(() => {
     app.services.settings.getState().set({ advanced: true });
-    app.services.account.setState({ status: { signed_in: true, public_id: "session-terms" } as never });
+    app.services.account.setState({ status: { ...eligible, public_id: "session-terms" } });
   });
   const start = await screen.findByRole("button", { name: /^Sparring Partner/ });
   expect(screen.queryByText("unlisted-example")).toBeNull();
@@ -1389,7 +1523,7 @@ it("requires agreement before inviting and always signs Ready for the verified a
   expect(ready.mock.calls[0]).toEqual([expect.any(Number), 8, listing.program]);
 });
 
-async function completedSession(incoming = false, legacy = false, program = false) {
+async function completedSession(incoming = false, legacy = false, program = false, download?: "missing" | "error" | "retry" | "ready") {
   const base = new RoomClient();
   const code = "ABCDEFGHIJKL";
   const pack = { ...FAKE_PACK, supports_rewind: true, formats: [
@@ -1428,6 +1562,24 @@ async function completedSession(incoming = false, legacy = false, program = fals
   await enterTestGame();
   const a = await client.enterRoom("", pack.pack_id, base.setup.own_deck);
   const old = a.game_id;
+  const card = FAKE_PACK.cards[0]!.id;
+  const cards = { hand: [card], life: [card], deck: [card], deck_list: [card, card] };
+  const final_zones = [{ ...cards, deck: [] }, cards];
+  let attempts = 0;
+  if (download) Object.assign(client, {
+    finishedReplayCards: vi.fn(async () => {
+      if (download === "error") throw new Error("Older referee download unavailable");
+      return { cards: download === "ready" ? final_zones : null };
+    }),
+  });
+  const recordReader = vi.fn(async () => {
+    if (download === "retry" && attempts++ === 0) throw new Error("Record not saved yet");
+    return 2;
+  });
+  if (program) Object.assign(client, {
+    openRoomRecord: recordReader,
+    roomRecordFrame: async () => ({ final_zones }),
+  });
   act(() => app.services.library.getState().select(pack));
   await act(async () => {
     await app.services.game.getState().openRoom(client.position, pack, program ? {
@@ -1436,13 +1588,58 @@ async function completedSession(incoming = false, legacy = false, program = fals
     await app.router.navigate({ to: "/game" });
   });
   client.position = { ...client.position, online: { revision: 2, session_id: legacy ? undefined : code }, status: "over",
+    ...(!legacy && !program && { final_zones, post_game_reveal: { ...cards, deck: cards.deck_list } }),
     outcome: { winner: 0, reason: { kind: "conceded" }, turn: 1, decks: [] } };
   await act(async () => app.services.game.getState().pollRoom());
-  if (!legacy) await screen.findByRole("region", { name: program ? "Program session" : "Friend session" });
-  return { client, app, old, setup, beta };
+  if (!legacy) {
+    const result = await screen.findByRole("dialog", { name: "You win" });
+    expect(app.router.state.location.pathname).toBe("/game");
+    await userEvent.click(within(result).getByText("View board"));
+    if (download === "retry") {
+      await userEvent.click(await screen.findByRole("button", { name: "Retry loading cards" }));
+    }
+    const dialog = await waitFor(() => {
+      const element = document.querySelector<HTMLDialogElement>("dialog.final-cards");
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new Event("close")); };
+    await userEvent.click(await screen.findByRole("button", { name: "Opponent’s cards" }));
+    const piles = within(screen.getByRole("dialog", { name: "Opponent’s cards" }));
+    await userEvent.click(piles.getByRole("button", { name: /Deck 1/ }));
+    expect(piles.getByText("Next draw first")).toBeVisible();
+    await userEvent.click(piles.getByRole("button", { name: /Life 1/ }));
+    expect(piles.getByText("Top card first")).toBeVisible();
+    await userEvent.click(piles.getByRole("button", { name: /Deck list.*2/ }));
+    expect(piles.queryByText("Next draw first")).toBeNull();
+    await userEvent.click(piles.getByText("See your cards"));
+    await userEvent.click(piles.getByRole("button", { name: /Deck 0/ }));
+    expect(piles.getByText("No cards left in Deck.")).toBeVisible();
+    await userEvent.click(piles.getByText("Close"));
+    await userEvent.click(screen.getByRole("button", { name: "Back to session" }));
+    await screen.findByRole("region", { name: program ? "Program session" : "Friend session" });
+  }
+  return { client, app, old, setup, beta, recordReader };
 }
 
-it("uses the exact referee’s recommendations on change setup and ignores late replies", async () => {
+it.each(["missing", "error", "retry", "ready"] as const)("loads finished program cards through the authorized record when download is %s", async download => {
+  const { recordReader } = await completedSession(false, false, true, download);
+  expect(recordReader).toHaveBeenCalledTimes(download === "ready" ? 0 : download === "retry" ? 2 : 1);
+});
+
+it("hides the finished game shortcut and lets you change deck without sending a rematch", async () => {
+  const { client } = await completedSession(false, false, true);
+  expect(screen.queryByText("Back to your game")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Change deck" }));
+  const dialog = screen.getByRole("dialog", { name: "Change deck" });
+  expect(dialog).toHaveClass("setup-dialog");
+  expect(within(dialog).getByRole("combobox", { name: "Your deck" }).closest(".session-row")).toBeTruthy();
+  await userEvent.click(within(dialog).getByText("Use deck"));
+  expect(client.sessionAct).not.toHaveBeenCalled();
+});
+
+it("uses the exact referee’s recommendations when editing the next game and ignores late replies", async () => {
   const { client, old, setup, beta } = await completedSession(false, false, true);
   const deck = { cards: FAKE_PACK.decks[1]!.cards };
   const main = { id: "same", name: "Main list", deck };
@@ -1450,7 +1647,7 @@ it("uses the exact referee’s recommendations on change setup and ignores late 
   const menu = vi.fn(async (_program: string, _manifest: typeof beta | typeof setup.manifest, channel: boolean) =>
     channel ? [{ ...main, name: "Event list" }] : new Promise<typeof main[]>(resolve => { finish = resolve; }));
   Object.assign(client, { programDecks: menu });
-  await userEvent.click(screen.getByRole("button", { name: "Change setup" }));
+  await userEvent.click(screen.getByRole("button", { name: "Edit next game" }));
   const sheet = within(screen.getByRole("dialog"));
   await waitFor(() => expect(menu).toHaveBeenCalledWith(listing.program, setup.manifest, false));
   await userEvent.selectOptions(sheet.getByLabelText("Format"), "event");
@@ -1459,7 +1656,7 @@ it("uses the exact referee’s recommendations on change setup and ignores late 
   await act(async () => finish([main]));
   expect(sheet.queryByRole("option", { name: "Main list" })).toBeNull();
   await userEvent.selectOptions(sheet.getByLabelText("Opponent’s deck"), "rec:same");
-  await userEvent.click(sheet.getByText("Propose setup"));
+  await userEvent.click(sheet.getByText("Play again"));
   expect(client.sessionAct).toHaveBeenCalledWith(old, expect.objectContaining({ program_deck: deck }), true, undefined);
 });
 
@@ -1470,7 +1667,7 @@ it("keeps the default available if recommendations fail and retries without stal
     { id: "app", name: "Available now", deck: { cards: FAKE_PACK.decks[1]!.cards } },
   ]);
   Object.assign(client, { programDecks: menu });
-  await userEvent.click(screen.getByRole("button", { name: "Change setup" }));
+  await userEvent.click(screen.getByRole("button", { name: "Edit next game" }));
   const sheet = within(screen.getByRole("dialog"));
   await userEvent.click(await sheet.findByRole("button", { name: "Try again" }));
   await sheet.findByRole("option", { name: "Available now" });
@@ -1478,22 +1675,22 @@ it("keeps the default available if recommendations fail and retries without stal
   await userEvent.selectOptions(sheet.getByLabelText("Format"), "event");
   expect(sheet.getByLabelText("Opponent’s deck")).toHaveValue("");
   expect(sheet.queryByRole("option", { name: "Available now" })).toBeNull();
-  await userEvent.click(sheet.getByText("Propose setup"));
+  await userEvent.click(sheet.getByText("Play again"));
   expect(client.sessionAct).toHaveBeenCalledWith(old, expect.not.objectContaining({ program_deck: expect.anything() }), true, undefined);
 });
 
 it("includes sharing on app rematches and setup changes without asking again", async () => {
   const { client, old, setup } = await completedSession(false, false, true);
-  await userEvent.click(screen.getByText("Offer rematch"));
+  await userEvent.click(screen.getByText("Play again"));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(client.sessionAct).toHaveBeenLastCalledWith(old,
     { kind: "offer", setup, deck: client.setup.own_deck, share_record: true }, false, undefined);
   await userEvent.click(await screen.findByText("Cancel offer"));
-  await userEvent.click(await screen.findByRole("button", { name: "Change setup" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Edit next game" }));
   const sheet = within(screen.getByRole("dialog"));
   expect(sheet.queryByLabelText(/Share the finished game/)).toBeNull();
   await userEvent.selectOptions(sheet.getByLabelText("Clock"), "championship");
-  await userEvent.click(sheet.getByText("Propose setup"));
+  await userEvent.click(sheet.getByText("Play again"));
   expect(client.sessionAct).toHaveBeenLastCalledWith(old,
     { kind: "offer", setup: { ...setup, timer: { preset: "championship" } }, deck: client.setup.own_deck, share_record: true }, false, undefined);
 });
@@ -1507,20 +1704,21 @@ it("keeps the session after a result and proposes a new release, clock and share
   await userEvent.click(screen.getByRole("button", { name: "Offer rematch" }));
   expect(client.sessionAct).toHaveBeenLastCalledWith(old, { kind: "offer", deck: client.setup.own_deck, setup }, false, undefined);
   await userEvent.click(await screen.findByText("Cancel offer"));
-  await userEvent.click(await screen.findByRole("button", { name: "Change setup" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Edit next game" }));
   const sheet = within(screen.getByRole("dialog"));
   await userEvent.selectOptions(sheet.getByRole("combobox", { name: "Format" }), "event");
   await userEvent.selectOptions(sheet.getByRole("combobox", { name: "Clock" }), "custom");
   fireEvent.change(sheet.getByLabelText("Minutes"), { target: { value: "17" } });
   await userEvent.click(sheet.getByLabelText(/Allow rewind/));
+  expect(sheet.getByRole("combobox", { name: /Accepted rewinds/ })).toHaveValue("5");
   await userEvent.selectOptions(sheet.getByRole("combobox", { name: /Accepted rewinds/ }), "unlimited");
-  await userEvent.click(sheet.getByText("Propose setup"));
+  await userEvent.click(sheet.getByText("Offer rematch"));
   expect(client.sessionAct).toHaveBeenLastCalledWith(old, { kind: "offer", deck: client.setup.own_deck,
     setup: { ...setup, manifest: beta, timer: { preset: "custom", minutes: 17 }, rewind: true, rewind_limit: null } }, true, undefined);
-  expect(await screen.findByText("Waiting for River to accept")).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Waiting for River to accept")).toBeVisible());
 });
 
-it("accepts one named proposal, enters the new game without a code and confirms leaving", async () => {
+it("accepts one named proposal and keeps Concede without Leave session in an active match", async () => {
   const { app, client, old, beta } = await completedSession(true);
   expect(await screen.findByText(/Unlimited accepted rewinds/)).toBeVisible();
   await userEvent.click(screen.getByText("Accept and play"));
@@ -1530,11 +1728,15 @@ it("accepts one named proposal, enters the new game without a code and confirms 
   expect(client.sessionNext).toHaveBeenCalledExactlyOnceWith(old, "MLKJIHGFEDCB", true, beta);
   const id = app.services.game.getState().snapshot!.game_id;
   expect(id).not.toBe(old);
-  await userEvent.click(screen.getByText("Leave session…"));
+  expect(screen.queryByText("Leave session…")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Leave session" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Concede" })).toBeVisible();
+  const position = app.services.game.getState().snapshot;
+  await userEvent.click(screen.getByRole("button", { name: /^Profile:/ }));
+  await userEvent.keyboard("{Escape}");
+  expect(app.services.game.getState().snapshot).toBe(position);
+  expect(app.router.state.location.pathname).toBe("/game");
   expect(client.abandonRoom).not.toHaveBeenCalled();
-  await userEvent.click(within(screen.getByRole("dialog", { name: "Leave session?" })).getByText("Leave session"));
-  expect(client.abandonRoom).toHaveBeenCalledExactlyOnceWith(id, 0);
-  await waitFor(() => expect(app.services.game.getState().snapshot).toBeNull());
 });
 
 it("keeps legacy games single and explains how to unlock sessions", async () => {
@@ -1573,7 +1775,7 @@ async function startProgramSessionSetup() {
   });
   const app = renderApp({ client, platform: { appsDirectory: async () => [listing] } });
   await enterTestGame();
-  act(() => app.services.account.setState({ status: { signed_in: true, public_id: "session-setup" } as never }));
+  act(() => app.services.account.setState({ status: { ...eligible, public_id: "session-setup" } }));
   await userEvent.click(await screen.findByRole("button", { name: /^Sparring Partner/ }));
   await screen.findByLabelText("Format");
   await userEvent.click(screen.getByRole("button", { name: "Start" }));
@@ -1596,11 +1798,37 @@ it("withdraws a late app admission when the player has left setup", async () => 
   expect(ready).not.toHaveBeenCalled();
 });
 
+it("keeps the room wait stable across retries and stops when cancelled", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { client } = await startProgramSessionSetup();
+    const enter = vi.spyOn(client, "enterRoom").mockRejectedValue(new Error(queued));
+    await userEvent.click(screen.getByRole("button", { name: "Agree and play" }));
+    const stop = await screen.findByRole("button", { name: "Stop waiting" });
+    for (const count of [2, 3]) {
+      await act(() => vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS));
+      expect(enter).toHaveBeenCalledTimes(count);
+      expect(stop).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Stop waiting" })).toBe(stop);
+    }
+    await userEvent.click(stop);
+    await act(() => vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS));
+    expect(enter).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps the queued setup visible and fixed until Stop waiting releases it", async () => {
   const { client } = await startProgramSessionSetup();
   const enter = vi.spyOn(client, "enterRoom").mockRejectedValueOnce(new Error("You're in the queue"));
   await userEvent.click(screen.getByRole("button", { name: "Agree and play" }));
   const stop = await screen.findByRole("button", { name: "Stop waiting" });
+  expect(document.querySelector(".play-status-spinner")).toBeVisible();
+  expect(screen.getByText("Waiting for a game room")).toBeVisible();
+  expect(screen.getByText(/automatically every 20 seconds/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
   const controls = ["Your deck", "Clock", "Opponent’s deck", "Format"];
   for (const name of controls) expect(screen.getByLabelText(name)).toBeDisabled();
   await userEvent.click(stop);
@@ -1611,4 +1839,119 @@ it("keeps the queued setup visible and fixed until Stop waiting releases it", as
   await waitFor(() => expect(enter).toHaveBeenCalledTimes(2));
   expect(enter.mock.calls[1]![2]).toBe(FAKE_PACK.decks[1]!.id);
   expect(enter.mock.calls[1]!.at(-1)).toEqual({ preset: "championship" });
+});
+
+it.each([null, { ...eligible, online: false }, { ...eligible, blocked: true }])(
+  "keeps an ineligible account out of named setup and direct links (%s)", async status => {
+    vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
+    const client = Object.assign(new RoomClient(), {
+      registeredPrograms: vi.fn(async () => [listing.program]),
+      sessionCatalog: vi.fn(async () => []),
+    });
+    const ui = renderApp({ client, platform: { appsDirectory: async () => [listing] } });
+    await enterTestGame();
+    act(() => ui.services.account.setState({ status }));
+    expect(screen.queryByRole("button", { name: /^Sparring Partner/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Play both sides/ })).toBeEnabled();
+    await act(() => ui.router.navigate({ to: "/play/$mode", params: { mode: "app" }, search: { program: listing.program } }));
+    expect(screen.getByText(/play online|Confirm your agreement/)).toBeVisible();
+    expect(screen.queryByLabelText("Your deck")).toBeNull();
+    expect(client.registeredPrograms).not.toHaveBeenCalled();
+    expect(client.sessionCatalog).not.toHaveBeenCalled();
+    expect(client.entered).not.toHaveBeenCalled();
+  });
+
+it.each([["1.1.0", "1.1.0"], ["2.0.0", "1.10.0"]])(
+  "automatically selects a supported Standard list for installed %s, expecting %s", async (installed, expected) => {
+  vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
+  const base = new RoomClient();
+  const make = (suffix: string) => ({ ...base.setup.manifest, format: "standard", pack_version: "0.1.1" + suffix, catalog: "id" + suffix });
+  const client = Object.assign(base, {
+    registeredPrograms: async () => [listing.program],
+    sessionCatalog: async (_id: string, beta: boolean) => beta ? [] : [make(""), make("+cards.1.9.0"), make("+cards.1.10.0"), make("+cards.1.1.0")],
+    programDecks: vi.fn(async () => []),
+  });
+  const ui = renderApp({ client, platform: { appsDirectory: async () => [listing] } });
+  await enterTestGame();
+  act(() => {
+    ui.services.library.getState().select({ ...FAKE_PACK, pack_version: "0.1.2-beta.1+cards." + installed, formats: [
+      { id: "standard", name: "Standard", version: "1", effective_on: "2026-01-01", banned: [] },
+      { id: "event", name: "Event", beta: true, version: "1", effective_on: "2026-01-01", banned: [] }
+    ] });
+    ui.services.account.setState({ status: eligible });
+  });
+  await userEvent.click(await screen.findByRole("button", { name: /^Sparring Partner/ }));
+  await waitFor(() => expect(client.programDecks).toHaveBeenCalledWith(listing.program, make("+cards." + expected), false));
+  expect(screen.queryByLabelText("Card list")).toBeNull();
+  expect(screen.queryByText("Advanced")).toBeNull();
+  expect(screen.getByRole("option", { name: "30 min + 5 min extra" })).toBeVisible();
+  act(() => ui.services.account.setState({ status: null }));
+  expect(screen.queryByLabelText("Your deck")).toBeNull();
+  expect(client.entered).not.toHaveBeenCalled();
+});
+
+it("defaults hosted setup to current Standard, with one Extra and no rulebook or archived lists", async () => {
+  vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
+  const base = new RoomClient();
+  const formats = [
+    ["cr-1.2.1", "", ""],
+    ["extra-2021-01-01", "Extra Regulation", "2021-01-01"],
+    ["standard-2020-01-01", "Standard Regulation", "2020-01-01"],
+    ["standard-2021-01-01", "Standard Regulation", "2021-01-01"],
+    ["standard-2099-01-01", "Standard Regulation", "2099-01-01"],
+  ] as const;
+  const catalog = formats.map(([format]) => ({ ...base.setup.manifest, format, catalog: format }));
+  const client = Object.assign(base, {
+    registeredPrograms: async () => [listing.program],
+    sessionCatalog: async () => catalog,
+    programDecks: vi.fn(async () => []),
+  });
+  const ui = renderApp({ client, platform: { appsDirectory: async () => [listing] } });
+  await enterTestGame();
+  act(() => {
+    ui.services.library.getState().select({ ...FAKE_PACK, formats: formats.map(([id, name, effective_on]) =>
+      ({ id, name, effective_on, version: "1", banned: [] })) });
+    ui.services.profile.getState().remember(FAKE_PACK.game, { format: "standard-2020-01-01" });
+    ui.services.account.setState({ status: eligible });
+  });
+  await userEvent.click(await screen.findByRole("button", { name: /^Sparring Partner/ }));
+  const field = await screen.findByLabelText("Format");
+  expect(within(field).getAllByRole("option").map(o => o.textContent)).toEqual(["Standard Regulation", "Extra Regulation"]);
+  expect(field).toHaveValue("standard-2021-01-01");
+  expect(client.programDecks).toHaveBeenCalledWith(listing.program, catalog[3], false);
+  await userEvent.selectOptions(field, "extra-2021-01-01");
+  expect(client.programDecks).toHaveBeenLastCalledWith(listing.program, catalog[1], false);
+});
+
+it("previews either same-named saved list without entering a program session", async () => {
+  vi.stubEnv("VITE_TCGGYM_ONLINE", "1");
+  const base = new RoomClient();
+  const client = Object.assign(base, {
+    registeredPrograms: async () => [listing.program],
+    sessionCatalog: async () => [base.setup.manifest],
+    programDecks: async () => [],
+  });
+  const ui = renderApp({ client, platform: { appsDirectory: async () => [listing] } });
+  await enterTestGame();
+  act(() => {
+    ui.services.account.setState({ status: eligible });
+    for (const [i, deck] of FAKE_PACK.decks.slice(0, 2).entries()) {
+      ui.services.profile.getState().putDeck(FAKE_PACK.game, { ...deck, name: "Dawn", id: "local-" + i });
+    }
+  });
+  await userEvent.click(await screen.findByRole("button", { name: /^Sparring Partner/ }));
+  const mine = await screen.findByLabelText("Your deck");
+  expect(within(mine).getByText("Dawn · 1 of 2")).toBeInTheDocument();
+  expect(within(mine).getByText("Dawn · 2 of 2")).toBeInTheDocument();
+  for (const i of [0, 1]) {
+    await userEvent.selectOptions(mine, "local-" + i);
+    await userEvent.click(screen.getByRole("button", { name: "Preview your deck" }));
+    const viewer = within(screen.getByRole("dialog", { name: "Dawn" }));
+    const first = FAKE_PACK.decks[i]!.cards[0]![0];
+    const card = FAKE_PACK.cards.find(c => c.id === first)!;
+    expect(await viewer.findByRole("button", { name: "Inspect " + card.name })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(mine).toHaveValue("local-" + i);
+    expect(client.entered).not.toHaveBeenCalled();
+  }
 });

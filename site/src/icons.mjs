@@ -1,4 +1,6 @@
 const paths = {
+  anchor: 'M12 9v12M8 12h8M3 15a9 6 0 0 0 18 0M3 19v-4h4m10 0h4v4M15 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+  cards: 'M5 15 3 6l11-3 2 8M9 8h12v13H9Z',
   download: 'M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
   external: 'M5 19 19 5M6 5h13v13',

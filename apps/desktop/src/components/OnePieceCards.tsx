@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useAccount, useArt, useGame, useLibrary, useServices, useSettings, useUpdates } from "../app/context.tsx";
 import type { Account } from "./AccountCard.tsx";
 import type { CardDataStatus, Transfer } from "../stores/art.ts";
+import { GymIcon } from "./GymIcon.tsx";
 import { Button, ErrorNote } from "./Ui.tsx";
 
 // The card list is public. Pictures follow the online-play rule:
@@ -19,7 +20,7 @@ export const SOURCE_NOTICE = "card-notice-2";
 export const CARD_NOTICE = "card-notice-1";
 // The download refusal for an account without the current notice. It reopens the notice.
 export const NOTICE_REQUIRED = "Accept the One Piece card notice to add the card pictures.";
-export const NOT_INSTALLED = "The One Piece card list isn't installed yet. You can play the practice decks. It's added automatically when you're online.";
+export const NOT_INSTALLED = "Download the One Piece card list to build and import decks. Card pictures are separate.";
 export const COMMUNITY = "Community card source, not verified by TCGgym";
 const notes: Record<Exclude<CardAccess, "ready">, string> = {
   signed_out: "Sign in to add One Piece card pictures.",
@@ -46,8 +47,10 @@ function useCardData(enabled = true): CardDataStatus | null | undefined {
   return data;
 }
 
-export function CardListNote() {
+export function CardListNote({ missingOnly = false } = {}) {
   const data = useCardData();
+  if (missingOnly && (data?.version || data?.community)) return null;
+  if (data === null) return <CardListDownload />;
   return data ? <CardListLine data={data} /> : null;
 }
 
@@ -55,7 +58,41 @@ function CardListLine({ data }: { data: CardDataStatus }) {
   if (data.community && data.problem) return <p role="status">{data.problem} New games use the official card list{data.version ? ` ${data.version}` : ""}.</p>;
   if (data.community) return <p role="status"><strong>{COMMUNITY}</strong> · version {data.community.version}, {data.community.count.toLocaleString()} cards. Enable the advanced panel in app Settings, then remove it under Game settings → Rules & formats → Community card source to return to the official card list.</p>;
   if (data.version) return null;
-  return <p role="status">{NOT_INSTALLED}</p>;
+  return <CardListDownload />;
+}
+
+function CardListDownload() {
+  const { updates, platform, art } = useServices();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function download() {
+    const status = platform.art?.cardData;
+    if (!status || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      // Use the same verified download and idle refresh as automatic updates.
+      const result = await updates.getState().checkGameFeeds();
+      if (result) updates.getState().gameUpdateFound(result, false);
+      const next = await status({ type: "status" });
+      art.setState({ cardData: next });
+      if (!next.version) {
+        const note = typeof result === "string" ? result : result?.notice;
+        setError(note?.startsWith("Update TCGgym") ? note : "The card list is still missing. Check your connection and try again.");
+      }
+    } catch {
+      setError("Couldn’t download the card list. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="my-3 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface p-3">
+    <p className="min-w-48 flex-1 text-sm">{NOT_INSTALLED}</p>
+    {platform.updater?.checkGames && <Button kind="primary" disabled={busy} onClick={() => void download()}>
+      {busy ? "Downloading…" : "Download card list"}
+    </Button>}
+    {error && <p className="text-bad text-sm" role="alert">{error}</p>}
+  </div>;
 }
 
 export function PictureCredit() {
@@ -160,24 +197,26 @@ export function OnePieceCards({ access, noticed, checkUpdates, packId, compact, 
         Update pictures automatically
       </label>}
       {pictureProgress ? <PictureProgress progress={pictureProgress} /> : pending ?
-        <p role="status">Pictures {pending} will be used when the table is idle.</p> : confirm ? <>
+        <p role="status">Opening pictures…</p> : confirm ? <>
         <p>Remove the card pictures? Your card list, decks, saves and your own art stay here.</p>
         <div className="flex gap-2">
           <Button disabled={busy} kind="danger" onClick={() => void run("remove")}>Confirm removal</Button>
           <Button onClick={() => setConfirm(false)}>Cancel</Button>
         </div>
       </> : <>
-        {!pictureVersion && note && <p>{note}</p>}
+        {!pictureVersion && note && !(picker && ready) && <p>{note}</p>}
         <div className="flex flex-wrap items-center gap-2">
           {ready && pictureVersion && update !== "available" && <span role="status" className="gym-sub">
             {update === "current" ? "Up to date" : update === "failed" ? "Couldn’t check for updates." : "Checking for updates…"}
           </span>}
           {canDownload && <Button disabled={busy || notice} kind="primary" onClick={add}>
-            {pictureVersion ? "Update" : compact ? "Add pictures" : "Add One Piece pictures"}
+            {pictureVersion ? "Update" : picker ? <>
+              <GymIcon name="download" />Download from TCGgym <span className="picture-size">About 400&nbsp;MB</span>
+            </> : compact ? "Add pictures" : "Add One Piece pictures"}
           </Button>}
           {pictureVersion && <Button disabled={busy} onClick={() => setConfirm(true)}>{compact ? "Remove" : "Remove pictures"}</Button>}
         </div>
-        {canDownload && (!compact || !pictureVersion) && <p className="text-xs text-muted">The download is about 400 MB.</p>}
+        {canDownload && !picker && (!compact || !pictureVersion) && <p className="text-xs text-muted">The download is about 400 MB.</p>}
       </>}
     </>}
     {dialog}

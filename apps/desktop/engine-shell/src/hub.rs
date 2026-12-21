@@ -239,7 +239,7 @@ pub fn valid_id(id: &str) -> bool {
 
 pub fn public_files(source: &PackSource) -> Option<Files> {
     let files = match source {
-        PackSource::Onepiece => tcggym_app::ONEPIECE_FILES,
+        PackSource::Onepiece if !tcggym_app::ONEPIECE_FILES.is_empty() => tcggym_app::ONEPIECE_FILES,
         PackSource::GinRummy => tcggym_app::GIN_RUMMY_FILES,
         _ => return None,
     };
@@ -418,6 +418,11 @@ impl Hub {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn version_files(&self, id: &str, version: &str) -> Result<&[(String, String)]> {
         Ok(&self.recorded(id, version)?.files)
+    }
+
+    pub fn unload_pack(&mut self, id: &str) {
+        self.packs.remove(id);
+        self.versions.retain(|(pack, _), _| pack != id);
     }
 
     pub fn install(&mut self, files: Files) -> Result<()> {
@@ -613,6 +618,29 @@ impl Hub {
 
     pub fn has_live_game(&self) -> bool {
         self.games.values().any(|s| !s.over())
+    }
+
+    /// The local clock has frozen the board. Consume the game before returning
+    /// any hidden cards. The caller must still check disk saves for this deal.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn finish_round(&mut self, id: u32, previous: bool) -> Result<(Archive, Vec<FinalZones>)> {
+        let s = self.games.remove(&id).ok_or("No local match.")?;
+        if s.state.family_name().is_some() || s.handover || s.over() {
+            return Err("This match cannot be reviewed.".into());
+        }
+        let state = if previous {
+            // The last action crossed the cutoff and included an automatic draw.
+            let step = s.state.history().len().checked_sub(1).ok_or("Missing previous turn.")?;
+            s.state.at_play_step(step).map_err(|e| e.to_string())?
+        } else {
+            s.state
+        };
+        let replay = state.replay();
+        self.check_closed_deal(&s.request.pack_id, &replay)?;
+        let archive = Archive {
+            hub_replay: 1, request: s.request, replay, conceded_by: None, label: None,
+        };
+        Ok((archive, FinalZones::from_finished(&state)))
     }
 
     pub fn close(&mut self, id: u32) {
@@ -869,20 +897,25 @@ impl Hub {
         s.update(id, log, vec![])
     }
 
+    fn check_closed_deal(&self, pack: &str, replay: &Replay) -> Result<()> {
+        if self.games.values().any(|other| {
+            !other.over()
+                && other.request.pack_id == pack
+                && other.state.seed() == replay.seed
+                && other.state.deck_names() == replay.decks
+        }) {
+            return Err("A match with this deal is still open.".into());
+        }
+        Ok(())
+    }
+
     pub fn archive(&self, id: u32) -> Result<(Archive, ReplayListing)> {
         let s = self.session(id)?;
         if !s.over() {
             return Err("Finish the match before opening its replay.".into());
         }
         let replay = s.state.replay();
-        if self.games.values().any(|other| {
-            !other.over()
-                && other.request.pack_id == s.request.pack_id
-                && other.state.seed() == replay.seed
-                && other.state.deck_names() == replay.decks
-        }) {
-            return Err("A match with this deal is still open.".into());
-        }
+        self.check_closed_deal(&s.request.pack_id, &replay)?;
         let archive = Archive {
             hub_replay: 1,
             request: s.request.clone(),
@@ -919,6 +952,7 @@ impl Hub {
             None => pack.game.clone(),
         };
         let mut info = app.open_recorded_replay(archive.replay.clone(), game)?;
+        info.original_seat = Some(req.human_seat);
         let inner = info.replay_id;
         let catalog_hash = pack.game.pack_hash.clone();
         if let Some(seat) = archive.conceded_by {
@@ -1658,20 +1692,20 @@ mod tests {
     fn friends_on_this_computer_can_name_their_seats() {
         let mut hub = hub();
         let mut req = request(Mode::Friend, "gin-names-friend", 0, 77);
-        req.hub.player_names = vec![" Fina ".into(), "Karan".into()];
+        req.hub.player_names = vec![" Alex ".into(), "Karan".into()];
         let update = hub.start(req, || 1).unwrap();
         let id = update["game_id"].as_u64().unwrap() as u32;
         // The handover screen says who plays next, and still holds no cards.
-        assert_eq!(update["hub"], json!({"match_id": "gin-names-friend", "mode": "friend", "player_names": ["Fina", "Karan"]}));
+        assert_eq!(update["hub"], json!({"match_id": "gin-names-friend", "mode": "friend", "player_names": ["Alex", "Karan"]}));
         assert!(update.get("observation").is_none());
         let shown = hub.reveal(id).unwrap();
-        assert_eq!(shown["hub"]["player_names"], json!(["Fina", "Karan"]));
+        assert_eq!(shown["hub"]["player_names"], json!(["Alex", "Karan"]));
         let (saved, info) = hub.save(id).unwrap();
-        assert_eq!(info.label.unwrap().players, vec!["Fina".to_string(), "Karan".into()]);
+        assert_eq!(info.label.unwrap().players, vec!["Alex".to_string(), "Karan".into()]);
         assert_eq!(info.mode.as_deref(), Some("friend"));
         hub.close(id);
         let back = hub.restore(saved).unwrap();
-        assert_eq!(back["hub"]["player_names"], json!(["Fina", "Karan"]));
+        assert_eq!(back["hub"]["player_names"], json!(["Alex", "Karan"]));
 
         for bad in [vec!["x".repeat(25)], vec!["a".into(), "b".into(), "c".into()], vec!["tab\there".into()]] {
             let mut req = request(Mode::Friend, "gin-names-bad", 0, 1);
@@ -1680,7 +1714,7 @@ mod tests {
         }
         // Against the program the seats stay "You" and "Built-in program".
         let mut req = request(Mode::Program, "gin-names-program", 0, 3);
-        req.hub.player_names = vec!["Fina".into(), "Someone".into()];
+        req.hub.player_names = vec!["Alex".into(), "Someone".into()];
         let program = hub.start(req, || 1).unwrap();
         let (_, info) = hub.save(program["game_id"].as_u64().unwrap() as u32).unwrap();
         assert_eq!(info.label.unwrap().players, vec!["You".to_string(), "Built-in program".into()]);

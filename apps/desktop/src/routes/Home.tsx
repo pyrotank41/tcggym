@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { COMMUNITY, isCommunity } from "../components/OnePieceCards.tsx";
 import { useNavigate } from "@tanstack/react-router";
 import type { PackInfo, PackSource } from "@tcggym/engine-client";
@@ -6,10 +6,10 @@ import { version as interfaceVersion } from "../../package.json";
 import { onlineTable } from "../stores/room.ts";
 import { useAccount, useGame, useLibrary, useProfile, useServices, useSettings, useUpdates } from "../app/context.tsx";
 import { GymIcon } from "../components/GymIcon.tsx";
-import { ComingSoon } from "../components/ComingSoon.tsx";
 import { useAccountsOn } from "../components/TopBar.tsx";
 import { markWelcomeSeen, welcomeSeen } from "../lib/welcome.ts";
 import { Button, ErrorNote, UnofficialBadge } from "../components/Ui.tsx";
+import { AnchorIcon, directoryTitle, AddGameTile, downloadableGameId, GameDirectory, useGameInstallation } from "./GameDirectory.tsx";
 import { useSavedGames } from "./SavedGames.tsx";
 
 const bundled: PackSource[] = [{ kind: "onepiece" }, { kind: "gin-rummy" }];
@@ -34,12 +34,33 @@ export function RulesBadge({ pack, compact = false }: { pack: PackInfo; compact?
 }
 
 type GameTile = { source: PackSource; pack: PackInfo };
-export function Home() {
+export function Home({ showDirectory = false }: { showDirectory?: boolean } = {}) {
   const { client, library, profile, platform } = useServices();
   const nav = useNavigate();
+  const installation = useGameInstallation(platform);
+  const { supported, status: installStatus } = installation;
+  const [directoryOpen, setDirectoryOpen] = useState(showDirectory);
+  const addGame = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
+  const closeDirectory = () => {
+    if (showDirectory) { void nav({ to: "/", replace: true }); return; }
+    returnFocus.current = true;
+    setDirectoryOpen(false);
+  };
+  useEffect(() => {
+    if (!directoryOpen && returnFocus.current) {
+      addGame.current?.focus();
+      returnFocus.current = false;
+    }
+  }, [directoryOpen]);
   const revision = useLibrary(s => s.gameRevision);
   const error = useLibrary((s) => s.error);
   const lastGame = useProfile((s) => s.lastGame);
+  useEffect(() => {
+    if (installStatus !== "absent" || installation.pending) return;
+    if (lastGame?.kind === "onepiece") profile.getState().pick(null);
+    if (library.getState().pack?.pack_id === downloadableGameId) library.setState({ pack: null });
+  }, [installStatus, lastGame, profile, library, installation.pending]);
   const { saves, active } = useSavedGames();
   const inMatch = useGame(onlineTable);
   const [tiles, setTiles] = useState<GameTile[]>([]);
@@ -60,9 +81,14 @@ export function Home() {
 
   useEffect(() => {
     let live = true;
+    if (supported && !installStatus && installation.pending === "check") return;
+    setPending(true);
     void (async () => {
       const privatePacks = advanced ? await client.listPrivatePacks().catch(() => []) : [];
-      const sources: PackSource[] = [...(client.bundledSources ?? bundled), ...privatePacks.map(({ name }) => ({ kind: "private" as const, name }))];
+      const builtIn = supported
+        ? bundled.filter((source) => source.kind !== "onepiece" || installStatus === "installed")
+        : client.bundledSources ?? bundled;
+      const sources: PackSource[] = [...builtIn, ...privatePacks.map(({ name }) => ({ kind: "private" as const, name }))];
       const remembered = profile.getState().lastGame;
       if (advanced && remembered?.kind === "folder") sources.push(remembered);
       const results = await Promise.allSettled(sources.map(async (source) => ({ source, pack: await client.loadPack(source) })));
@@ -74,7 +100,7 @@ export function Home() {
       setPending(false);
     })();
     return () => { live = false; };
-  }, [advanced, client, profile, revision]);
+  }, [advanced, client, profile, revision, supported, installStatus, installation.pending === "check"]);
 
   const enter = ({ source, pack }: GameTile) => {
     library.getState().select(pack);
@@ -94,6 +120,7 @@ export function Home() {
   };
   const lastKey = lastGame ? sourceKey(lastGame) : null;
   const ordered = tiles
+    .filter(({ source }) => !supported || source.kind !== "onepiece" || installStatus === "installed")
     .filter(({ source }) => advanced || (source.kind !== "private" && source.kind !== "folder"))
     .sort((a, b) => Number(sourceKey(b.source) === lastKey) - Number(sourceKey(a.source) === lastKey));
   const mainPrivate = new Map<string, GameTile>();
@@ -110,15 +137,19 @@ export function Home() {
   const renderTile = (tile: GameTile) => {
     const { pack, source } = tile;
     const last = sourceKey(source) === lastKey;
+    const catalogGame = supported && source.kind === "onepiece" && pack.pack_id === downloadableGameId;
     return (
-      <button type="button" className={`shelf-tile${last ? " shelf-feature" : ""}`} data-game={pack.game} aria-label={gameName(pack)} aria-description={pack.unofficial ? "Unofficial" : undefined} key={sourceKey(source)} onClick={() => enter(tile)}>
+      <button type="button" className={`shelf-tile${last ? " shelf-feature" : ""}`} data-game={pack.game} aria-label={catalogGame ? directoryTitle : gameName(pack)} aria-description={pack.unofficial ? "Unofficial" : undefined} key={sourceKey(source)} onClick={() => enter(tile)}>
         {(last || source.kind === "private") && <span className="shelf-badge">{source.kind === "private" ? "Private" : ""}{source.kind === "private" && last ? " · " : ""}{last ? "Last played" : ""}</span>}
+        {catalogGame && <span className="shelf-anchor"><AnchorIcon /></span>}
         <span className="shelf-copy">
           <span className="shelf-heading">
-            <span className="shelf-title">{displayName(pack)}</span>
-            <UnofficialBadge unofficial={pack.unofficial} />
+            <span className="shelf-title">{catalogGame ? directoryTitle : displayName(pack)}</span>
+            {!catalogGame && <UnofficialBadge unofficial={pack.unofficial} />}
           </span>
-          <RulesBadge pack={pack} compact />
+          {catalogGame && pack.bundled && !isCommunity(pack.pack_version)
+            ? <span className="shelf-detail">✓ Verified by TCGgym</span>
+            : <RulesBadge pack={pack} compact />}
         </span>
       </button>
     );
@@ -130,36 +161,44 @@ export function Home() {
     <main className="home-page">
       <h1 className="sr-only">Home</h1>
       <div className="home-library">
-        <ErrorNote message={message ?? error} onClose={() => { setMessage(null); library.getState().clearError(); }} />
-        {active && !inMatch && <Button className="self-start" kind="primary" onClick={() => nav({ to: "/game" })}>Back to your game</Button>}
-        <section aria-labelledby="your-games">
-          <div className="shelf-head">
-            <h2 id="your-games" className="room-heading">Your games</h2>
-            <span className="shelf-version">{appVersion}{updateLine && ` · ${updateLine}`}</span>
-          </div>
-          {pending && <p role="status" className="text-muted">Finding installed games…</p>}
-          {!pending && !ordered.length && <p className="text-muted">No games found.</p>}
-          <div className="shelf">
-            {featured && renderTile(featured)}
-            {otherGames.map((tile) => renderTile(tile))}
-            <ComingSoon className="shelf-tile shelf-add" label="Coming soon"><span className="shelf-plus" aria-hidden="true">+</span><span>Add a game</span></ComingSoon>
-          </div>
-        </section>
-        {alternate.length > 0 && <details>
-          <summary>Other installed games</summary>
-          <div className="shelf mt-2">{alternate.map((tile) => renderTile(tile))}</div>
-        </details>}
-        {advanced && <details className="text-sm">
-          <summary>Advanced</summary>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button onClick={loadFolder} disabled={!platform.native}>Load a game folder</Button>
-            <span className="text-muted">For game makers: open a game from a folder on this computer.</span>
-          </div>
-        </details>}
+        {directoryOpen ? <GameDirectory
+          installation={installation}
+          bundledInstalled={tiles.some(({ pack }) => pack.pack_id === downloadableGameId)}
+          onBack={closeDirectory}
+        /> : <>
+          <ErrorNote message={message ?? error} onClose={() => { setMessage(null); library.getState().clearError(); }} />
+          {active && !inMatch && <Button className="self-start" kind="primary" onClick={() => nav({ to: "/game" })}>Back to your game</Button>}
+          <section aria-labelledby="your-games">
+            <div className="shelf-head">
+              <h2 id="your-games" className="room-heading">Your games</h2>
+              <span className="shelf-version">{appVersion}{updateLine && ` · ${updateLine}`}</span>
+            </div>
+            {installStatus === "restore" && <Button onClick={() => setDirectoryOpen(true)}>Restore {directoryTitle}</Button>}
+            {installation.error && <ErrorNote message={installation.error} onClose={installation.retryCheck} />}
+            {pending && <p role="status" className="text-muted">Finding installed games…</p>}
+            {!pending && !ordered.length && <p className="text-muted">No games found.</p>}
+            <div className="shelf">
+              {featured && renderTile(featured)}
+              {otherGames.map((tile) => renderTile(tile))}
+              <AddGameTile buttonRef={addGame} onClick={() => setDirectoryOpen(true)} />
+            </div>
+          </section>
+          {alternate.length > 0 && <details>
+            <summary>Other installed games</summary>
+            <div className="shelf mt-2">{alternate.map((tile) => renderTile(tile))}</div>
+          </details>}
+          {advanced && <details className="text-sm">
+            <summary>Advanced</summary>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button onClick={loadFolder} disabled={!platform.native}>Load a game folder</Button>
+              <span className="text-muted">For game makers: open a game from a folder on this computer.</span>
+            </div>
+          </details>}
+        </>}
       </div>
       <div className="home-bottom">
         <nav aria-label="More" className="dock">
-          <button type="button" className="dock-item" onClick={() => nav({ to: "/apps" })}><span aria-hidden="true"><GymIcon name="apps" /></span>Apps</button>
+          <button type="button" className="dock-item" onClick={() => nav({ to: "/apps" })}><span aria-hidden="true"><GymIcon name="apps" /></span>Community</button>
           <button type="button" className="dock-item" onClick={() => nav({ to: "/saved-games" })}>
             <span aria-hidden="true"><GymIcon name="saved" /></span>Saved games{saves.length > 0 && ` · ${saves.length}`}
           </button>

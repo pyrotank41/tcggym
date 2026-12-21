@@ -25,10 +25,11 @@ export function FinalCards({ piles, reveal, viewer, pack, openOnMount = false, s
   const seat = other ? 1 - viewer : viewer;
   const player = reveal ?? (piles?.length === 2 ? piles[seat] : undefined);
   if (!player) return null;
-  const labels = { hand: "Hand", life: !pack.damage_zone || pack.damage_zone === "life" ? "Life" : pack.damage_zone, deck: reveal ? "Deck list" : "Deck" };
-  const cards = player[zone];
+  const labels = { hand: "Hand", life: !pack.damage_zone || pack.damage_zone === "life" ? "Life" : pack.damage_zone, deck: reveal ? "Deck list" : "Deck", deck_list: "Deck list" };
+  const cards = player[zone] ?? [];
   const title = other ? "Opponent’s cards" : "Your cards";
   const zones: (keyof FinalZones)[] = pack.damage_zone || player.life.length ? ["hand", "life", "deck"] : ["hand", "deck"];
+  if (!reveal && player.deck_list) zones.push("deck_list");
   return <>
     {!selection && <Button onClick={() => { setOther(true); setZone("hand"); select(0); show(true); }}>Opponent’s cards</Button>}
     {createPortal(<dialog className="final-cards" ref={modal} aria-labelledby={heading} onClose={() => { show(false); onDismiss?.(); }}>
@@ -40,12 +41,12 @@ export function FinalCards({ piles, reveal, viewer, pack, openOnMount = false, s
       </header>
       <div className="final-tabs" role="group" aria-label="Card piles">
         {zones.map(z => <button key={z} type="button" aria-pressed={zone === z} onClick={() => { setZone(z); select(0); }}>
-          {labels[z]} <b>{player[z].length}</b>
+          {labels[z]} <b>{player[z]?.length}</b>
         </button>)}
-        {!reveal && zone !== "hand" && !!cards.length && <span>Top card first</span>}
+        {!reveal && !!cards.length && (zone === "deck" ? <span>Next draw first</span> : zone === "life" ? <span>Top card first</span> : null)}
       </div>
       {cards[index] ? <PileContents key={seat + zone} cards={cards} pack={pack} index={index} select={select}
-        mode={reveal ? "reveal" : zone === "hand" ? "hand" : "pile"} /> : <p className="final-empty" role="status">No cards left in {labels[zone]}.</p>}
+        mode={reveal || zone === "deck_list" ? "reveal" : zone === "hand" ? "hand" : "pile"} /> : <p className="final-empty" role="status">No cards left in {labels[zone]}.</p>}
       </>}
     </dialog>, document.body)}
   </>;

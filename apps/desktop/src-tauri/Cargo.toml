@@ -46,5 +46,6 @@ ring = "0.17"
 minisign-verify = "0.2"
 
 [dev-dependencies]
+tcggym-app = { path = "../../../crates/tcggym-app", features = ["test-game"] }
 blake2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }

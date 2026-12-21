@@ -2,7 +2,7 @@ import { formatNotes, isBetaFormat } from "../lib/formats.ts";
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { DeckRulesInfo, GameMode, LocalDeck, PackInfo } from "@tcggym/engine-client";
-import { useArt, useGame, useLibrary, useProfile, useServices, useSettings, useVisiblePack } from "../app/context.tsx";
+import { useArt, useLibrary, useProfile, useServices, useSettings, useVisiblePack } from "../app/context.tsx";
 import { Button, ErrorNote } from "../components/Ui.tsx";
 import { inferredRules } from "../lib/decks.ts";
 import { OnePieceCards } from "../components/OnePieceCards.tsx";
@@ -52,15 +52,10 @@ export function useDeckRules(pack: PackInfo | null) {
   return loaded?.pack === pack ? loaded : null;
 }
 
-/**
- * What the Play tab keeps below the ways to play: "Back to your game", a storage warning, and the card
- * pictures prompt.
- */
 export function PlayExtras() {
   const pack = useSelectedPack();
   const loading = useLibrary((s) => s.loading);
   const error = useLibrary((s) => s.error);
-  const active = useGame((s) => s.handover?.pack_id ?? (s.snapshot?.status !== "over" ? s.snapshot?.pack_id : undefined));
   const nav = useNavigate();
   const { art, platform } = useServices();
   const folder = useSettings((s) => s.artFolder);
@@ -76,7 +71,6 @@ export function PlayExtras() {
     <div className="play-versions"><RulesBadge pack={pack} /></div>
     {pack.pack_id === "onepiece-ruleset" && platform.art?.cardData && <OnePieceCards />}
     {storageError && <ErrorNote message="Local storage is unavailable. Changes will last until you close this window." />}
-    {active === pack.pack_id && <Button kind="primary" className="self-start" onClick={() => nav({ to: "/game" })}>Back to your game</Button>}
     {!platform.art?.library && platform.art && pack.art_source && artLocal?.present === 0 && artKind !== "running" &&
       <p className="text-sm text-muted" data-testid="art-prompt">Card art not downloaded yet. <button type="button" className="underline" onClick={() => { art.setState({ openPictures: true }); void nav({ to: "/hub", search: { tab: "settings" } }); }}>Get it in Game settings</button></p>}
   </div>;

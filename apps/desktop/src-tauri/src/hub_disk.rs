@@ -47,6 +47,9 @@ impl DesktopApp {
     }
 
     pub fn retain_versions(&mut self) -> Result<Vec<(String, String)>, String> {
+        if crate::game_updates::removed(&self.data) {
+            return Err("Add Unofficial One Piece TCG from Home first.".into());
+        }
         let key = crate::game_updates::key();
         let cards = key.as_ref().map(|key| crate::card_data::installed(&self.data, key)).unwrap_or_default();
         if !self.pending_pictures && !self.hub.has_live_game() && !self.app.has_live_game() {
@@ -86,6 +89,9 @@ impl DesktopApp {
                     }
                 }
             }
+        }
+        if newest.is_empty() {
+            return Err("Add Unofficial One Piece TCG from Home first.".into());
         }
         Ok(newest)
     }
@@ -160,7 +166,10 @@ impl DesktopApp {
         if self.hub.rules(pack_id).is_ok() {
             return Ok(());
         }
-        for source in [PackSource::Onepiece, PackSource::GinRummy] {
+        if pack_id == crate::game_updates::ID {
+            return self.install(&PackSource::Onepiece).map(|_| ());
+        }
+        for source in [PackSource::GinRummy] {
             let Some(files) = hub::public_files(&source) else { continue };
             if manifest_id(&files) == Some(pack_id.to_owned()) {
                 self.install(&source)?;
@@ -379,7 +388,9 @@ impl DesktopApp {
             _ => None,
         };
         let Some(archive) = archive else {
-            self.ensure_pack(crate::game_updates::ID)?;
+            if !crate::game_updates::removed(&self.data) && !crate::game_updates::all_rules(&self.data).is_empty() {
+                self.ensure_pack(crate::game_updates::ID)?;
+            }
             return self.app.open_replay(source);
         };
         self.check_no_save(&archive)?;
@@ -693,6 +704,38 @@ mod tests {
             .unwrap();
         assert_eq!(view["viewer"], 0);
         assert!(first_hand["cards"].is_null());
+        fs::remove_dir_all(&shell.data).unwrap();
+    }
+
+    #[test]
+    fn local_round_review_consumes_the_game_and_respects_the_cutoff_and_saves() {
+        let mut shell = setup("round-review");
+        let start = json!({
+            "pack_id":"onepiece-ruleset", "decks":["test-red", "test-green"], "human_seat":0,
+            "hub":{"match_id":"review-round", "mode":"program", "level":"regular", "custom_decks":[]}
+        });
+        let play = |shell: &mut DesktopApp, steps| {
+            let mut next = shell.hub.start(request(start.clone()), || 33).unwrap();
+            let id = next["game_id"].as_u64().unwrap() as u32;
+            for _ in 0..steps {
+                next = if next["status"] == "your-move" {
+                    let choice = serde_json::from_value(next["observation"]["view"]["legal_choices"][0].clone()).unwrap();
+                    shell.hub.choose(id, choice).unwrap()
+                } else {
+                    shell.hub.program(id).unwrap()
+                };
+            }
+            id
+        };
+        // Advance both copies beyond setup. Only in-play positions support rewind.
+        let first = play(&mut shell, 6);
+        let (_, expected) = shell.hub.finish_round(first, false).unwrap();
+        assert!(shell.hub.snapshot(first).is_err());
+        let id = play(&mut shell, 7);
+        shell.save(id).unwrap();
+        let (archive, zones) = shell.hub.finish_round(id, true).unwrap();
+        assert_eq!(zones, expected);
+        assert!(shell.check_no_save(&archive).is_err());
         fs::remove_dir_all(&shell.data).unwrap();
     }
 

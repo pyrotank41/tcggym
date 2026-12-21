@@ -7,15 +7,18 @@ version.workspace = true
 publish = false
 
 [features]
+hosted-game = ["host", "tcggym-app/hosted-game"]
 default = ["host"]
 desktop-tls = ["dep:rustls"]
-host = ["desktop-tls", "dep:tcggym-accounts", "dep:tokio-postgres", "dep:postgres-native-tls", "dep:native-tls", "dep:tcggym-app", "tcggym-app/cards", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:getrandom", "dep:tokio"]
+host = ["desktop-tls", "dep:futures-util", "dep:tokio-tungstenite", "dep:tcggym-accounts", "dep:tokio-postgres", "dep:postgres-native-tls", "dep:native-tls", "dep:tcggym-app", "tcggym-app/cards", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:getrandom", "dep:tokio"]
 
 [[bin]]
 name = "tcggym-server"
 required-features = ["host"]
 
 [dependencies]
+futures-util = { version = "0.3", features = ["sink"], optional = true }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
 tcggym-accounts = { path = "../tcggym-accounts", optional = true }
 tokio-postgres = { version = "0.7", optional = true, features = ["with-serde_json-1"] }
 postgres-native-tls = { version = "0.5", optional = true }
@@ -34,6 +37,7 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"], optional = true }
 
 [dev-dependencies]
+tcggym-app = { path = "../tcggym-app", features = ["test-game"] }
 tcggym-engine = { path = "../tcggym-engine", features = ["leak-tests"] }
 # The load probe spreads its clients across every core of the test machine.
 tokio = { version = "1", features = ["rt-multi-thread"] }

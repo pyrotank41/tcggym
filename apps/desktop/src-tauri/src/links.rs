@@ -137,6 +137,8 @@ pub struct AppListing {
     pub terms_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
     pub games: Vec<String>,
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,7 +149,7 @@ fn text_ok(text: &str, limit: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
 }
 
-fn tag_ok(tag: &str) -> bool {
+pub(crate) fn tag_ok(tag: &str) -> bool {
     !tag.is_empty() && tag.len() <= 40 && tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
@@ -192,12 +194,16 @@ pub fn parse_directory(body: &[u8]) -> Res<Vec<AppListing>> {
         .filter_map(|mut entry| {
             // An invalid optional homepage never hides an otherwise valid listing.
             let homepage = entry.as_object_mut()?.remove("homepage");
+            let icon = entry.as_object_mut()?.remove("icon_url");
             let mut app = serde_json::from_value::<AppListing>(entry).ok()?;
             app.link_domains.iter_mut().for_each(|domain| domain.make_ascii_lowercase());
             if let Some(serde_json::Value::String(link)) = homepage {
                 if link.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://")) {
                     app.homepage = program_page(&link, &app.link_domains).ok().map(String::from);
                 }
+            }
+            if let Some(serde_json::Value::String(link)) = icon {
+                app.icon_url = https(&link).filter(|url| url.host_str() == Some(SITE)).map(String::from);
             }
             Some(app)
         })
@@ -405,6 +411,23 @@ mod tests {
         for bad in [json!("http://example.com/"), json!("https://user@example.com/"), json!(42)] {
             entry["terms_url"] = bad;
             assert!(parse(&entry).is_empty());
+        }
+    }
+
+    #[test]
+    fn listing_icons_are_optional_and_hosted_on_the_website() {
+        let mut entry = app("partner", "https://example.com/");
+        let parse = |entry: &serde_json::Value| {
+            parse_directory(json!({"version": 1, "apps": [entry]}).to_string().as_bytes()).unwrap()
+        };
+        let icon = "https://tcggym.org/community/icon.png";
+        entry["icon_url"] = json!(icon);
+        assert_eq!(parse(&entry)[0].icon_url.as_deref(), Some(icon));
+        for bad in [json!("https://other.example/icon.png"), json!("http://tcggym.org/icon.png"),
+            json!("https://tcggym.org.example.org/icon.png"), json!("https://user@tcggym.org/icon.png"),
+            json!("https://tcggym.org:444/icon.png"), json!(42)] {
+            entry["icon_url"] = bad;
+            assert_eq!(parse(&entry)[0].icon_url, None);
         }
     }
 

@@ -88,11 +88,16 @@ impl Records {
     }
 }
 
+// Keep sequential seeks and chunks cheap without retaining an entire
+// reconstructed match indefinitely after the last reader goes away.
+const ARCHIVE_IDLE: Duration = Duration::from_secs(30);
+
 struct CachedReplay {
+    last_read: Instant,
     code: String,
     room: Room,
     // One file at a time. Never reuse the other recipient's bytes.
-    file: Option<(usize, String)>,
+    file: Option<((usize, bool), String)>,
 }
 
 pub(super) struct Store {
@@ -331,6 +336,7 @@ impl Room {
                     observation,
                     reveals,
                     post_game_reveal: None,
+                    final_zones: last.then(|| record::review_zones(&current)).flatten(),
                     timeout: if last {
                         self.meta.timeout.clone()
                     } else {
@@ -434,6 +440,16 @@ impl Room {
 }
 
 impl Store {
+    pub(super) fn release_idle_archive(&self, now: Instant) -> bool {
+        // Never delay live clock checkpoints behind a slow archive rebuild.
+        let Ok(mut cache) = self.cache.try_lock() else {
+            return false;
+        };
+        cache
+            .take_if(|entry| now.saturating_duration_since(entry.last_read) >= ARCHIVE_IDLE)
+            .is_some()
+    }
+
     pub async fn programs(&self) -> Result<Vec<String>> {
         self.db
             .query(
@@ -699,6 +715,7 @@ impl Store {
             state: None,
             streams: Default::default(),
             turn: Default::default(),
+            updates: tokio::sync::watch::channel(()).0,
         };
         if let Some(seed) = row.get::<_, Option<i64>>("seed") {
             // Never run a wall clock during reconstruction. The saved clock
@@ -778,7 +795,8 @@ impl Store {
         let mut cache = self.cache.lock().await;
         let render =
             |room: &Room| json(room.streams[viewer].frames.get(frame).ok_or(FULL)?.as_ref());
-        if let Some(hit) = cache.as_ref().filter(|r| r.code == code) {
+        if let Some(hit) = cache.as_mut().filter(|r| r.code == code) {
+            hit.last_read = Instant::now();
             return render(&hit.room);
         }
         let row = self
@@ -791,10 +809,14 @@ impl Store {
             )
             .await
             .map_err(|_| FULL)?;
+        if ended {
+            *cache = None;
+        }
         let room = self.rebuild(server, &row).await.map_err(|_| FULL)?;
         let reply = render(&room)?;
         if ended {
             *cache = Some(CachedReplay {
+                last_read: Instant::now(),
                 code: code.into(),
                 room,
                 file: None,
@@ -907,13 +929,17 @@ impl Store {
                 let viewer = usize::from(row.get::<_, Option<&str>>("player1") == Some(owner));
                 let mut cache = self.cache.lock().await;
                 if cache.as_ref().is_none_or(|entry| entry.code != *code) {
+                    // Free the previous room before allocating the replacement.
+                    *cache = None;
                     *cache = Some(CachedReplay {
+                        last_read: Instant::now(),
                         code: code.clone(),
                         room: self.rebuild(server, &row).await.map_err(|_| FULL)?,
                         file: None,
                     });
                 }
                 let entry = cache.as_mut().unwrap();
+                entry.last_read = Instant::now();
                 if let Request::Download { offset, .. } = request {
                     let room = &entry.room;
                     let both = room.meta.program_seat == Some(1 - viewer)
@@ -923,9 +949,10 @@ impl Store {
                                 .and_then(|m| m.program_id.as_ref())
                                 == Some(chosen)
                         });
-                    if entry.file.as_ref().is_none_or(|(seat, _)| *seat != viewer) {
+                    let key = (viewer, ordered_review());
+                    if entry.file.as_ref().is_none_or(|(cached, _)| *cached != key) {
                         entry.file =
-                            Some((viewer, room.download(viewer, row.get("finished"), both)?));
+                            Some((key, room.download(viewer, row.get("finished"), both)?));
                     }
                     if both {
                         self.log_release(server, code, owner, None).await?;

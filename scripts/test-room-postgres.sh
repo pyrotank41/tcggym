@@ -47,7 +47,7 @@ jit = off
 EOF
 nice -n 12 "$pg/pg_ctl" -D "$data" -l "$tmp/postgres.log" -w start >/dev/null
 admin() { "$pg/psql" -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p "$port" -d postgres -U postgres "$@"; }
-for file in supabase/tests/room-fixture.sql supabase/migrations/*.sql supabase/seed.sql supabase/tests/{accounts,head-to-head,game}.sql; do
+for file in supabase/tests/room-fixture.sql supabase/migrations/*.sql supabase/seed.sql supabase/tests/{accounts,play-shortcuts,head-to-head,game}.sql; do
   admin -f "$file"
   echo "PASS $file"
 done
@@ -67,7 +67,7 @@ export TCGGYM_TEST_CA="$tmp/ca.pem"
 if [[ ${1:-} == --serve ]]; then
   unset TCGGYM_SUPABASE_PROJECT_REF TCGGYM_SUPABASE_PUBLISHABLE_KEY
   export TCGGYM_LOOPBACK_TEST=1 TCGGYM_DATABASE_URL="$TCGGYM_TEST_DATABASE_URL" TCGGYM_DATABASE_CA_FILE="$TCGGYM_TEST_CA"
-  nice -n 12 cargo run --offline --locked -j 2 -p tcggym-server
+  nice -n 12 cargo run --offline --locked -j 2 -p tcggym-server --features tcggym-app/test-game
   exit
 fi
 export TCGGYM_TEST_PLAYERS=$(admin -Atc "select string_agg(public_id,',' order by user_id) from public.accounts")

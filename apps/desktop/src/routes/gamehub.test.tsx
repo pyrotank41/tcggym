@@ -6,7 +6,7 @@ import { enterTestGame, openPlayMode, pickFormatAndDeck, renderApp, startTestMat
 import { inferredRules } from "../lib/decks.ts";
 
 describe("game picker and hub", () => {
-  it("offers exactly One Piece and Gin Rummy on a fresh installation", async () => {
+  it("offers Gin Rummy and the game directory on a fresh desktop installation", async () => {
     class Installed extends FakeClient {
       override async loadPack(source: PackSource) {
         const gin = source.kind === "gin-rummy";
@@ -16,10 +16,10 @@ describe("game picker and hub", () => {
     // Exercise Home’s production defaults instead of the single-game test override.
     const client = new Installed();
     Reflect.deleteProperty(client, "bundledSources");
-    renderApp({ client });
+    renderApp({ client, platform: { gameInstallStatus: async () => "absent", installGame: async () => {} } });
     await screen.findByRole("button", { name: "Gin Rummy" });
-    expect([...document.querySelectorAll("button.shelf-tile")].map(tile => tile.getAttribute("aria-label")))
-      .toEqual(["One Piece", "Gin Rummy"]);
+    expect(screen.queryByRole("button", { name: "One Piece" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add a game" })).toBeEnabled();
   });
 
   it("labels only games that declare themselves unofficial on Home and in the game header", async () => {
@@ -107,8 +107,8 @@ describe("game picker and hub", () => {
     await pickFormatAndDeck("Ash");
     const clock = screen.getByRole("radiogroup", { name: "Clock" });
     expect(within(clock).getByRole("radio", { name: "Untimed" })).toHaveAttribute("aria-checked", "true");
-    await userEvent.click(within(clock).getByRole("radio", { name: /^Official/ }));
-    expect(within(clock).getByRole("radio", { name: /^Official/ })).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(within(clock).getByRole("radio", { name: /^30 min/ }));
+    expect(within(clock).getByRole("radio", { name: /^30 min/ })).toHaveAttribute("aria-checked", "true");
   });
 
   it("lists installed games, opens a chosen hub and remembers the choice", async () => {
@@ -161,7 +161,7 @@ describe("game picker and hub", () => {
 });
 
 describe("visual deck builder", () => {
-  it("lists each ready-made deck's legal formats even when Standard is selected", async () => {
+  it("shows a current warning in the library and keeps format changes in the builder", async () => {
     class Rotating extends FakeClient {
       override async loadPack(source: PackSource) {
         const pack = await super.loadPack(source);
@@ -177,9 +177,10 @@ describe("visual deck builder", () => {
     await enterTestGame();
     await userEvent.click(screen.getByRole("link", { name: "Decks" }));
     const ash = await screen.findByRole("button", { name: "Build from Ash" });
-    expect(within(ash).getByText("Legal in Extra Regulation")).toBeVisible();
+    expect(screen.queryByRole("combobox", { name: "Format" })).toBeNull();
+    expect(within(ash).getByText(/F-005 rotated out/)).toBeVisible();
     const moss = screen.getByRole("button", { name: "Build from Moss" });
-    expect(within(moss).getByText("Legal in Standard Regulation · Current, Extra Regulation")).toBeVisible();
+    expect(within(moss).queryByText(/Legal in/)).toBeNull();
     await userEvent.click(ash);
     expect(await screen.findByText(/F-005 rotated out of Standard Regulation on 2021-04-01/)).toBeVisible();
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Format" }), "extra-2021-04-01");
@@ -292,7 +293,7 @@ describe("built-in rules-family games", () => {
     expect(tile).toHaveTextContent(/Built in/);
     await userEvent.click(tile);
     expect(screen.queryByRole("button", { name: "Ranked" })).toBeNull();
-    await userEvent.click(await screen.findByRole("button", { name: /^Built-in opponent/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Play the computer/ }));
     await screen.findByRole("region", { name: "Pick an opponent" });
     expect(screen.queryByRole("radiogroup", { name: "Level" })).toBeNull();
     expect(screen.queryByRole("list", { name: "Your deck" })).toBeNull();

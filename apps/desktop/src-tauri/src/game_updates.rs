@@ -186,6 +186,7 @@ fn installed(data: &Path, public: &PublicKey) -> Vec<(Version, Files)> {
 
 // App upgrades may replace the embedded release. Keep a copy identified by
 // its build-time contents digest, independent of any network release.
+#[cfg(test)]
 fn keep_bundled(root: &Path, version: &str, files: &Files) -> std::io::Result<()> {
     fs::create_dir_all(root)?;
     if !fs::symlink_metadata(root)?.is_dir() {
@@ -208,35 +209,155 @@ fn previous_bundle(path: &Path, version: &str, digest: &Value) -> Res<(Version, 
     Ok((stable(version)?, files))
 }
 
-pub fn available(data: &Path, baseline: &Files) -> Vec<(Version, Files)> {
-    let mut releases = key()
-        .map(|public| installed(data, &public))
-        .unwrap_or_default();
+// A previous desktop cached its original game as normalized JSON. Authenticate
+// that copy by its pinned digest, including the last bundled version itself.
+fn disk_rules(data: &Path) -> Vec<(Version, Files)> {
+    let mut releases = key().map(|public| installed(data, &public)).unwrap_or_default();
     let config = pin();
-    let root = data.join("bundled-games");
-    let current = config["version"].as_str().unwrap();
-    // A read-only data folder must still allow offline play.
-    let _ = keep_bundled(&root, current, baseline);
     for (version, digest) in config["bundled_sha256"].as_object().unwrap() {
-        if version != current && !releases.iter().any(|(v, _)| v.to_string() == *version) {
-            let path = root.join(format!("{version}.json"));
+        if !releases.iter().any(|(v, _)| v.to_string() == *version) {
+            let path = data.join("bundled-games").join(format!("{version}.json"));
             if let Ok(old) = previous_bundle(&path, version, digest) {
                 releases.push(old);
             }
         }
     }
+    releases.sort_by(|a, b| a.0.cmp(&b.0));
     releases
 }
 
-/// Every rules version on this computer, oldest first, including the one built into the app.
 pub fn all_rules(data: &Path) -> Vec<(Version, Files)> {
-    let baseline = crate::hub::public_files(&tcggym_app::dto::PackSource::Onepiece).unwrap();
-    let included = Version::parse(pin()["version"].as_str().unwrap()).unwrap();
-    let mut rules = available(data, &baseline);
-    rules.retain(|(v, _)| *v != included);
-    rules.push((included, baseline));
-    rules.sort_by(|a, b| a.0.cmp(&b.0));
+    let rules = disk_rules(data);
+    #[cfg(test)]
+    let rules = {
+        let mut rules = rules;
+        // Old desktop tests simulate upgrading a build with a bundled pack.
+        let v = stable(pin()["version"].as_str().unwrap()).unwrap();
+        if !removed(data) && !data.join("game-releases").join(v.to_string()).exists() {
+            if !rules.iter().any(|(version, _)| *version == v) {
+                rules.push((v, crate::hub::public_files(&tcggym_app::dto::PackSource::Onepiece).unwrap()));
+                rules.sort_by(|a,b| a.0.cmp(&b.0));
+            }
+        }
+        rules
+    };
     rules
+}
+
+// Keep versioned files for historical saves. A tombstone also prevents a
+// partial first download from looking installed after a restart.
+const REMOVED: &str = "onepiece-ruleset.removed";
+static CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) fn removed(data: &Path) -> bool {
+    data.join(REMOVED).try_exists().unwrap_or(true)
+}
+
+fn status(data: &Path) -> &'static str {
+    if removed(data) { return "absent"; }
+    if disk_rules(data).iter().any(|(v, _)| allowed(v, beta_enabled(data))) {
+        return "installed";
+    }
+    if ["game-releases", "bundled-games", crate::card_data::ROOT].iter()
+        .any(|d| data.join(d).read_dir().is_ok_and(|mut entries| entries.next().is_some())) {
+        return "restore";
+    }
+    "absent"
+}
+
+#[tauri::command]
+pub async fn game_install_status(s: tauri::State<'_, AppState>) -> Res<&'static str> {
+    let data = with_shell(&s, |shell| Ok(shell.data.clone()))?;
+    Ok(status(&data))
+}
+
+fn mark_removed(data: &Path) -> Res<()> {
+    fs::create_dir_all(data).map_err(|e| e.to_string())?;
+    if !removed(data) {
+        fs::File::create_new(data.join(REMOVED)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+async fn prepare(data: &Path, web: &impl Get) -> Res<()> {
+    let public = key()?;
+    let signed = include_bytes!("../../../../crates/tcggym-app/bundled-rules-feed.json");
+    let release = verify(signed, &public)?;
+    let config = pin();
+    if release.version != config["version"] || release.sha256 != config["sha256"] || release.url != config["url"] {
+        return Err(BAD.into());
+    }
+    if !disk_rules(data).iter().any(|(v, _)| v.to_string() == release.version) {
+        let tar = web.get(&release.url, MAX_ARCHIVE).await
+            .map_err(|_| "Couldn’t download the game. Check your connection and try again.")?;
+        checked(&release, &tar)?;
+        // Keep a damaged copy out of the active path without discarding it.
+        let root = data.join("game-releases");
+        let path = root.join(&release.version);
+        if path.exists() && fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+            let backup = tempfile::Builder::new().prefix("damaged-").tempdir_in(&root).map_err(|e| e.to_string())?;
+            fs::rename(&path, backup.path().join("original")).map_err(|e| e.to_string())?;
+            let _ = backup.keep();
+        }
+        install(data, signed, &tar, &public)?;
+    }
+    // Never publish a fresh game containing only the example cards.
+    if !has_playable_cards(data, &public)? {
+        crate::card_data::fetch_channel(data, None, beta_enabled(data), web).await
+            .map_err(|_| "Couldn’t install the card list. Check your connection and try again.")?;
+        if !has_playable_cards(data, &public)? {
+            return Err("No compatible card list is available. Check for a TCGgym update.".into());
+        }
+    }
+    Ok(())
+}
+
+fn has_playable_cards(data: &Path, public: &PublicKey) -> Res<bool> {
+    let beta = beta_enabled(data);
+    let Some((_, rules)) = disk_rules(data).into_iter().rev().find(|(v, _)| allowed(v, beta)) else {
+        return Ok(false);
+    };
+    for cards in crate::card_data::installed(data, public) {
+        if cards.version().is_ok_and(|v| allowed(&v, beta)) {
+            if let Some(files) = cards.combine(&rules)? {
+                tcggym_app::cards::playable(&files)?;
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+pub async fn install_game(s: tauri::State<'_, AppState>) -> Res<()> {
+    let _change = CHANGES.lock().await;
+    let data = with_shell(&s, |shell| Ok(shell.data.clone()))?;
+    add_to_library(&data, &Web).await
+}
+
+async fn add_to_library(data: &Path, web: &impl Get) -> Res<()> {
+    if status(data) == "installed" { return Ok(()); }
+    mark_removed(data)?;
+    prepare(data, web).await?;
+    fs::remove_file(data.join(REMOVED)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn remove_game(s: tauri::State<'_, AppState>, rooms: tauri::State<'_, crate::online::Rooms>) -> Res<()> {
+    let _change = CHANGES.lock().await;
+    if rooms.in_room().await { return Err("Leave your online session before removing a game.".into()); }
+    with_shell(&s, remove_from_library)
+}
+
+fn remove_from_library(shell: &mut crate::DesktopApp) -> Res<()> {
+    if shell.hub.has_live_game() || shell.app.has_live_game() {
+        return Err("Finish your game before removing it.".into());
+    }
+    mark_removed(&shell.data)?;
+    shell.app.unload_pack(ID);
+    shell.hub.unload_pack(ID);
+    shell.pending_release = false;
+    shell.card_images = None;
+    Ok(())
 }
 
 /// Where feeds and archives come from: the web, or a fixed set of answers in tests.
@@ -366,6 +487,8 @@ pub async fn check_game_updates(
     structured: Option<bool>,
 ) -> Res<Value> {
     let data = with_shell(&s, |shell| Ok(shell.data.clone()))?;
+    let _change = CHANGES.lock().await;
+    if status(&data) != "installed" { return Ok(Value::Null); }
     let rules = check_rules(&s).await;
     let cards = crate::card_data::check(&s).await;
     let pictures = crate::card_pictures::check(&data, &accounts).await;
@@ -883,6 +1006,89 @@ pub(crate) mod tests {
         for (card, version) in [("TC P01", "0.1.2"), ("TC-P01", "next"), ("", "0.1.2"), ("TC-P01&x=1", "0.1.2")] {
             assert!(report_url(card, version).is_err());
         }
+    }
+
+    struct Offline;
+    impl Get for Offline {
+        async fn get(&self, _: &str, _: usize) -> Res<Vec<u8>> {
+            Err("Offline".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_install_is_opt_in_and_old_copies_are_verified() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        assert_eq!(status(data), "absent");
+        assert!(disk_rules(data).is_empty());
+        mark_removed(data).unwrap();
+        assert!(prepare(data, &Offline).await.is_err());
+        assert_eq!(status(data), "absent");
+        fs::remove_file(data.join(REMOVED)).unwrap();
+        let files = crate::hub::public_files(&PackSource::Onepiece).unwrap();
+        let folder = data.join("bundled-games");
+        let pin = pin();
+        let version = pin["version"].as_str().unwrap();
+        keep_bundled(&folder, version, &files).unwrap();
+        assert_eq!(status(data), "installed");
+        assert_eq!(disk_rules(data)[0].1, files);
+        fs::write(folder.join(format!("{version}.json")), "[]").unwrap();
+        assert_eq!(status(data), "restore");
+        assert!(disk_rules(data).is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "downloads the published game and cards into a disposable profile"]
+    async fn directory_public_download_and_offline_reinstall() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path();
+        let save = data.join("saved-deck");
+        fs::write(&save, "untouched").unwrap();
+        struct RulesOnly;
+        impl Get for RulesOnly {
+            async fn get(&self, url: &str, max: usize) -> Res<Vec<u8>> {
+                if url == pin()["url"].as_str().unwrap() { Web.get(url, max).await }
+                else { Err("Interrupted before card list".into()) }
+            }
+        }
+        assert!(add_to_library(data, &RulesOnly).await.is_err());
+        assert_eq!(status(data), "absent");
+        assert_eq!(disk_rules(data).len(), 1);
+        add_to_library(data, &Web).await.unwrap();
+        assert_eq!(status(data), "installed");
+        let mut app = crate::hub_disk::DesktopApp::new(data.to_owned());
+        let info = app.install(&PackSource::Onepiece).unwrap();
+        assert!(info["cards"].as_array().unwrap().len() > 3000);
+        println!("Verified {} with {} cards", info["pack_version"], info["cards"].as_array().unwrap().len());
+        // A signed card release may have no starter decks. Exercise the same
+        // local deck path as an imported list without reading a player profile.
+        let mut cards = vec![serde_json::json!(["OP18-001", 1])];
+        for i in 2..=14 {
+            cards.push(serde_json::json!([format!("OP18-{i:03}"), if i == 14 { 2 } else { 4 }]));
+        }
+        let resource = info["cards"].as_array().unwrap().iter().find(|c| c["kind"] == "don").unwrap();
+        cards.push(serde_json::json!([resource["id"], 10]));
+        let deck = serde_json::json!({"id":"local-proof", "name":"Test", "cards": cards});
+        let request = serde_json::from_value(serde_json::json!({
+            "pack_id": ID, "decks": ["local-proof", "local-proof"], "human_seat": 0,
+            "hub": {"match_id": "directory-proof", "mode": "program", "level": "regular", "custom_decks": [deck]}
+        })).unwrap();
+        let state = app.hub.start(request, || 42).unwrap();
+        let saved = app.save(state["game_id"].as_u64().unwrap() as u32).unwrap();
+        assert!(remove_from_library(&mut app).is_err());
+        drop(app);
+        let mut app = crate::hub_disk::DesktopApp::new(data.to_owned());
+        app.ensure_pack(ID).unwrap();
+        remove_from_library(&mut app).unwrap();
+        assert!(app.hub.rules(ID).is_err());
+        assert!(app.load(&saved.id).is_err());
+        assert!(app.install(&PackSource::Onepiece).is_err());
+        add_to_library(data, &Offline).await.unwrap();
+        let mut restarted = crate::hub_disk::DesktopApp::new(data.to_owned());
+        let resumed = restarted.load(&saved.id).unwrap();
+        assert!(state["observation"]["view"].is_object());
+        assert_eq!(resumed["observation"]["view"], state["observation"]["view"]);
+        assert_eq!(fs::read_to_string(save).unwrap(), "untouched");
     }
 
     #[test]

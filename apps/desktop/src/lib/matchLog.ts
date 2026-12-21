@@ -1,7 +1,33 @@
+import { logCardName } from "./logCards.ts";
 import type { GameSnapshot, LogEntry, MoveEnd, PackInfo, View } from "@tcggym/engine-client";
 import { cardName, zoneOf } from "./choices.ts";
 
 export type MatchEntry = LogEntry & { elapsed?: number; revealed?: { id: string; name: string } };
+
+
+/** Read only explicit reveal captions already delivered to this seat. The
+ * catalog supplies names and artwork, never additional card identities. */
+export function logReveal(pack: PackInfo, entry: MatchEntry) {
+  const caption = /^((?:You|Opponent|Player [1-9][0-9]*) revealed) (.+)\.$/.exec(entry.text);
+  if (!caption) return undefined;
+  const [, label, body] = caption;
+  if (entry.revealed) return { label, cards: [entry.revealed] };
+
+  const cards: NonNullable<MatchEntry["revealed"]>[] = [];
+  const parts = body!.split(", ");
+  let candidate = "";
+  for (const part of parts) {
+    candidate = candidate ? `${candidate}, ${part}` : part;
+    const named = / \(([^()]+)\)$/.exec(candidate);
+    const id = named?.[1] ?? candidate;
+    const info = pack.cards.find(card => card.id === id);
+    if (!info || (named && candidate !== `${info.name} (${id})`)) continue;
+    cards.push({ id, name: info.name });
+    candidate = "";
+  }
+  if (candidate || !cards.length) return undefined;
+  return { label, cards };
+}
 
 const question = "Opponent answers a question.";
 const choice = "Opponent makes a choice.";
@@ -22,7 +48,7 @@ function openingHand(pack: PackInfo, previous: GameSnapshot, next: GameSnapshot,
 function visibleName(pack: PackInfo, view: View, end: MoveEnd, handle: number) {
   const zone = zoneOf(view, end.seat, end.zone);
   const card = zone?.cards?.find(c => c.handle === handle) ?? zone?.face_up?.find(f => f.card.handle === handle)?.card;
-  return card && cardName(pack, card.id);
+  return card && logCardName(pack, card.id);
 }
 
 // Report what changed on the table, independently of who was asked the
@@ -79,9 +105,9 @@ function visibleResults(pack: PackInfo, previous: GameSnapshot, next: GameSnapsh
       for (const card of zone.cards ?? []) {
         const old = prior?.find(c => c.handle === card.handle);
         if (old && old.rested !== card.rested)
-          lines.push(`${cardName(pack, card.id)} ${card.rested ? "is rested" : "becomes active"}.`);
+          lines.push(`${logCardName(pack, card.id)} ${card.rested ? "is rested" : "becomes active"}.`);
         else if (old && visible && detail.chosen === card.handle && detail.chosen !== oldDetail.chosen)
-          lines.push(`Opponent chooses ${cardName(pack, card.id)}.`);
+          lines.push(`Opponent chooses ${logCardName(pack, card.id)}.`);
       }
     }
   }
@@ -124,6 +150,14 @@ export function matchEntries(pack: PackInfo | null, previous: GameSnapshot | nul
     return { seat: opponent.seat, text: `Opponent revealed ${captions[i]}.`, revealed: { name, id } };
   });
 
+  const own = view.players.find(p => p.seat === view.viewer);
+  const ownPrior = before.players.find(p => p.seat === view.viewer);
+  const ownSeen = before.turn === view.turn ? ownPrior?.turn_log?.filter(m => m.kind === "revealed").length ?? 0 : 0;
+  const ownReveals = own?.turn_log?.filter(m => m.kind === "revealed").slice(ownSeen).map(({ card: id }) => {
+    const name = cardName(pack, id);
+    return { seat: view.viewer, text: `You revealed ${name === id ? id : `${name} (${id})`}.`, revealed: { id, name } };
+  }) ?? [];
+
   // Native snapshots and replays can already have precise wording. Preserve
   // that wording and add the card reader only once per public reveal.
   const lines: MatchEntry[] = [];
@@ -136,5 +170,5 @@ export function matchEntries(pack: PackInfo | null, previous: GameSnapshot | nul
     const results = visibleResults(pack, previous, next, opponent.seat, reveals.length > 0);
     for (const text of results) lines.push({ seat: entry.seat, text });
   }
-  return [...lines, ...reveals];
+  return [...lines, ...reveals, ...ownReveals];
 }

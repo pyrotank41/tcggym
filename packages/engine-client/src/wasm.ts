@@ -72,6 +72,7 @@ const decksOf = (blob: string): string => {
 const sameGame = (blob: string, seed: string, decks: string[]) => seedOf(blob) === seed && decksOf(blob) === JSON.stringify(decks);
 
 export class WasmClient implements EngineClient {
+  readonly bundledSources: PackSource[] = [{ kind: "gin-rummy" }];
   /** Pack id -> how it was loaded, so a save or replay can load its pack again. */
   private sources = new Map<string, PackSource>();
 

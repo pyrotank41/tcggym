@@ -2,13 +2,21 @@
 
 A seat is a person or a program. Both send JSON to `POST /rooms/v2` with `Content-Type: application/json`. Use a native client without a proxy, redirects or an Origin header. The referee accepts requests up to 4 KiB and replies up to 4 MiB. The only larger request is [publishing recommended decks](#publishing-recommended-decks). Local sessions bind to IPv4 loopback. Hosted sessions use the configured HTTPS origin. Never forward credentials to an untrusted listener.
 
+## Live seat notifications
+
+After entering a room, a native client can open a WebSocket at `/rooms/v2/events` on the same referee. Use WSS on the configured HTTPS service. Plain WS is for loopback. Include the room code in the `x-tcggym-room` upgrade header for routing. Never put the seat token in the URL, headers or logs. Send the seat key as the first text frame over the established connection.
+
+The first response and each visible change are JSON text frames containing `status` and `position`. These come from the same seat-filtered views as the HTTP reads. Position is null before the deal. The referee derives the seat from the authenticated key. A private step visible only to the other seat does not trigger a frame. Multiple changes can coalesce. Use the seat revision and fetch earlier frames as needed.
+
+Send moves once through the usual HTTPS command endpoint using its existing revision and receipt rules. Answer WebSocket pings to maintain contact. The desktop also reconciles the clock and state over HTTPS after 2.3 seconds without an update. If the stream fails or a referee lacks this endpoint, continue ordinary reads until resubscription succeeds. Open a new subscription for a new seat. Admission, the program invitation inbox and between-game session reads continue to use HTTP.
+
 ## Game compatibility
 
 Every game can use rooms, chat, replays, records, apps and beta channels. The game maker declares supported capabilities and is responsible for compatibility. A two-seat game opts into hosted and local program rooms with `"online_rooms": true` in `manifest.json`. The referee checks the installed pack and exact format, including its channel. A client cannot grant support in an entry request. See [pack declarations](GAME_AUTHORS.md#online-rooms) and [legacy releases](GAMES.md#legacy-room-declarations). The commands below use one example game.
 
 ## Connect on this computer
 
-1. Turn on the advanced panel in **Settings → Play**. Open **Play → Your apps → Play a program**. Pick a format and your deck, then select **Connect a program (Advanced) → Open connection**. The app starts a referee on a free port at `127.0.0.1`. Give the displayed endpoint and one-time code to the program you trust. Do not send an account token.
+1. Turn on the advanced panel in **Settings → Play**. Open **Play → Play a program**. Pick a format and your deck, then select **Connect a program (Advanced) → Open connection**. The app starts a referee on a free port at `127.0.0.1`. Give the displayed endpoint and one-time code to the program you trust. Do not send an account token.
 2. The program uses the same pack and rules files as the app. It submits its own deck in `enter` with the code and `program` labels shown below. It cannot create a room or take the person's seat. The first successful join consumes the code. The app never sends the person's list to the program during play. Each seat sees its own view, including public events.
 3. Compare the connection ID printed by the program (`key.code`) with the one in the app. This random ID identifies this connection only. The program name and level are self-reported. If the IDs differ, leave and start again.
 4. **Ready** keeps the program's replay seat-only. **Choose … and ready** lets this specific connection request the full record after the result. The person can request the finished record either way. Both must supply their own current key. Use the normal `post_game_record` request below without a bearer. In Rust pass `None` for access. The example client never requests a record.
@@ -20,14 +28,14 @@ The local referee keeps one game in memory. Idle lobbies expire after ten minute
 Choose One Piece and the Test red deck. Substitute the displayed port and code in this command from the repository root. It uses [the native seat client](../crates/tcggym-server/src/main.rs) to play Test green.
 
 ```sh
-env -u TCGGYM_PROGRAM_ACCESS cargo run --locked -p tcggym-server -- program CODE onepiece-ruleset test-green 127.0.0.1:PORT
+env -u TCGGYM_PROGRAM_ACCESS cargo run --locked -p tcggym-server --features hosted-game -- program CODE onepiece-ruleset test-green 127.0.0.1:PORT
 ```
 
 The client checks the manifest, readies its own seat and polls. When its menu is nonempty, it sends a random legal choice at the current revision. The [standalone random program](../crates/tcggym-engine/examples/random_program.rs) demonstrates the same choice loop without a network connection.
 
 ## Join an online room
 
-Use the configured referee endpoint, for example `http://127.0.0.1:8787/rooms/v2` in development. In a development desktop build, enable advanced settings and select **Your apps → Play a program**. Pick a format and deck, then select **Create room for a program**. The program joins using the room invitation. Run the same command without `env -u TCGGYM_PROGRAM_ACCESS`, setting that variable to the program account's short-lived access token and using the referee's address. Only use a trusted referee. The current server and native client are for loopback use.
+Use the configured referee endpoint, for example `http://127.0.0.1:8787/rooms/v2` in development. In a development desktop build, enable advanced settings and select **Play a program**. Pick a format and deck, then select **Create room for a program**. The program joins using the room invitation. Run the same command without `env -u TCGGYM_PROGRAM_ACCESS`, setting that variable to the program account's short-lived access token and using the referee's address. Only use a trusted referee. The current server and native client are for loopback use.
 
 ## Join and confirm
 
@@ -45,7 +53,7 @@ A seat can be a person or a program. When creating an online room, omit `program
 
 ### Invite a registered program
 
-Sign in, open **Play → Your apps** and select the app by name. Pick a format and a legal deck, then select **Start**. For sessions, select a clock and optionally request the program’s deck. The program supplies a matching list or declines. A legacy program room is untimed.
+Sign in and open **Play → More ways to play**. Select **Add to Play** beside a listing, then open it from Play. Adding a shortcut does not grant access or accept the publisher’s terms. Pick a format and a legal deck, then select **Start**. For sessions, select a clock and optionally request the program’s deck. The program supplies a matching list or declines. A legacy program room is untimed.
 
 TCGgym doesn't filter programs by format, card list or channel. Each referee lists its registered programs. The program decides who may play and which games it supports. For a version mismatch, it must decline with `update_required` and include `component` when known. Play cannot proceed until the versions match. You can **Cancel** while waiting. When the invited app joins, the desktop confirms your seat automatically and opens the board as soon as both seats are ready. Friend rooms and manual connections still use **Ready**.
 
@@ -53,9 +61,9 @@ Before Start, the desktop checks the selected referee with `{"action":"online_pr
 
 On first Start the desktop asks you to agree to the maker's terms before sending the invitation. **Not now**, closing the dialog or Escape sends nothing. The desktop remembers the latest accepted terms URL locally for that account and program ID. Changing, adding or removing the URL prompts again. A program can also collect agreement on its own website. During play each seat sees only its allowed view. After the result an authorized program can request the complete game, including the seed, both decks, hidden cards, moves and chat.
 
-#### Apps directory
+#### Community directory
 
-The desktop reads `https://tcggym.org/apps.json` in this format.
+The desktop and Community page read the reviewed directory at `https://tcggym.org/apps.json`. Contact the team through [Community](https://tcggym.org/community/) to request a listing. A listing does not register a program with the referee. Each account saves listing IDs separately. The optional `icon_url` points to an image hosted on https://tcggym.org. The publisher manages access to the service.
 
 ```json
 {
@@ -86,7 +94,7 @@ The other optional fields are `program` (registry ID, up to 48 characters starti
 
 #### Room manifests
 
-Use the 0.3.5 release source for the seat client and worker. The engine source matches `37a0db2`, including the Life card cost in card list 1.1.0. Use `Cards::combine`, `for_format`, `Game::load` and `Manifest::new` on exactly the same files as the room. The package version and the ruleset's internal `rules_version` differ. These values use the pinned stable rules 0.1.1 and beta rules 0.1.2-beta.1 with card lists 1.0.0 and 1.1.0 (candidate `f4c7270`). Recheck the final package before publishing the feed.
+Use the 0.3.6 release source for the seat client and worker. The engine source matches `37a0db2`, including the Life card cost in card list 1.1.0. Use `Cards::combine`, `for_format`, `Game::load` and `Manifest::new` on exactly the same files as the room. The package version and the ruleset's internal `rules_version` differ. These values use the pinned stable rules 0.1.1 and beta rules 0.1.2-beta.1 with card lists 1.0.0 and 1.1.0 (candidate `f4c7270`). Recheck the final package before publishing the feed.
 
 Standard goes to the main referee even with Beta rules on. The desktop uses the newest retained stable rules with the same card list. If those rules aren't installed, setup asks for them. Extra Regulation also goes to the main referee. Here are the Standard manifests in card list order.
 
@@ -108,7 +116,7 @@ Red Bull Double DON!! uses the beta referee. These are the corresponding manifes
 {"protocol":2,"engine":"0.2.3","pack":"onepiece-ruleset","catalog":"3de635da7ff23526","pack_version":"0.1.2-beta.1+cards.1.1.0","ruleset":"onepiece-core","rules_version":"0.1.0","format":"red-bull-double-don-2026-11-27"}
 ```
 
-The 0.2.0 to 0.3.5 apps use the unchanged 0.1.40 engine identity for seat API v2. A room in a format with resource variants, such as a beta event format, names its own identity instead: the app version for 0.2.0 to 0.2.2, and 0.2.3 for 0.2.3 and later apps that play those games the same way. Compare the complete manifest and use the same game files, including the selected format.
+The 0.2.0 to 0.3.6 apps use the unchanged 0.1.40 engine identity for seat API v2. A room in a format with resource variants, such as a beta event format, names its own identity instead: the app version for 0.2.0 to 0.2.2, and 0.2.3 for 0.2.3 and later apps that play those games the same way. Compare the complete manifest and use the same game files, including the selected format.
 
 1. With an eligible bearer, send `{"action":"programs"}` for up to 100 public registry IDs. A signed-in person can add `"requested_program":"sample-4"` to a new room with `"has_program_seat":true` and `"code":null`. Only the registered account for that ID can redeem the invitation. Omit this field for manual pairing.
 2. The eligible registered account polls `{"action":"program_invites"}` with its own bearer. The response is an array of at most 25 open requests. First-game invitations precede later session proposals. Final declines are removed before applying the limit. Each contains `code`, the requesting person's verified 64-character hexadecimal `public_id`, `manifest` and, after an answer, `invite_status`. Use the current code in an authenticated program entry. Admission retires the request. A rotated invitation still checks the reserved account. Before the deal the creator can withdraw a targeted room with `{"action":"cancel_invite","key":KEY}`. Closing the desktop lobby attempts this automatically.
@@ -265,7 +273,7 @@ A registered program that cannot support the requested setup must decline the in
 
 On a manual connection without a registered invitation, check `room_preview` and stop before `enter` if the settings are unsupported. Never silently substitute another limit. During play a program may automatically decline a specific proposal with the ordinary `decline` reply and a reason.
 
-Poll `status` even while waiting for the other seat. During play, `take_back` contains your current `revision`, a `timeline` of earlier seat-local revisions, `remaining` (null for unlimited), `cooldown_ms` and an optional `pending` proposal. A previous position can follow either player’s decision, including a draw or reveal. Setup and all opening choices are outside the timeline. The live game continues while browsing. A new position can invalidate the selection.
+Poll `status` even while waiting for the other seat. During play, `take_back` contains your current `revision`, a `timeline` of earlier seat-local revisions, `remaining` (null for unlimited), `cooldown_ms` and an optional `pending` proposal. When present, `turn_starts` lists the first selectable revision of each turn on your current timeline, including the live revision if it starts a turn. Older referees may omit this field. A previous position can follow either player’s decision, including a draw or reveal. Setup and all opening choices are outside the timeline. The live game continues while browsing. A new position can invalidate the selection.
 
 1. Read your own position with `{"action":"frame","key":KEY,"revision":5}` for a revision in your timeline. This is read-only. Never send the historical choices as live decisions.
 2. Send `{"action":"rewind_act","key":KEY,"op":{"kind":"ask","revision":10,"target_revision":5}}`. Online, include the current member’s bearer for all rewind writes. Local connections need only their seat key. Allow at least 60 seconds between proposals from the same player.
@@ -345,6 +353,8 @@ In an enabled room between people, the final Position includes a `post_game_reve
 - `life` contains the opponent’s remaining Life or equivalent damage-zone cards. Games without this zone return an empty array.
 
 Each array contains one catalog ID per copy, sorted by ID. There are no instance references, deck names, draw order or earlier hand snapshots in these lists. The separate `reveals` array continues to contain only public events from play.
+
+Clients that send `X-TCGgym-Final-Zones: 1` on room requests can also receive `final_zones` on the finished position in an enabled human room. Use the same header on every replay download chunk. This array is indexed by seat. Each entry has the final `hand`, remaining `deck` (next draw first), `life` (top first), and sorted original `deck_list`. Older referees may omit it. Never infer draw order from the sorted lists. The current desktop also supports ordered review from the last frame of an authorized two-sided download. Program seats still obtain the seed and moves through the separate finished record request.
 
 ## Frozen v2 details
 

@@ -72,6 +72,7 @@ impl Job {
     }
 }
 struct Catalog {
+    has_hosted: bool,
     included: BTreeSet<String>,
     game: String,
     ids: Vec<String>,
@@ -95,13 +96,17 @@ fn catalog(state: &AppState, pack: Option<String>, folder: String) -> Res<Catalo
         if !valid_id(&game) {
             return Err("Unsupported game name.".into());
         }
-        let dirs = match sources::read(&s.data, &game)? {
-            Some(list) => list.iter().filter_map(|source| source.directory(&s.data, &game)).collect(),
+        let sources = sources::read(&s.data, &game)?;
+        let selected = sources.as_ref().and_then(|list| list.first());
+        let dirs = match selected {
+            Some(source) => source.directory(&s.data, &game).into_iter().collect(),
             None => s.app.art_dirs(&id, &folder)?,
         };
-        let included = ids.iter().filter(|key| id == crate::game_updates::ID &&
+        let show_hosted = selected.is_none_or(|source| source.id == "hosted");
+        let included = ids.iter().filter(|key| show_hosted && id == crate::game_updates::ID &&
             s.card_images.as_ref().is_some_and(|pictures| pictures.contains(key))).cloned().collect();
         Ok(Catalog {
+            has_hosted: crate::game_updates::has_feed(&id),
             included,
             game,
             ids,
@@ -289,7 +294,7 @@ fn install(cat: &Catalog, path: &Path, job: &Job, source: sources::Source, repla
         return Err("No cards in this package match the installed catalog.".into());
     }
     job.report("Verifying", total, total)?;
-    sources::publish(&root, source, stage, replace)?;
+    sources::publish(&root, source, stage, replace, cat.has_hosted)?;
     Ok(added)
 }
 
@@ -312,6 +317,7 @@ mod tests {
         }
         Catalog {
             game: "sample".into(),
+            has_hosted: true,
             included: BTreeSet::new(),
             dirs: vec![source],
             ids: vec!["TEST-1".into(), "TEST-2".into()],
@@ -362,17 +368,21 @@ mod tests {
         let before = face(&app);
         assert!(before.starts_with("data:image/png"));
         assert_eq!(change(&cat, Edit::List).unwrap(), list);
-        change(&cat, Edit::Move { id: "hosted".into(), to: first.clone() }).unwrap();
+        change(&cat, Edit::Select { id: "hosted".into() }).unwrap();
         drop(app);
         let app = open();
         assert!(face(&app).starts_with("data:image/webp"));
-        change(&cat, Edit::Move { id: first.clone(), to: "hosted".into() }).unwrap();
+        change(&cat, Edit::Select { id: first.clone() }).unwrap();
         assert_eq!(face(&app), before);
+        // The other sources still have this card. The selected folder does not.
+        fs::remove_file(root.join(&first).join("TC-R01.png")).unwrap();
+        assert!(crate::do_card_art(&app, pack.clone(), folder.clone(), "TC-R01".into()).unwrap().is_none());
+        assert!(catalog(&app, Some(pack.clone()), folder.clone()).unwrap().summary().missing.iter().any(|id| id == "TC-R01"));
         assert!(change(&cat, Edit::Remove { id: "../outside".into() }).is_err());
         change(&cat, Edit::Remove { id: first.clone() }).unwrap();
         assert!(personal.is_file() && root.join(old).is_dir() && !root.join(first).exists());
         assert!(face(&app).starts_with("data:image/webp"));
-        change(&cat, Edit::Move { id: old.into(), to: "hosted".into() }).unwrap();
+        change(&cat, Edit::Select { id: old.into() }).unwrap();
         assert_ne!(face(&app), before);
         assert!(face(&app).starts_with("data:image/png"));
         assert!(sources::read(data.path(), "other").unwrap().is_none());
@@ -385,16 +395,16 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let cat = fixture(data.path());
         let path = &cat.dirs[0];
-        sources::import_folder(&cat, path, &job(), None).unwrap();
+        sources::import_folder(&cat, path, &job(), None, None).unwrap();
         let saved = sources::read(data.path(), "sample").unwrap().unwrap();
         let id = saved.last().unwrap().id.clone();
         let copy = saved.last().unwrap().directory(data.path(), "sample").unwrap();
         fs::write(path.join("TEST-1.png"), "unavailable").unwrap();
-        assert!(sources::import_folder(&cat, path, &job(), Some(id.clone())).is_err());
+        assert!(sources::import_folder(&cat, path, &job(), Some(id.clone()), None).is_err());
         assert_eq!(sources::read(data.path(), "sample").unwrap().unwrap(), saved);
         assert!(copy.join("TEST-1.png").is_file());
         fs::copy(path.join("TEST-2.png"), path.join("TEST-1.png")).unwrap();
-        sources::import_folder(&cat, path, &job(), Some(id)).unwrap();
+        sources::import_folder(&cat, path, &job(), Some(id), None).unwrap();
         fs::remove_dir_all(path).unwrap();
         let next = sources::read(data.path(), "sample").unwrap().unwrap();
         assert_eq!(next.len(), saved.len());
@@ -656,6 +666,8 @@ pub async fn card_package(
     action: Action,
     replace: Option<String>,
     link: Option<String>,
+    remember_link: Option<bool>,
+    source_name: Option<String>,
     pack: Option<String>,
     folder: String,
     on_progress: Channel<Progress>,
@@ -682,7 +694,7 @@ pub async fn card_package(
     };
     let result = async {
         let mut download = None;
-        let mut host = None;
+        let mut linked_source = None;
         let path = match action {
             Action::Folder => dialog(app, |d| d.set_title("Choose a picture folder").blocking_pick_folder()).await?,
             Action::Import => {
@@ -704,7 +716,7 @@ pub async fn card_package(
                 .await?
             }
             Action::Download => {
-                host = public_url(link.as_deref().ok_or(LINK)?)?.domain().map(str::to_owned);
+                linked_source = Some(sources::Source::from_link(link.as_deref().ok_or(LINK)?, remember_link == Some(true))?);
                 let tmp = tokio::select! {
                     result=fetch(&cat,&job,link)=>result?,
                     _=art::cancelled(&job.cancel)=>return Err(STOP.into())
@@ -719,11 +731,10 @@ pub async fn card_package(
             let _keep = download;
             match action {
                 Action::Export => export(&cat, &path, &job),
-                Action::Folder => sources::import_folder(&cat, &path, &job, replace),
+                Action::Folder => sources::import_folder(&cat, &path, &job, replace, source_name.as_deref()),
                 _ => {
-                    let source = if let Some(host) = host { sources::Source::new("link", &host) }
-                        else { sources::Source::new("file", sources::label(&path)) };
-                    install(&cat, &path, &job, source, replace)
+                    let source = linked_source.unwrap_or_else(|| sources::Source::new("file", sources::label(&path)));
+                    install(&cat, &path, &job, source.with_name(source_name.as_deref())?, replace)
                 }
             }
             .map(Some)

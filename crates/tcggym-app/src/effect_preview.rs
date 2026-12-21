@@ -67,6 +67,10 @@ fn cue(rs: &Ruleset, action: &Block) -> String {
         Move { to, .. } | MoveSelf { to, .. } | MoveThat { to, .. } => {
             format!("Move to {}", rs.zones[*to].name)
         }
+        LookTop { play: true, .. } => "Play a card from the cards you look at".into(),
+        LookTop { to, .. } | Search { to, .. } if *to != rs.roles.hand => {
+            format!("Move to {}", rs.zones[*to].name)
+        }
         LookTop {
             count: n,
             count_up_to,

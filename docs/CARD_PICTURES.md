@@ -1,6 +1,6 @@
 # How to make your own pictures
 
-Open your game and choose **Game settings → Card pictures → Add a source**. To try one picture, put a file such as `ABC-001.png` in an empty folder, replacing `ABC-001` with a card ID from your game. Choose **Use a folder** and select that folder. Open the card in the game to check the result.
+Open your game and choose **Game settings → Card pictures → Add a source**. To try one picture, put a file such as `ABC-001.png` in an empty folder, replacing `ABC-001` with a card ID from your game. Choose **Use a folder**, name the source and select the folder. Select its name under **Card source**. Open the card in the game to check the result.
 
 Use only pictures you have the right to use. TCGgym copies pictures to this computer. It does not upload your pictures or share them with other players. Changing a picture has no effect on the rules.
 
@@ -48,19 +48,21 @@ Paste a direct HTTPS link such as `https://example.org/pictures/my-set.tcgart`. 
 - The path must end in `.tcgart`. A query string is allowed. The complete link can be up to 4,096 bytes.
 - The server must return the package itself in a successful response with an accurate, positive `Content-Length`. Redirects, sign-in pages and download pages do not work.
 
-The source list keeps the host name. To update a link, paste it again. If the source disappears, the installed copy still works offline.
+Name the source, paste the link and choose **Download & import**. Select its name under **Card source** to use it. Leave **Save link on this computer** selected to reuse the address. Choose **Update** to check or change it and **Update pictures** to download a replacement. Linked sources update only when you ask. The installed copy stays available offline if a download fails.
+
+For a one-time import, clear the checkbox. Links with a query string are always one-time imports because they may contain private information. For those and older imports, paste the link again when updating.
 
 ## Choose which picture appears
 
-**Higher sources win when two have the same card.** Drag a source by its handle, or focus the handle and press the up or down arrow key. For each card, TCGgym uses the first source with a matching picture. Put a small set of favourites above a larger collection to replace just those cards.
+Choose one **Card source** for this game. TCGgym is the default where available. If you already had multiple sources, the first one remains selected. A missing picture shows a placeholder. The app never pulls a replacement from another source.
 
-**Open folder** shows the game’s local picture folder. Each source you import has its own subfolder. **Remove** deletes that source’s local copy. Your originals and other sources stay in place. If another source has the same card, its picture can now appear.
+**Open folder** shows the local copies. Give each new custom source a unique name. Its folder uses a safe version of that name followed by a unique ID. **Remove** deletes that copy and its saved link. Your originals and other sources stay in place.
 
 ## Share a package
 
 In **Game settings → Card pictures**, expand **Share a package**, choose **Export package** and save the `.tcgart` file. The file stays on this computer until you share it yourself.
 
-The export includes a manifest and one matching image per available card in the installed catalog. It follows source order among your own sources and skips the hosted picture pack. If the hosted picture wins on the table, the export can still contain a different picture from your own sources. It excludes decks, saves, replays, logins, source addresses and folder paths.
+The export includes a manifest and the matching pictures from the selected custom source only. It excludes hosted pictures, decks, saves, replays, logins, source addresses and folder paths.
 
 Only share images you have permission to redistribute. Export preserves the original image bytes, including any embedded metadata. Remove private metadata before importing if you plan to share.
 

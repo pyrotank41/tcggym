@@ -6,13 +6,13 @@ Test your deck before locals. Build a list, play it by the rules and step back t
 
 Read [how TCGgym, games and apps work together](docs/PLATFORM.md) to see what each game controls and what stays private.
 
-Made by FinnaTCG and [Karan Kochar](https://karankochar.dev). Published by Solicia LLC.
+Created by [Karan Kochar](https://karankochar.dev). Published by Solicia LLC.
 
 > **Unofficial.** Not affiliated with, endorsed or sponsored by Bandai or the One Piece rights holders. One Piece Card Game is a trademark of its respective owners. TCGgym is not affiliated with, endorsed or sponsored by them.
 
 ## Get TCGgym
 
-**Version 0.3.5 · One Piece rules 0.1.1 · December 2026**
+**Version 0.3.6 · December 2026**
 
 Download the [latest release for Mac or Windows](https://github.com/pyrotank41/tcggym/releases/latest) from GitHub. It's free, with no ads, no paid version and nothing to unlock. We don't sell data.
 
@@ -23,7 +23,7 @@ TCGgym updates itself. To turn that off, or to check yourself, open **Settings �
 
 ## What you can do
 
-- Play offline right away. Offline games stay on your computer and need no account.
+- Play Gin Rummy offline right away; install One Piece once while online, then play it offline too. Offline games stay on your computer and need no account.
 - Import a deck list from OPTCG Sim or a deck site (one card per line, like `4xOP01-016`), make a copy and try a few swaps. Your original stays as it was. **Copy deck** puts a list back on the clipboard in the same format.
 - Play against the built-in program or pass the computer to a friend.
 - Check legal plays as you go. During play, each player sees only the cards their seat is allowed to see.
@@ -34,7 +34,7 @@ TCGgym updates itself. To turn that off, or to check yourself, open **Settings �
 
 ### One Piece Card Game
 
-Pre-installed, with the full rules. Pick a format from the Format menu:
+Install the full rules from the signed One Piece release inside the app. After installation, play offline and pick a format from the Format menu:
 
 - **Standard Regulation** with the current ban list and block rotation
 - **Upcoming** rotation, to try a change before it starts
@@ -51,7 +51,7 @@ The classic, with a standard 52-card deck. Play the computer or pass-and-play wi
 
 ## One Piece cards
 
-The full One Piece card list installs and updates by itself when you're online. No sign-in is needed. It comes from the [One Piece card list repository](https://github.com/pyrotank41/tcggym-onepiece-cards), as signed releases. Until it arrives, for example on a first launch without internet, you can play two practice decks of invented cards.
+The full One Piece card list installs and updates by itself when you're online. No sign-in is needed. It comes from the [One Piece card list repository](https://github.com/pyrotank41/tcggym-onepiece-cards), as signed releases. A new installation appears on Home once both the rules and a compatible card list have been verified. You can then import or build a deck. A first launch without internet offers Gin Rummy; previously installed games stay available offline.
 
 Card pictures are a separate free download (about 400 MB) for signed-in players. Open **One Piece → Game settings → Card pictures → Add a source**, then choose **Add pictures** under TCGgym. The first time, you'll confirm that TCGgym is unofficial and that the card pictures are for your personal practice only. There's a daily download limit. Installed pictures keep working offline and after you sign out.
 
@@ -85,7 +85,7 @@ Only online games between two people who both share results will count. **Sharin
 
 ## Build from source
 
-Install Git, stable Rust with Cargo (2024 edition), Node.js 22.x (22.12 or later) with npm and the [Tauri 2 prerequisites for your system](https://v2.tauri.app/start/prerequisites/). The first build needs an internet connection to fetch dependencies. To build with a local copy of the game, set `TCGGYM_ONEPIECE_REPO` to a local checkout of the [game repository](docs/RULESET_OP.md). For a debug build with the test cards, use `export TCGGYM_TEST_FIXTURE=1` instead. See [game builds](docs/GAMES.md).
+Install Git, stable Rust with Cargo (2024 edition), Node.js 22.x (22.12 or later) with npm and the [Tauri 2 prerequisites for your system](https://v2.tauri.app/start/prerequisites/). The first build needs an internet connection to fetch dependencies. Desktop builds do not fetch or embed One Piece rules and need no game-related environment variables. Rust tests use a separate fixture dependency. See [game builds](docs/GAMES.md).
 
 ```sh
 git clone https://github.com/pyrotank41/tcggym.git
@@ -94,7 +94,7 @@ npm ci
 npm run dev
 ```
 
-This builds and opens the desktop app in development mode. Pick a game on Home, choose your decks and start a match. You don't need a server or account for either included game. Local development builds are unsigned.
+This builds and opens the desktop app in development mode. Pick a game on Home, choose your decks and start a match. You don't need a server or account for local play. Local development builds are unsigned.
 
 To check your build, run these commands from the repository root.
 

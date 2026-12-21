@@ -6,20 +6,29 @@ fn main() {
     for var in [
         "TCGGYM_ONEPIECE_REPO",
         "TCGGYM_ONEPIECE_ARCHIVE",
-        "TCGGYM_TEST_FIXTURE",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }
     for path in ["onepiece.json", "archive.rs", "build.rs"] {
         println!("cargo:rerun-if-changed={path}");
     }
+    // Normal desktop builds have no game archive input, even on a release machine.
+    let files = if cfg!(any(feature = "hosted-game", feature = "test-game")) {
+        game_files()
+    } else {
+        Vec::new()
+    };
+    write_games(files);
+}
+
+fn game_files() -> archive::Files {
     let pin: serde_json::Value = serde_json::from_str(include_str!("onepiece.json")).unwrap();
     let field = |key: &str| pin[key].as_str().unwrap();
-    let files = if env::var_os("TCGGYM_TEST_FIXTURE").is_some() {
+    let files = if cfg!(feature = "test-game") && !cfg!(feature = "hosted-game") {
         assert_eq!(
             env::var("PROFILE").unwrap(),
             "debug",
-            "A release needs the pinned archive"
+            "Test game fixtures cannot be shipped in a release"
         );
         let root = PathBuf::from("../../tests/fixtures/onepiece");
         println!("cargo:rerun-if-changed={}", root.display());
@@ -82,6 +91,10 @@ fn main() {
     archive::check_contents(&files, &pin["bundled_sha256"][field("version")])
         .expect("check game files");
     archive::validate(&files, field("id"), field("version")).expect("load the pinned game");
+    files
+}
+
+fn write_games(files: archive::Files) {
     let gin_root = PathBuf::from("../../packs/gin-rummy");
     println!("cargo:rerun-if-changed={}", gin_root.display());
     let mut gin = Vec::new();

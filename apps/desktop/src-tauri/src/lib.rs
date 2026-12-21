@@ -4,6 +4,8 @@
 //! state, history and saves stay inside `tcggym-app`.
 
 mod accounts;
+mod deck_links;
+mod session_exit;
 mod art;
 mod art_package;
 mod online;
@@ -114,7 +116,7 @@ pub fn do_card_art(s: &AppState, pack_id: String, folder: String, card_id: Strin
     with_shell(s, |shell| {
         if let Some(game) = shell.app.picture_game(&pack_id, &card_id) {
             if let Some(order) = art_package::sources::read(&shell.data, game)? {
-                for source in order {
+                if let Some(source) = order.first() {
                     if source.id == "hosted" {
                         if pack_id == game_updates::ID {
                             if let Some(images) = &mut shell.card_images {
@@ -184,7 +186,7 @@ async fn art_download_start(
             return Err("Could not update every picture. The previous copy is still in use.".into());
         }
         result.folder = root.join(&source.id).display().to_string();
-        art_package::sources::publish(&root, source, stage, replace)?;
+        art_package::sources::publish(&root, source, stage, replace, false)?;
     }
     result.default_folder = false;
     Ok(result)
@@ -342,6 +344,14 @@ fn concede(s: State<AppState>, game_id: u32) -> Res<serde_json::Value> {
     })
 }
 #[tauri::command]
+fn finish_local_round(s: State<AppState>, game_id: u32, previous: bool) -> Res<serde_json::Value> {
+    with_shell(&s, |shell| {
+        let (archive, zones) = shell.hub.finish_round(game_id, previous)?;
+        shell.check_no_save(&archive)?;
+        wire(Ok(zones))
+    })
+}
+#[tauri::command]
 fn close_game(s: State<AppState>, game_id: u32) -> Res<()> {
     if game_id < hub::HUB_ID { do_close_game(&s, game_id) } else { with_shell(&s, |shell| { shell.hub.close(game_id); Ok(()) }) }
 }
@@ -439,21 +449,30 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(deck_links::Inbox::default())
+        .manage(session_exit::Guard::default())
         .manage(updates)
         .manage(accounts::Accounts::default())
         .manage(card_pictures::Transfers::default())
         .manage(online::Rooms::default())
         .manage(art::ArtState(Mutex::new(None)))
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            session_exit::install_quit(app.handle())?;
             let dir = app.path().app_data_dir().map_err(|e| format!("no app data folder: {e}"))?;
+            // A fresh install may have no downloaded games or saves yet.
+            std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create app data folder: {e}"))?;
             app.manage(AppState(Mutex::new(DesktopApp::new(dir))));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            deck_links::watch_deck_links,
+            session_exit::set_session_active,
             accounts::account,
             accounts::account_methods,
             accounts::picture_notice,
             accounts::head_to_head,
+            accounts::play_shortcuts::play_shortcuts,
             links::open_link,
             links::open_program_link,
             links::apps_directory,
@@ -464,6 +483,9 @@ pub fn run() {
             pick_replay_file,
             pick_replay_save_path,
             load_pack,
+            game_updates::game_install_status,
+            game_updates::install_game,
+            game_updates::remove_game,
             game_updates::check_game_updates,
             game_updates::rules_channel,
             game_updates::beta_description,
@@ -483,6 +505,7 @@ pub fn run() {
             program_move,
             concede,
             close_game,
+            finish_local_round,
             checkpoint,
             rewind,
             save_game,
@@ -509,8 +532,15 @@ pub fn run() {
             updater::update_confirm,
             updater::update_restart
         ])
-        .run(context)
-        .expect("error while running the tcggym desktop app");
+        .build(context)
+        .expect("error while building the tcggym desktop app")
+        .run(|_app, _event| {
+            session_exit::handle(_app, &_event);
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                _app.state::<deck_links::Inbox>().open(&urls);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -608,7 +638,7 @@ mod tests {
     /// aborted here on every Mac because installing bundled Gin Rummy hit `unreachable!()`.
     fn first_launch(s: &AppState) {
         let private = do_list_private_packs(s).unwrap();
-        let mut sources = vec![PackSource::Onepiece, PackSource::GinRummy];
+        let mut sources = vec![PackSource::GinRummy];
         sources.extend(private.into_iter().map(|p| PackSource::Private { name: p.name }));
         for source in sources {
             let bundled = matches!(source, PackSource::Onepiece | PackSource::GinRummy);
@@ -626,11 +656,12 @@ mod tests {
         assert!(!dir.exists());
         let s = AppState(Mutex::new(DesktopApp::new(dir.clone())));
         first_launch(&s);
-        let tiles: Vec<String> = [PackSource::Onepiece, PackSource::GinRummy]
+        let tiles: Vec<String> = [PackSource::GinRummy]
             .into_iter()
             .map(|source| do_install(&s, source).unwrap()["pack_id"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(tiles, ["onepiece-ruleset", "gin-rummy"]);
+        assert_eq!(tiles, ["gin-rummy"]);
+        assert!(!dir.join("bundled-games").exists());
         drop(s);
         // Second start on the folder the first one left behind.
         first_launch(&AppState(Mutex::new(DesktopApp::new(dir.clone()))));

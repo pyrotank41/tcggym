@@ -1,13 +1,14 @@
 import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import catalog from '../../packages/games.json' with { type: 'json' }
 import { generalEmail, mailingAddress, policyEmail, showGameNames, source, trademark } from '../config.mjs'
 
-const routes = ['/', '/download/', '/statistics/', '/open-data/', '/support/', '/about/', '/faq/', '/privacy-summary/', '/privacy/', '/terms/']
+const routes = ['/', '/games/', '/download/', '/statistics/', '/community/', '/contributors/', '/open-data/', '/support/', '/about/', '/faq/', '/privacy-summary/', '/privacy/', '/terms/']
 const read = path => readFileSync('dist' + path,'utf8')
 const html = routes.map(route => read(route + 'index.html'))
 
-test('all ten pages build with titles, main headings and shared navigation', () => {
+test('all pages build with titles, main headings and shared navigation', () => {
   for (const page of html) {
     assert.match(page, /<title>.+<\/title>/)
     assert.equal(page.match(/<h1>/g)?.length, 1)
@@ -133,7 +134,10 @@ test('both policies are complete, dated and linked from every footer and the sum
   assert.match(policy, /Your choices and rights/)
   assert.match(terms, /The laws of <strong>Florida<\/strong> govern/)
   assert.match(terms, /Copyright and takedowns/)
-  assert.doesNotMatch(html.join(''), /\[CHECK\]|private (?:draft|review|checks)|planned service|\.md["<]|<PRIVATE_|\[object Object\]/i)
+  // Public API guides are intentional. Continue to reject other Markdown references.
+  const published = html.join('').replaceAll(source + '/blob/main/docs/SEAT_API.md"', '"')
+    .replaceAll(source + '/blob/main/docs/PROGRAM_EXAMPLE.md"', '"')
+  assert.doesNotMatch(published, /\[CHECK\]|private (?:draft|review|checks)|planned service|\.md["<]|<PRIVATE_|\[object Object\]/i)
 })
 
 test('the 404 page is built at the root in the site style and links home', () => {
@@ -149,31 +153,27 @@ test('the 404 page is built at the root in the site style and links home', () =>
   assert.ok(!existsSync('dist/404/index.html'))
 })
 
-test('home and download name the supported games in plain text', () => {
-  const home = read('/index.html')
-  const section = home.match(/<section class="wrap split games" id="games">[\s\S]*?<\/section>\s*<\/div>\s*<\/section>/)?.[0]
-  assert.ok(section, 'home has a Games section')
-  assert.match(section, /<h2>Games<\/h2>/)
-  assert.doesNotMatch(section, /<img|<svg|<picture|style=/)
-  assert.match(section, /rules engine is open<\/a>, and more games can be added/)
-  const download = read('/download/index.html')
-  assert.match(download, /<h2 id="games">Games<\/h2>/)
-  for (const page of [section, download]) {
-    assert.match(page, /full rules are built in/)
-    assert.match(page, /about 400 MB/)
-    assert.match(page, /card list installs and updates by itself when you're online, with no sign-in\. Sign in to add the card pictures/)
-    assert.match(page, /two practice decks of invented cards/)
-    assert.match(page, /pass-and-play with a friend/)
-    if (showGameNames) {
-      assert.match(page, /<h3>One Piece Card Game(?: <span class="(?:version|tag)">[^<]+<\/span>)?<\/h3>/)
-      assert.match(page, /Unofficial\. TCGgym is not affiliated with, endorsed or sponsored by Bandai/)
-      assert.match(page, /<h3>Gin Rummy(?: <span class="version">[^<]+<\/span>)?<\/h3>/)
-    }
+test('the Games directory lists the shared catalog and explains installation', () => {
+  const page = read('/games/index.html')
+  const cards = [...page.matchAll(/<section class="panel">([\s\S]*?)<\/section>/g)]
+  assert.equal(cards.length, catalog.length)
+  assert.match(page, /href="\/games\/" aria-current="page">Games/)
+  assert.match(page, /href="\/download\/">Download TCGgym/)
+  assert.match(page, /Home → Add a game/)
+  for (const [i, game] of catalog.entries()) {
+    const card = cards[i][1]
+    if (showGameNames) assert.ok(card.includes(game.title))
+    assert.ok(card.includes(game.publisher))
+    assert.ok(card.includes(`class="icon ${game.icon}"`))
+    assert.equal(card.includes('Built in'), game.builtin)
+    assert.equal(card.includes('Install from Home'), !game.builtin)
+    assert.equal(card.includes('✓ Verified by TCGgym'), game.verified)
   }
-  if (showGameNames) {
-    for (const page of [home, download]) assert.match(page, /<meta name="description" content="[^"]*One Piece Card Game and Gin Rummy/)
+  for (const route of ['/', '/download/', '/faq/']) {
+    const body = read(route + 'index.html').split('</main>')[0]
+    assert.match(body, /Home → Add a game/)
+    assert.doesNotMatch(body, /both games come|comes with two games|full rules are built in|pre-installed/i)
   }
-  assert.doesNotMatch(html.join(''), /every card (?:is )?supported|all cards supported/i)
 })
 
 test('sign-in is Discord only, cards are open to every signed-in player and the trademark line is shown', () => {

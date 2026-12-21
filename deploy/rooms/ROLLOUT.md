@@ -21,7 +21,7 @@ deploy/rooms/rollout.sh main stage 2 "registry.fly.io/tcggym-rooms@sha256:$DIGES
 deploy/rooms/rollout.sh main status
 ```
 
-Status reports slot, phase, machine, heartbeat age, open lobbies, active games, drain start and retirement time. Check the candidate digest, Fly HTTP check, database heartbeat, signed-in read and compatibility with FinnaCoach. Verify the current channel's settings before staging. The script inherits the active service and environment switches. A new switch or service change requires an explicit configuration review.
+Status reports slot, phase, machine, heartbeat age, open lobbies, active games, drain start and retirement time. Check the candidate digest, Fly HTTP check, database heartbeat, signed-in read and compatibility with registered programs. Verify the current channel's settings before staging. The script inherits the active service and environment switches. A new switch or service change requires an explicit configuration review.
 
 A warming machine forwards requests to the current owner. Promotion rechecks the expected owner, recent heartbeat and absence of waiting rooms, including unclaimed program invitations. Wait for any pending lobby to start or expire before retrying. A full-capacity waiting line and program presence are process-local and may need a refresh. Admission racing the switch may require a retry.
 

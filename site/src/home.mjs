@@ -1,5 +1,5 @@
 import { clocks } from '../public/clocks.js'
-import { games, hero, leaderRules, rummyGame, positioning, source, onlineStatus, statsStatus } from '../config.mjs'
+import { hero, rummyGame, positioning, source, onlineStatus, statsStatus } from '../config.mjs'
 import { icon } from './icons.mjs'
 import { gamesSection } from './games.mjs'
 import { latestVersion } from './release.mjs'
@@ -52,7 +52,6 @@ export function home(report) {
     <div>
       <h2>A practice table you can run at home</h2>
       <p>TCGgym is a free simulator for practicing trading card games on your computer. It plays by the rules, so you can focus on your decisions. Build a deck, try a change, play it out and go back to the turn you're still thinking about.</p>
-      <p>TCGgym comes with ${games}. The ${leaderRules} are unofficial. We wrote them in our own words, checked them against the official rules and included the current ban list. Rule updates arrive inside the app. You don't need a new app version.</p>
     </div>
     <div class="features">
       <h2>What you can do</h2>

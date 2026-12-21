@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { EngineClient } from "./client.ts";
-import type { OpponentsPage, HeadToHead, RewindAction, RoomPreview, SessionAction, SessionView, RoomManifest, OnlineHistoryEntry, RoomAdmission, RoomGame, RoomDeck, RoomStatus, RoomTimer, DeckRulesInfo, LocalDeck, HubRequest, HubUpdate, Choice, GameSnapshot, PackInfo, PackSource, PrivatePackListing, ReplayFrame, ReplayInfo, ReplayListing, ReplaySource, SaveInfo, StartRequest } from "./types.ts";
+import type { OpponentsPage, HeadToHead, RewindAction, RoomPreview, SessionAction, SessionView, RoomManifest, OnlineHistoryEntry, RoomAdmission, RoomGame, RoomDeck, RoomStatus, RoomTimer, DeckRulesInfo, LocalDeck, HubRequest, HubUpdate, Choice, FinalZones, GameSnapshot, PackInfo, PackSource, PrivatePackListing, ReplayFrame, ReplayInfo, ReplayListing, ReplaySource, SaveInfo, StartRequest } from "./types.ts";
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
@@ -85,9 +85,14 @@ export class TauriClient implements EngineClient {
     return room<void>("message", { id, message_id: messageId, text, name });
   }
   roomStatus(id: number) { return room<RoomStatus>("status", { id }); }
+  roomWait(id: number) { return room<{ board?: GameSnapshot; lobby?: RoomStatus } | null>("wait", { id }); }
   readyRoom(id: number, generation: number, program?: string) {
     return program ? room<RoomStatus>("choose_program", { id, generation, program })
       : room<RoomStatus>("ready", { id, generation });
+  }
+  openFinishedReplay(id: number) { return room<ReplayInfo | null>("open_finished", { id }); }
+  finishedReplayCards(id: number) {
+    return room<{ cards: FinalZones[] | null } | null>("open_finished", { id, final_only: true });
   }
   openRoomRecord(id: number) { return room<number | null>("open_record", { id }); }
   roomRecordFrame(id: number, step: number, seat: number) {
@@ -117,6 +122,9 @@ export class TauriClient implements EngineClient {
   concede(gameId: number, revision?: number) {
     if (roomId(gameId)) return room<GameSnapshot>("concede", { id: gameId, revision });
     return call<GameSnapshot>("concede", { gameId });
+  }
+  finishLocalRound(gameId: number, previous: boolean) {
+    return call<FinalZones[]>("finish_local_round", { gameId, previous });
   }
   closeGame(gameId: number) {
     if (roomId(gameId)) return room<void>("close", { id: gameId });

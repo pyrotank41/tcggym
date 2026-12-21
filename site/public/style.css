@@ -357,12 +357,27 @@ td { min-width: 95px; font-weight: 700; background: var(--soft) }
   .retention th, .retention td { padding: 10px 6px; font-size: .92rem }
 }
 
-/* Supported games: plain text only, no logos or card art */
-.games { align-items: start }
+/* Games directory */
 .game-list { display: grid; gap: 20px }
-.game-list .panel h3 { font-size: 1.8rem; margin-bottom: 12px }
-.split .game-list p { font-size: 1rem }
 @media (max-width: 640px) {
   .game-list { gap: 16px }
   .game-list .panel { padding: 20px }
+}
+
+#directory { margin-top: 28px }
+#directory button { color: var(--accent); text-decoration: underline; cursor: pointer }
+.directory-card { overflow-wrap: anywhere; display: flow-root }
+.directory-card img { float: left; margin-right: 16px; width: 64px; height: 64px; object-fit: cover; border-radius: 14px }
+.prose .directory-card h2:not(:first-child), .prose .directory-card h2 { margin: 0 0 4px }
+.directory-card p + p { clear: both }
+@media (min-width: 851px) and (max-width: 1080px) {
+  header nav { gap: 12px; font-size: .88rem }
+  header .wrap { width: 96%; gap: 10px }
+}
+
+.prose .game-list .game-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 0;
 }

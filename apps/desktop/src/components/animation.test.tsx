@@ -14,8 +14,8 @@ const viewOf = (): View =>
   ({ viewer: 0, turn: 1, active: 0, phase: "main", decision_maker: 0, result: null, prompt: null, legal_choices: [], players: [{ seat: 0, alive: true, counters: [], zones: [] }] }) as unknown as View;
 
 /** A table of two zone boxes and one card box that can be at the hand or on the board. */
-function Harness({ where, moves, view, origins }: { where: "hand" | "board"; moves: MoveView[] | undefined; view: View; origins?: React.RefObject<Map<number, number>> }) {
-  const anim = useCardAnimations({ moves, view, pack: FAKE_PACK, ...(origins ? { origins } : {}) });
+function Harness({ where, moves, view, origins, still = false }: { still?: boolean; where: "hand" | "board"; moves: MoveView[] | undefined; view: View; origins?: React.RefObject<Map<number, number>> }) {
+  const anim = useCardAnimations({ still, moves, view, pack: FAKE_PACK, ...(origins ? { origins } : {}) });
   return (
     <div>
       <div data-zone-box="1:hand" data-pos="10,10,200,40" />
@@ -117,6 +117,17 @@ describe("card move animation layer", () => {
     expect(ghost).not.toBeNull();
     expect(ghost.querySelector(".card-face")).toBeNull();
     expect(ghost.querySelector("[role='img']")).not.toBeNull();
+  });
+
+  it("keeps rewind frames still without changing the live preference", () => {
+    const { ui } = setup();
+    const { rerender } = render(ui({ still: true, where: "hand", moves: undefined, view: viewOf() }));
+    rerender(ui({ still: true, where: "board", moves: [move], view: viewOf() }));
+    expect(flights()).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Play card" })).not.toHaveAttribute("data-moving");
+    rerender(ui({ where: "hand", moves: undefined, view: viewOf() }));
+    rerender(ui({ where: "board", moves: [move], view: viewOf() }));
+    expect(screen.getByTestId("ghost-layer").querySelectorAll("[data-ghost]")).toHaveLength(1);
   });
 
   it("does nothing when animations are off or on the first view", () => {

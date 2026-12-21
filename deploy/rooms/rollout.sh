@@ -6,7 +6,7 @@ umask 077
 : "${TCGGYM_PSQL:?Set the path of the migration-owner psql wrapper}"
 case "${1:-}" in
   main) app=tcggym-rooms; schema=game; mem=1024;;
-  beta) app=tcggym-rooms-beta; schema=game_beta; mem=512;;
+  beta) app=tcggym-rooms-beta; schema=game_beta; mem=1024;;
   *) echo "Expected main or beta" >&2; exit 2;;
 esac
 sql() { "$TCGGYM_PSQL" -qXAt -v ON_ERROR_STOP=1 -c "$1"; }

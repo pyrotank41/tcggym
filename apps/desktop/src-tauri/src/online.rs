@@ -29,11 +29,11 @@ struct Registry {
     // One online seat, independent of the selected game and of completed replay handles.
     live: Option<(u64, Option<Arc<keyring::Entry>>)>,
     local: HashMap<u64, LocalRoom>,
-    active: HashMap<u64, (Seat, Arc<RoomCatalog>)>,
+    active: HashMap<u64, (Arc<Seat>, Arc<RoomCatalog>)>,
     records: HashMap<u64, tcggym_server::RecordReplay>,
     clocks: HashMap<u64, Checkpoint>,
-    // Where each server's history goes on after a merged page, by the page's last code.
-    history: HashMap<String, [Page; 2]>,
+    // Where each server's history goes on after a merged page, by account and the page's last match.
+    history: HashMap<(String, String), [Page; 2]>,
 }
 
 /// One server's place in the merged online history.
@@ -271,7 +271,7 @@ impl Registry {
         let board =
             crate::hub::decorate(tcggym_app::pack_info(&catalog.game, false), &catalog.files);
         let reply = json!({"game_id":id,"code":seat.code(),"seat":seat.number(),"board":board});
-        self.active.insert(id, (seat, catalog));
+        self.active.insert(id, (Arc::new(seat), catalog));
         Ok(reply)
     }
 }
@@ -339,6 +339,7 @@ pub enum Action {
         text: String,
         name: Option<String>,
     },
+    Wait { id: u64 },
     Status {
         id: u64,
     },
@@ -351,6 +352,7 @@ pub enum Action {
         generation: u64,
         program: String,
     },
+    OpenFinished { id: u64, #[serde(default)] final_only: bool },
     OpenRecord {
         id: u64,
     },
@@ -481,6 +483,24 @@ pub async fn online_room(
     accounts: tauri::State<'_, crate::accounts::Accounts>,
     action: Action,
 ) -> Res<Value> {
+    if let Action::OpenFinished { id, final_only } = action {
+        let seat = {
+            let registry = rooms.0.lock().await;
+            if registry.local.contains_key(&id) {
+                return Ok(Value::Null);
+            }
+            registry.active.get(&id).ok_or("Room closed.")?.0.clone()
+        };
+        let (access, owner) = accounts.room_session().await?.ok_or(crate::accounts::REQUIRED)?;
+        let owner = owner.ok_or(crate::accounts::REQUIRED)?;
+        let bytes = seat.download_finished(&access).await?;
+        return accounts.with_replay_owner(&owner, || {
+            if final_only {
+                return Ok(json!({ "cards": crate::replay_file::finished_download_cards(&bytes, seat.number())? }));
+            }
+            with_shell(&s, |shell| shell.open_room_download(&bytes, seat.number()))
+        }).await;
+    }
     // Only online admission needs accounts. Never borrow a bearer for a
     // desktop listener, even in a signed-in development build.
     let local = match &action {
@@ -544,14 +564,30 @@ pub async fn online_room(
         }
         return Ok(reply);
     }
+    if matches!(action, Action::History { .. } | Action::Download { .. }) {
+        let (access, owner) = accounts.room_session().await?.ok_or(crate::accounts::REQUIRED)?;
+        let owner = owner.ok_or(crate::accounts::REQUIRED)?;
+        if let Action::Download { code, dest, beta } = action {
+            let bytes = fetch_download(&code, beta, &access).await?;
+            return accounts.with_replay_owner(&owner, || {
+                with_shell(&s, |shell| match dest {
+                    Some(dest) => shell.save_download(&dest, &bytes).map(|()| Value::Null),
+                    None => shell.open_download(&bytes),
+                })
+            }).await;
+        }
+        if let Action::History { before } = action {
+            let rows = history_page(&rooms, &owner, &access, before).await?;
+            return accounts.with_replay_owner(&owner, || Ok(rows)).await;
+        }
+        unreachable!("handled online history action");
+    }
     let access = if matches!(
         action,
         Action::NewSession { .. } | Action::ProgramDecks { .. } | Action::SessionCatalog { .. } | Action::EditSession { .. } | Action::SessionAct { .. } | Action::SessionNext { .. }
         | Action::Message { .. }
         | Action::PreviewRoom { .. } | Action::RewindRoom { .. }
             | Action::Programs { .. }
-            | Action::History { .. }
-            | Action::Download { .. }
             | Action::Rematch { .. }
             | Action::ChooseProgram { .. }
             | Action::OpenRecord { .. }
@@ -568,9 +604,54 @@ pub async fn online_room(
     dispatch(&s, &rooms, action, access.as_deref()).await
 }
 
+async fn history_page(rooms: &Rooms, owner: &str, access: &str, before: Option<String>) -> Res<Value> {
+    let Some(beta) = beta_server(endpoint()) else {
+        return Ok(Value::Array(
+            tcggym_server::download::history(endpoint(), access, before).await?,
+        ));
+    };
+    // Beta games are kept by the beta server: list both, newest first.
+    let at = match &before {
+        None => [Page::From(None), Page::From(None)],
+        Some(code) => rooms.0.lock().await.history.get(&(owner.to_owned(), code.clone())).cloned().unwrap_or_else(|| {
+            let code = code.split_once(':').map_or(code.as_str(), |(_, code)| code);
+            [Page::From(Some(code.to_owned())), Page::From(Some(code.to_owned()))]
+        }),
+    };
+    let page = |address: &'static str, at: Page| async move {
+        match at {
+            Page::From(before) => Some(tcggym_server::download::history(address, access, before).await),
+            Page::Done => None,
+        }
+    };
+    let (main, beta) = tokio::join!(page(endpoint(), at[0].clone()), page(beta, at[1].clone()));
+    // The main history decides; without the beta server, show the main games.
+    let main = main.transpose()?;
+    let (rows, next) = merge_history([main, beta.and_then(Result::ok)], &at);
+    if let Some(last) = rows.last().and_then(|row| row["code"].as_str()) {
+        let channel = if rows.last().is_some_and(|row| row["beta"] == true) { "beta" } else { "main" };
+        rooms.0.lock().await.history.insert((owner.to_owned(), format!("{channel}:{last}")), next);
+    }
+    Ok(Value::Array(rows))
+}
+
+async fn fetch_download(code: &str, beta: Option<bool>, access: &str) -> Res<Vec<u8>> {
+    let address = if beta == Some(true) {
+        beta_server(endpoint()).ok_or("Beta replays are unavailable here.")?
+    } else {
+        endpoint()
+    };
+    match tcggym_server::download::fetch(address, access, code).await {
+        Err(error) if beta.is_none() => match beta_server(endpoint()) {
+            Some(beta) => tcggym_server::download::fetch(beta, access, code).await.map_err(|_| error),
+            None => Err(error),
+        },
+        result => result,
+    }
+}
+
 async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&str>) -> Res<Value> {
     use Action::*;
-    const SIGN_IN: &str = "Sign in to view your online match history.";
     match action {
         Programs { beta, online_only } => {
             let address = if beta { beta_server(endpoint()).unwrap_or(endpoint()) } else { endpoint() };
@@ -580,58 +661,6 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             } else {
                 Seat::programs(address, access).await?
             }));
-        }
-        History { before } => {
-            let access = access.ok_or(SIGN_IN)?;
-            let Some(beta) = beta_server(endpoint()) else {
-                return Ok(Value::Array(
-                    tcggym_server::download::history(endpoint(), access, before).await?,
-                ));
-            };
-            // Beta games are kept by the beta server: list both, newest first.
-            let at = match &before {
-                None => [Page::From(None), Page::From(None)],
-                Some(code) => rooms.0.lock().await.history.get(code).cloned().unwrap_or_else(|| {
-                    [Page::From(Some(code.clone())), Page::From(Some(code.clone()))]
-                }),
-            };
-            let page = |address: &'static str, at: Page| async move {
-                match at {
-                    Page::From(before) => Some(tcggym_server::download::history(address, access, before).await),
-                    Page::Done => None,
-                }
-            };
-            let (main, beta) = tokio::join!(page(endpoint(), at[0].clone()), page(beta, at[1].clone()));
-            // The main history decides; without the beta server, show the main games.
-            let main = main.transpose()?;
-            let (rows, next) = merge_history([main, beta.and_then(Result::ok)], &at);
-            if let Some(last) = rows.last().and_then(|row| row["code"].as_str()) {
-                rooms.0.lock().await.history.insert(last.to_owned(), next);
-            }
-            return Ok(Value::Array(rows));
-        }
-        Download { code, dest, beta } => {
-            let access = access.ok_or(SIGN_IN)?;
-            // Stats knows the channel. Don't try the other server on error:
-            // match codes are unique only within a referee.
-            let address = if beta == Some(true) {
-                beta_server(endpoint()).ok_or("Beta replays are unavailable here.")?
-            } else {
-                endpoint()
-            };
-            let bytes = match tcggym_server::download::fetch(address, access, &code).await {
-                Ok(bytes) => bytes,
-                Err(error) if beta.is_some() => return Err(error.into()),
-                // Older Replays rows don't identify the channel.
-                Err(error) => match beta_server(endpoint()) {
-                    Some(beta) => tcggym_server::download::fetch(beta, access, &code).await.map_err(|_| error)?,
-                    None => return Err(error.into()),
-                },
-            };
-            return with_shell(s, |shell| match dest {
-                Some(dest) => shell.save_download(&dest, &bytes).map(|()| Value::Null),
-                None => shell.open_download(&bytes),
-            });
         }
         _ => {}
     }
@@ -667,6 +696,24 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
     if let ProgramDecks { program, manifest, beta } = action {
         let access = access.ok_or("Sign in to view recommended decks.")?;
         return Ok(json!(Seat::program_decks(server(beta)?, access, &program, manifest).await?));
+    }
+    if let Wait { id } = action {
+        let events = {
+            let registry = rooms.0.lock().await;
+            registry.active.get(&id).map(|(seat, _)| seat.events()).ok_or("Room closed.")?
+        };
+        let Some(update) = events.wait().await else { return Ok(Value::Null) };
+        let mut registry = rooms.0.lock().await;
+        let seat = &registry.active.get(&id).ok_or("Room closed.")?.0;
+        let Some(update) = seat.validate_update(&events, update) else { return Ok(Value::Null) };
+        let Some(position) = update.position else {
+            return Ok(json!({ "lobby": update.status }));
+        };
+        if registry.clocks.get(&id).is_some_and(|c| c.revision > position.revision) {
+            return Ok(Value::Null);
+        }
+        let board = render_position(&mut registry, id, position, Some(update.status)).await?;
+        return Ok(json!({ "board": board }));
     }
     if let SessionCatalog { pack, beta } = action {
         return Ok(json!(Seat::session_catalog(server(beta)?, &pack, access).await?));
@@ -771,7 +818,7 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             return Ok(Value::Null);
         }
         Abandon {id,revision} => (id,lookup(id)?.abandon(revision).await?),
-        ProgramDecks {..} | SessionCatalog {..} | PreviewRoom {..} | Restore | Programs { .. } | Enter { .. } | History { .. } | Download { .. } => {
+        ProgramDecks {..} | SessionCatalog {..} | PreviewRoom {..} | Restore | Programs { .. } | Enter { .. } | History { .. } | Download { .. } | OpenFinished { .. } => {
             return Err("This room request was already handled.".into())
         }
         Rematch { id } => {
@@ -824,8 +871,12 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             let (observation, reveals) = replay.frame(step, seat)?;
             let history = replay.match_logs.as_ref().map(|logs| logs[seat].as_slice());
             let (log, messages) = timeline(history, &reveals, &replay.messages, step as u64);
-            return Ok(json!({"replay_id":id,"step":step,"observation":observation,"log":log,
-                "messages":messages}));
+            let mut frame = json!({"replay_id":id,"step":step,"observation":observation,"log":log,
+                "messages":messages});
+            if step == replay.steps() && let Some(zones) = replay.final_zones() {
+                frame["final_zones"] = json!(zones);
+            }
+            return Ok(frame);
         }
         RewindRoom { id, op } => {
             let reply = lookup(id)?.rewind(op, access).await;
@@ -833,6 +884,7 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             reply?;
             return Ok(Value::Null);
         }
+        Wait { .. } => unreachable!("handled before locking the registry"),
         Status { id } => return Ok(json!(lookup(id)?.status().await?)),
         Ready { id, generation } => return Ok(json!(lookup(id)?.ready(generation).await?)),
         Configure {
@@ -882,21 +934,26 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
         }
     };
     let revision = position.revision;
+    // After a move or a new position, always ask. A receipt already confirms
+    // a move: a missed clock poll must never turn a successful move into a
+    // retry of the user's gesture.
+    let recent = registry.clocks.get(&id).is_some_and(|c| {
+        polled && c.revision == revision && c.at.elapsed() < if c.rewind { Duration::from_millis(650) } else { CLOCK_REFRESH }
+    });
+    let status = if recent { None } else { lookup(id)?.status().await.ok() };
+    render_position(&mut registry, id, position, status).await
+}
+
+// Live frames and recovery reads go through one visibility and rendering path.
+async fn render_position(registry: &mut Registry, id: u64, position: Position,
+    status: Option<tcggym_server::RoomStatus>) -> Res<Value> {
+    let revision = position.revision;
     let mut result = snapshot(id, &position);
     // The board shows the format's own spots (the Double DON!!) from the start, as offline.
     if let Some((_, catalog)) = registry.active.get(&id) {
         result["online"]["format"] = json!(Manifest::new(&catalog.game).format);
     }
-    // After a move or a new position, always ask. A receipt already confirms
-    // a move: a missed clock poll must never turn a successful move into a
-    // retry of the user's gesture.
-    let recent = registry.clocks.get(&id).filter(|c| {
-        polled && c.revision == revision && c.at.elapsed() < if c.rewind { Duration::from_millis(650) } else { CLOCK_REFRESH }
-    });
-    if let Some(c) = recent {
-        result["online"]["clock"] = c.clock.clone();
-        result["online"]["programs"] = c.programs.clone();
-    } else if let Ok(status) = lookup(id)?.status().await {
+    if let Some(status) = status {
         let checkpoint = Checkpoint {
             session_id:status.session_id,
             names:status.names,
@@ -910,8 +967,6 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             messages: status.messages,
             match_log: status.match_log,
         };
-        result["online"]["clock"] = checkpoint.clock.clone();
-        result["online"]["programs"] = checkpoint.programs.clone();
         registry.clocks.insert(id, checkpoint);
     }
     // Keep the last successful poll across a missed checkpoint. The status
@@ -923,6 +978,8 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
     );
     result["log"] = log;
     if let Some(c) = checkpoint {
+        result["online"]["clock"] = c.clock.clone();
+        result["online"]["programs"] = c.programs.clone();
         result["online"]["session_id"]=json!(c.session_id);
         result["online"]["names"]=json!(c.names);
         if c.rewind {
@@ -1063,10 +1120,13 @@ pub(crate) fn timeline(
 }
 
 pub(crate) fn with_reveal(pos: &Position, mut reply: Value) -> Value {
-    if pos.finished()
-        && let Some(cards) = &pos.post_game_reveal
-    {
-        reply["post_game_reveal"] = json!(cards);
+    if pos.finished() {
+        if let Some(cards) = &pos.post_game_reveal {
+            reply["post_game_reveal"] = json!(cards);
+        }
+        if let Some(zones) = &pos.final_zones {
+            reply["final_zones"] = json!(zones);
+        }
     }
     reply
 }
@@ -1237,6 +1297,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(run(&state, &rooms, OpenRecord { id }).await.unwrap(), 0);
+        let final_frame = run(&state, &rooms, RecordFrame { id, step: 0, seat: 0 }).await.unwrap();
+        assert!(final_frame["final_zones"][1]["hand"].is_array());
+        assert!(final_frame["final_zones"][1]["deck"].is_array());
         assert!(guest.post_game_record(None).await.is_ok());
         run(&state, &rooms, Close { id }).await.unwrap();
         assert!(rooms.0.lock().await.local.is_empty());
@@ -1748,14 +1811,13 @@ mod tests {
         assert!(wrong_rooms.0.lock().await.active.is_empty());
         let id = created["game_id"].as_u64().unwrap();
         assert!(run(&a, &host, Read { id }).await.unwrap().is_null());
-        let joined = run(
-            &b,
-            &guest,
-            enter(Some(created["code"].as_str().unwrap().into())),
-        )
-        .await
-        .unwrap();
+        assert_eq!(run(&a, &host, Wait { id }).await.unwrap()["lobby"]["joined"], json!([true, false]));
+        let wait = run(&a, &host, Wait { id });
+        let join = run(&b, &guest, enter(Some(created["code"].as_str().unwrap().into())));
+        let (waited, joined) = tokio::join!(tokio::time::timeout(Duration::from_secs(1), wait), join);
+        let joined = joined.unwrap();
         assert_eq!(joined["game_id"], id);
+        assert_eq!(waited.unwrap().unwrap()["lobby"]["joined"], json!([true, true]));
         // Switch the library while the room is open. The match and the next
         // deal still use the catalog chosen when the invitation was made.
         a.0.lock().unwrap().hub.install(files).unwrap();
@@ -1768,6 +1830,15 @@ mod tests {
             run(app, rooms, Ready { id, generation: g }).await.unwrap();
         }
         let first = run(&a, &host, Read { id }).await.unwrap();
+        let pushed = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let frame = run(&a, &host, Wait { id }).await.unwrap();
+                if frame["board"].is_object() { break frame; }
+            }
+        }).await.unwrap();
+        assert_eq!(pushed["board"]["observation"], first["observation"]);
+        assert_eq!(pushed["board"]["online"]["revision"], first["online"]["revision"]);
+        assert!(pushed["board"].get("post_game_reveal").is_none());
         assert!(first.get("post_game_reveal").is_none());
         let actor = first["observation"]["view"]["decision_maker"]
             .as_u64()
@@ -1794,10 +1865,13 @@ mod tests {
             let end = run(app, rooms, Read { id }).await.unwrap();
             assert_eq!(end["outcome"]["winner"], 1 - actor);
             assert_eq!(end["status"], "over");
-            assert!(end["outcome"].get("seed").is_none() && end.get("final_zones").is_none());
+            assert!(end["outcome"].get("seed").is_none());
+            assert_eq!(end["final_zones"].as_array().unwrap().len(), 2);
+            assert_eq!(end["final_zones"][1-viewer]["deck_list"], end["post_game_reveal"]["deck"]);
             let frame = run(app, rooms, Frame { id, step: 0 }).await.unwrap();
             assert_eq!(frame["observation"]["view"]["viewer"], viewer);
             assert!(frame.get("post_game_reveal").is_none());
+            assert!(frame.get("final_zones").is_none());
             let step = end["online"]["revision"].as_u64().unwrap();
             let last = run(app, rooms, Frame { id, step }).await.unwrap();
             let cards = &end["post_game_reveal"];

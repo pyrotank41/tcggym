@@ -1,7 +1,11 @@
+import { roundLabels } from "../lib/matchTimer.ts";
+import { DeckPicker } from "./play/DeckPreview.tsx";
+import { deckOptionName } from "../lib/decks.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { onlineTable, type Lobby } from "../stores/room.ts";
 import { SessionLobby } from "./play/SessionLobby.tsx";
 import { FriendRoom, RewindLimit, rewindCount } from "./play/FriendRoom.tsx";
+import { nextRoomRead, type SeatUpdate } from "../lib/roomUpdates.ts";
 import { copyText } from "../lib/clipboard.ts";
 import { isBetaFormat } from "../lib/formats.ts";
 import { ProgramWait } from "./play/ProgramWait.tsx";
@@ -14,6 +18,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { PackInfo, RoomAdmission, RoomDeck, RoomPreview, RoomStatus, RoomTimer } from "@tcggym/engine-client";
 import { useProfile, useServices } from "../app/context.tsx";
 import { Button, Card, ErrorNote } from "../components/Ui.tsx";
+import { PlayStatus } from "./play/PlayStatus.tsx";
 
 type Rematch = { room: RoomAdmission; deck: string; back(): void };
 type Queued = { invite?: string; attempts: number };
@@ -204,11 +209,11 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   useEffect(() => {
     if (!room || error || busy) return;
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let cancel: (() => void) | undefined;
     const { board, seat } = room;
-    async function read(id: number) {
+    async function read(id: number, update?: SeatUpdate) {
       try {
-        let setup = await client.roomStatus!(id);
+        let setup = update?.lobby ?? await client.roomStatus!(id);
         if (stopped || pending.current !== room) return;
         // Only Start on a named app has already confirmed the opponent and terms.
         if (invited && !setup.started && setup.joined.every(Boolean) && !setup.ready[seat]) {
@@ -219,14 +224,14 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
         if (setup.invite) setInvitation(setup.invite);
         setStatus(setup);
         if (setup.invite_status?.state === "declined") return;
-        const position = setup.started ? await client.roomPosition!(id) : null;
+        const position = setup.started ? update?.board ?? await client.roomPosition!(id) : null;
         if (stopped || pending.current !== room) return;
         // Keep the seat connected while browsing. Never replace local practice in the background.
         const table = game.getState();
         const browsing = library.getState().pack;
         const keepLocal = table.snapshot || table.handover || (browsing && browsing.pack_id !== selectedGame.pack_id);
         if (!position || (background && keepLocal) || table.busy) {
-          timer = setTimeout(() => void read(id), 750);
+          cancel = nextRoomRead(client, id, 750, next => void read(id, next));
           return;
         }
         if (!await game.getState().autosaved()) {
@@ -249,7 +254,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
       }
     }
     void read(room.game_id);
-    return () => { stopped = true; clearTimeout(timer); };
+    return () => { stopped = true; cancel?.(); };
   }, [room, error, busy, client, game, nav, invited, appName, selectedGame.pack_id, format, deck, session, background, library]);
 
   const own = status?.own_deck;
@@ -363,12 +368,12 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
           <Button kind="primary" disabled={busy} onClick={() => void retry()}>Try again</Button>
         </div>
       </> : queued ? <>
-        <p role="status">{error}</p>
+        <PlayStatus>{error}</PlayStatus>
         <Button onClick={leave}>Cancel</Button>
       </> : waiting ? <ProgramWait key={room?.game_id} program={program} joined={paired}
         reply={paired ? undefined : reply} busy={busy && !!room} cancel={leave} retry={() => void retry()} /> :
-        !programs ? <p role="status">Finding opponent…</p> :
-        !selectedProgram ? <p role="status">{opponent.name} isn't available right now. Try again later.</p> : <>
+        !programs ? <PlayStatus>Finding opponent…</PlayStatus> :
+        !selectedProgram ? <PlayStatus state="unavailable">{opponent.name} isn't available right now. Try again later.</PlayStatus> : <>
           <p className="gym-sub break-words">TCGgym shares nothing hidden during the game. The complete game goes to {program.maker ?? program.name} only when it ends.</p>
           {programRewind}
           <div className="play-start">
@@ -387,16 +392,17 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
     else setEditing(true);
   }
   const editorFields = changing && <>
-    <label>Your deck<select className="hub-field" value={draft} onChange={e => setDraft(e.target.value)}>
-      {options.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-    </select></label>
+    <DeckPicker showLabel pack={pack} deck={options.find(d => d.id === draft)} format={manifest?.format ?? format}
+      value={draft} change={setDraft}>
+        {options.map(d => <option key={d.id} value={d.id}>{deckOptionName(d, options)}</option>)}
+    </DeckPicker>
     {(!friend || canEditClock) && <><label>Clock<select className="hub-field" value={timer.preset} onChange={e => {
       const preset = e.target.value as RoomTimer["preset"];
       setTimer(preset === "custom" ? { preset, minutes: 30 } : { preset });
     }}>
       <option value="off">Off</option>
-      <option value="store">Store (35 min)</option>
-      <option value="championship">Championship (30 min)</option>
+      <option value="store">{roundLabels.store}</option>
+      <option value="championship">{roundLabels.championship}</option>
       <option value="custom">Custom</option>
     </select></label>
     {timer.preset === "custom" && <label>Minutes<input className="hub-field" type="number" min={1} max={180} value={timer.minutes}
@@ -436,6 +442,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
       catch (e) { setError(String(e)); }
       finally { setBusy(false); }
     }} room={room} status={status} invitation={invitation} formatName={formatName}
+      pack={pack} deckId={selected}
       deckName={options.find(d => d.id === selected)?.name ?? "Submitted list"}
       busy={busy} automatic={automatic} canEditClock={canEditClock} mismatch={mismatch}
       editor={editorFields} edit={edit} cancel={() => setEditing(false)}
@@ -454,18 +461,18 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
       {status?.invite && (onDevice ? <p>One-time code <strong>{status.invite}</strong></p> :
         <RoomCode key={status.invite} invite={status.invite} />)}
       {onDevice && status?.program_id && <p>Check that your program shows connection ID <strong>{status.program_id}</strong> before choosing it. The name and level are self-reported.</p>}
-      <p role="status">{status?.started ? "Starting match…" :
+      <PlayStatus state={status?.started || !paired || status?.ready[room.seat] ? "pending" : "idle"}>{status?.started ? "Starting match…" :
         !paired ? (onDevice ? "Waiting for the program…" : "Waiting for another player…") :
           status?.ready[room.seat] ? "Ready · Waiting for your opponent…" :
-          status?.ready[1 - room.seat] ? "Opponent ready · Confirm within 90 seconds" : "Review the match settings"}</p>
+          status?.ready[1 - room.seat] ? "Opponent ready · Confirm within 90 seconds" : "Review the match settings"}</PlayStatus>
       {mismatch}
       {program && <p>Program · {verifiedName ?? program.program_name} · {program.level}</p>}
       {manifest && status && current && <>
         <div className="room-facts">
           <p>Format · {formatName}</p>
           <p>Your deck · {options.find(d => d.id === selected)?.name ?? "Submitted list"}</p>
-          <p>Clock · {current.preset === "off" ? "Off" : current.preset === "store" ? "Store (35 min)" :
-            current.preset === "championship" ? "Championship (30 min)" : `Custom (${current.minutes} min)`}</p>
+          <p>Clock · {current.preset === "off" ? "Off" : current.preset === "store" ? roundLabels.store :
+            current.preset === "championship" ? roundLabels.championship : `Custom (${current.minutes} min)`}</p>
         </div>
         {details}
         {!status.started && (changing ? <div className="hub-form">
@@ -492,9 +499,10 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
           <p>{pack.title ?? pack.game} · Game version {pack.pack_version}{isCommunity(pack.pack_version) && ` · ${COMMUNITY}`}</p>
           {!onDevice && code.trim() && <p>Joining uses the host’s game version and format.</p>}
           {!onDevice && !hosted && <label>Server address<input className="hub-field" disabled={busy} value={address} onChange={e => { setPreview(null); setAddress(e.target.value); }} /></label>}
-          <label>Your deck<select className="hub-field" value={deck} onChange={e => setDeck(e.target.value)}>
-            {options.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-          </select></label>
+          <DeckPicker showLabel pack={pack} deck={options.find(d => d.id === deck)} format={manifest?.format ?? format}
+            value={deck} change={setDeck}>
+              {options.map(d => <option key={d.id} value={d.id}>{deckOptionName(d, options)}</option>)}
+          </DeckPicker>
           {local.some(d => d.id === deck) && <p>Only your card IDs and counts go to the referee.</p>}
         </div>
       </details>
@@ -524,7 +532,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
         {preview ? <div role="status" className="room-preview">
           <strong>{preview.rewind ? "Practice game · Rewind with opponent’s OK" : "Rewind off"}</strong>
           {preview.rewind && <p>Joining accepts take-backs for this game. {rewindCount(preview.rewind_limit)}, shared by both players. Both players may have seen cards that a rewind puts back. This game won’t count toward public stats.</p>}
-          <p>{pack.formats?.find(f => f.id === preview.manifest.format)?.name ?? preview.manifest.format ?? "Default format"} · Version {preview.manifest.pack_version} · {!preview.timer ? "Clock shown in room" : preview.timer.preset === "off" ? "Clock off" : preview.timer.preset === "custom" ? preview.timer.minutes + " min" : preview.timer.preset === "store" ? "Store (35 min)" : "Championship (30 min)"}</p>
+          <p>{pack.formats?.find(f => f.id === preview.manifest.format)?.name ?? preview.manifest.format ?? "Default format"} · Version {preview.manifest.pack_version} · {!preview.timer ? "Clock shown in room" : preview.timer.preset === "off" ? "Clock off" : preview.timer.preset === "custom" ? preview.timer.minutes + " min" : preview.timer.preset === "store" ? roundLabels.store : roundLabels.championship}</p>
           <div className="play-start">
             <Button aria-label="Join room" kind="primary" disabled={busy || !deck} onClick={() => void enter(code.trim())}>Join room</Button>
           </div>
@@ -533,7 +541,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
     </>}
     {onDevice ? <p className="text-sm text-muted">Leaving closes the connection and removes the in-memory game record.</p> :
     room && <p className="gym-sub">{!hosted && "Local test only. "}Keep this window open to reconnect.</p>}
-    <ErrorNote message={error} />
+    {queued ? <PlayStatus>{error}</PlayStatus> : <ErrorNote message={error} />}
   </>;
   return <Card title={onDevice ? "Local program connection" : hosted ? "Play online" : "Play online (test)"}>{content}</Card>;
 }

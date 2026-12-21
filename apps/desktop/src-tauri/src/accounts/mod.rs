@@ -2,6 +2,7 @@
 //! Discord username and email for their Profile page (read from the sign-in answer, never sent to other
 //! players). Serialize session operations so a rotated refresh token is never redeemed twice by this app.
 mod browser;
+pub(crate) mod play_shortcuts;
 
 use crate::Res;
 use keyring::Entry;
@@ -138,6 +139,14 @@ impl Accounts {
             .bearer_auth(&token.access))
     }
 
+    pub(crate) async fn with_replay_owner<T>(&self, owner: &str, action: impl FnOnce() -> Res<T>) -> Res<T> {
+        let session = self.session.lock().await;
+        if session.as_ref().and_then(|s| s.owner.as_deref()) != Some(owner) {
+            return Err("The account changed. Open the replay again.".into());
+        }
+        action()
+    }
+
     pub(crate) async fn room_access(&self) -> Res<Option<String>> {
         Ok(self.room_session().await?.map(|(access, _)| access))
     }
@@ -189,7 +198,7 @@ struct Profile {
 
 impl Profile {
     /// Reads a Supabase user. Its Discord `name` is the username with the old discriminator
-    /// ("fina#0"; "#0" means none, a real one like "#1234" stays because it is part of the unique name).
+    /// ("alex#0"; "#0" means none, a real one like "#1234" stays because it is part of the unique name).
     /// `full_name` and `custom_claims.global_name` are the display name and are not read. Anything odd
     /// is left out.
     fn from_user(user: Option<&Value>) -> Self {
@@ -742,6 +751,23 @@ mod tests {
         assert!(session.is_none());
     }
 
+    #[tokio::test]
+    async fn stale_replay_owner_cannot_publish_a_download() {
+        let accounts = Accounts::default();
+        *accounts.session.lock().await = Some(Session {
+            owner: Some("current".into()),
+            access: "test".into(),
+            refresh_at: SystemTime::now(),
+            profile: Profile::default(),
+        });
+        assert!(accounts.with_replay_owner("previous", || -> Res<()> {
+            panic!("stale replay must not be installed");
+        }).await.is_err());
+        assert_eq!(accounts.with_replay_owner("current", || Ok(42)).await.unwrap(), 42);
+        *accounts.session.lock().await = None;
+        assert!(accounts.with_replay_owner("current", || Ok(42)).await.is_err());
+    }
+
     fn status() -> Status {
         serde_json::from_value(json!({"public_id": "a".repeat(64), "accepted": true, "invited": false,
             "online": true, "one_piece": true, "community_stats": false})).unwrap()
@@ -754,9 +780,9 @@ mod tests {
     #[test]
     fn reads_the_discord_username_and_email_from_the_signed_in_user() {
         // Shape of a Supabase user after Discord sign-in, trimmed.
-        let discord = json!({"email": "fina@example.com", "app_metadata": {"provider": "discord", "providers": ["discord"]},
-            "user_metadata": {"custom_claims": {"global_name": "Fina!"}, "full_name": "Fina!", "name": "fina_tcg#0", "provider_id": "1"}});
-        assert_eq!(Profile::from_user(Some(&discord)), Profile { username: Some("fina_tcg".into()), email: Some("fina@example.com".into()) });
+        let discord = json!({"email": "alex@example.com", "app_metadata": {"provider": "discord", "providers": ["discord"]},
+            "user_metadata": {"custom_claims": {"global_name": "Alex!"}, "full_name": "Alex!", "name": "alex_tcg#0", "provider_id": "1"}});
+        assert_eq!(Profile::from_user(Some(&discord)), Profile { username: Some("alex_tcg".into()), email: Some("alex@example.com".into()) });
         // A pre-2023 Discord name keeps its discriminator: that is what makes it unique.
         let legacy = json!({"email": "", "app_metadata": {"providers": ["email", "discord"]}, "user_metadata": {"name": "karan#1234"}});
         assert_eq!(Profile::from_user(Some(&legacy)), Profile { username: Some("karan#1234".into()), email: None });
@@ -779,13 +805,13 @@ mod tests {
 
     #[test]
     fn the_reply_has_a_name_and_email_only_when_signed_in() {
-        let me = Profile { username: Some("fina_tcg".into()), email: Some("fina@example.com".into()) };
+        let me = Profile { username: Some("alex_tcg".into()), email: Some("alex@example.com".into()) };
         // Signed out: no reply at all, so no email.
         assert!(reply(None, &session(me.clone())).is_none());
         assert!(reply(None, &None).is_none());
         let signed_in = serde_json::to_value(reply(Some(status()), &session(me)).unwrap()).unwrap();
-        assert_eq!(signed_in["username"], "fina_tcg");
-        assert_eq!(signed_in["email"], "fina@example.com");
+        assert_eq!(signed_in["username"], "alex_tcg");
+        assert_eq!(signed_in["email"], "alex@example.com");
         assert_eq!(signed_in["public_id"], "a".repeat(64));
         assert_eq!(signed_in["online"], true);
         let unnamed = serde_json::to_value(reply(Some(status()), &session(Profile::default())).unwrap()).unwrap();
@@ -803,10 +829,10 @@ mod tests {
         };
         let mut session = None;
         let tokens: Tokens = serde_json::from_value(json!({"access_token": "short", "refresh_token": "long", "expires_in": 900,
-            "token_type": "bearer", "user": {"email": "fina@example.com", "app_metadata": {"provider": "discord"}, "user_metadata": {"name": "fina_tcg#0"}}})).unwrap();
+            "token_type": "bearer", "user": {"email": "alex@example.com", "app_metadata": {"provider": "discord"}, "user_metadata": {"name": "alex_tcg#0"}}})).unwrap();
         client.store(&mut session, tokens).await.unwrap();
-        assert_eq!(session.as_ref().unwrap().profile.email.as_deref(), Some("fina@example.com"));
-        assert_eq!(session.as_ref().unwrap().profile.username.as_deref(), Some("fina_tcg"));
+        assert_eq!(session.as_ref().unwrap().profile.email.as_deref(), Some("alex@example.com"));
+        assert_eq!(session.as_ref().unwrap().profile.username.as_deref(), Some("alex_tcg"));
         // Only the refresh token is written to the credential store.
         assert_eq!(client.entry.get_password().unwrap(), "long");
         // A token answer without a user (older servers) still signs in, with no name.

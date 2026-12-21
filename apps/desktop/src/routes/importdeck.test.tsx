@@ -60,11 +60,24 @@ describe("Import deck on the Decks tab", () => {
     expect(sheet.getByTestId("import-legal")).toHaveTextContent("You can still save it.");
     expect(sheet.getByText(/Alternate art read as the regular card: TS01-001_p1 → TS01-001/)).toBeVisible();
     expect(within(sheet.getByRole("list", { name: "Cards read" })).getAllByRole("listitem")).toHaveLength(4);
+    expect(sheet.getByRole("heading", { name: "Deck preview" })).toBeVisible();
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true, value(this: HTMLDialogElement) { this.open = true; },
+    });
+    try {
+      await userEvent.click(sheet.getByRole("button", { name: "Inspect Red One ×2" }));
+      const card = screen.getByRole("dialog", { name: "Red One" });
+      expect(card).toHaveTextContent("TS01-002");
+      fireEvent(card, new Event("close"));
+    } finally {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    }
+    expect(services.profile.getState().decks[FAKE_PACK.game] ?? []).toHaveLength(0);
     expect(sheet.getByLabelText("Deck name")).toHaveValue("Sunset Red");
     await userEvent.click(sheet.getByRole("button", { name: "Save deck" }));
     expect(screen.queryByRole("dialog", { name: "Import deck" })).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("Saved Sunset Red to your decks.");
-    expect(screen.getByRole("button", { name: /Sunset Red/ })).toHaveTextContent("Legal in Extra Regulation");
+    expect(screen.getByRole("button", { name: /Sunset Red/ })).toHaveTextContent("Old Red rotated out of Standard Regulation");
     const saved = services.profile.getState().decks[FAKE_PACK.game]!;
     expect(saved.map((d) => [d.name, d.cards])).toEqual([["Sunset Red", [["TS01-001", 1], ["TS01-002", 2], ["TS01-003", 2], ["TS02-004", 1]]]]);
   });
@@ -80,7 +93,7 @@ describe("Import deck on the Decks tab", () => {
     expect(sheet.getByRole("button", { name: "Save deck" })).toBeDisabled();
     await userEvent.type(sheet.getByLabelText("Deck name"), "Too many");
     await userEvent.click(sheet.getByRole("button", { name: "Save deck" }));
-    expect(screen.getByRole("button", { name: /Too many/ })).toHaveTextContent("No legal format");
+    expect(screen.getByRole("button", { name: /Too many/ })).toHaveTextContent("Red One has a 2-copy limit.");
   });
 
   it("Cancel, ✕ and Esc close it without saving", async () => {
@@ -141,7 +154,7 @@ describe("Ready-made decks from the game's data", () => {
     const template = await screen.findByRole("button", { name: "Build from Sample Crew [TS-01]" });
     expect(template).toHaveTextContent("Sample Crew");
     expect(template).toHaveTextContent("TS-01 · TS01-001");
-    expect(template).toHaveTextContent("Legal in Extra Regulation");
+    expect(template).toHaveTextContent("Old Red rotated out of Standard Regulation");
     expect(screen.queryByText("[TS-01]")).toBeNull();
     await userEvent.click(template);
     expect(screen.getByRole("heading", { name: "Card pool" })).toBeVisible();
@@ -162,4 +175,19 @@ describe("Ready-made decks from the game's data", () => {
     await userEvent.click(screen.getByRole("button", { name: "Copy to your decks" }));
     expect(services.profile.getState().decks[FAKE_PACK.game]!.map((d) => d.name)).toEqual(["Sample Crew"]);
   });
+});
+
+it("suggests a free name on import and blocks a typed duplicate", async () => {
+  const { services } = await openDecks();
+  const game = services.library.getState().pack!.game;
+  services.profile.getState().putDeck(game, { id: "my-list", name: "Sunset Red", cards: [] });
+  await userEvent.click(screen.getByRole("button", { name: "Import deck" }));
+  paste("Sunset Red\n1xTS01-001\n2xTS01-002\n2xTS01-003\n1xTS02-004");
+  const sheet = within(screen.getByRole("dialog", { name: "Import deck" }));
+  const name = sheet.getByLabelText("Deck name");
+  expect(name).toHaveValue("Sunset Red (2)");
+  fireEvent.change(name, { target: { value: "  sunset   red " } });
+  expect(sheet.getByRole("button", { name: "Save deck" })).toBeDisabled();
+  expect(sheet.getByText(/already have a deck/)).toBeVisible();
+  expect(services.profile.getState().decks[game]).toHaveLength(1);
 });

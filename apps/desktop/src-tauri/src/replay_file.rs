@@ -9,6 +9,19 @@ use tcggym_server::download;
 // one portable file at a time, independently of any live room.
 pub const FILE_ID: u32 = 0;
 
+fn room_download(bytes: &[u8], seat: usize) -> Res<download::Replay> {
+    let replay = download::Replay::open(bytes)?;
+    if replay.details.seat != seat {
+        return Err("This recording belongs to a different seat.".into());
+    }
+    Ok(replay)
+}
+
+pub fn finished_download_cards(bytes: &[u8], seat: usize) -> Res<Value> {
+    let replay = room_download(bytes, seat)?;
+    Ok(json!(replay.frame(replay.steps(), seat)?.final_zones))
+}
+
 impl DesktopApp {
     pub fn save_download(&mut self, dest: &str, bytes: &[u8]) -> Res<()> {
         let (path, replace) = self.access.export_dest(dest)?;
@@ -42,6 +55,14 @@ impl DesktopApp {
     /// Stats opens the same validated bytes in memory as a chosen replay file.
     pub fn open_download(&mut self, bytes: &[u8]) -> Res<Value> {
         let replay = download::Replay::open(bytes)?;
+        self.install_download(replay)
+    }
+
+    pub fn open_room_download(&mut self, bytes: &[u8], seat: usize) -> Res<Value> {
+        self.install_download(room_download(bytes, seat)?)
+    }
+
+    fn install_download(&mut self, replay: download::Replay) -> Res<Value> {
         let d = &replay.details;
         let id = replay.pack_id();
         let last = replay.frame(replay.steps(), d.seat)?;
@@ -179,6 +200,10 @@ mod tests {
             let mut app = DesktopApp::new(tmp.path().join("fresh"));
             let info = open(&mut app, &dest).unwrap();
             assert_eq!(app.open_download(&bytes).unwrap(), info);
+            assert!(app.open_room_download(&bytes, 1 - expected.details.seat).is_err());
+            assert_eq!(app.open_room_download(&bytes, expected.details.seat).unwrap(), info);
+            let ordered = finished_download_cards(&bytes, expected.details.seat).unwrap();
+            assert_eq!(ordered, json!(expected.frame(expected.steps(), expected.details.seat).unwrap().final_zones));
             assert_eq!(info["onlineSeat"], expected.details.seat);
             assert!(info["downloaded"]["board"].get("match_logs").is_none());
             assert_eq!(info["fullRoom"], kind == "both");

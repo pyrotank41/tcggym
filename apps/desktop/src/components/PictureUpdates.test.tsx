@@ -95,7 +95,7 @@ it("requires consent before a download, reports the limit and lets the player re
   expect(ui.pictures.mock.calls.map(([a]) => a)).toEqual(["stage", "stage", "activate"]);
 });
 
-it.each([false, true])("stages once and defers switching if a room opens (automatic %s)", async automatic => {
+it.each([false, true])("starts idle and activates the verified download even if a room opens (automatic %s)", async automatic => {
   const ui = setup();
   let finish!: (v: string) => void;
   ui.pictures.mockImplementationOnce(async (_, progress) => {
@@ -117,10 +117,9 @@ it.each([false, true])("stages once and defers switching if a room opens (automa
   ui.room(true);
   expect(screen.queryByRole("dialog")).toBeNull();
   await act(async () => finish("1.1.0"));
-  expect(ui.art.getState().pendingPictures).toBe("1.1.0");
-  expect(ui.pictures).toHaveBeenCalledTimes(1);
-  ui.room(false);
   await waitFor(() => expect(ui.art.getState().pictureVersion).toBe("1.1.0"));
+  expect(ui.art.getState().pendingPictures).toBeNull();
+  expect(ui.art.getState().revision).toBeGreaterThan(0);
   expect(ui.pictures.mock.calls.map(([a]) => a)).toEqual(["stage", "activate"]);
 });
 

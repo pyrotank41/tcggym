@@ -1,0 +1,29 @@
+.account-dropdown { position: relative; }
+.account-dropdown-panel { position: absolute; z-index: 120; right: 0; top: calc(100% + 8px); min-width: 200px; display: grid; gap: 4px; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 12px 32px #0005; }
+.account-dropdown-panel > * { padding: 8px; text-align: left; }
+.account-dropdown-panel a:hover, .account-dropdown-panel button:hover { background: var(--accent-soft); border-radius: 6px; }
+.match-top-bar { flex-shrink: 0; }
+.match-turn-heading .match-controls { position: relative; }
+.match-turn-heading .match-menu { right: 0; left: auto; }
+.match-toggle { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+
+
+.match-toggle::after { display: none; }
+.page-shared .match-turn-heading .match-menu { width: max-content; min-width: 180px; }
+/* The right rail has one child. Give it the full height so actions sit at the bottom. */
+.page-shared > .bar-right:has(> .shared-turn) { grid-template-rows: minmax(0, 1fr); }
+.page-shared .shared-turn { min-width: 0; }
+.page-shared .match-turn-heading { flex: none; margin-bottom: auto; }
+.match-turn-heading .turn-summary { position: relative; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.match-turn-heading .match-strip:has(.match-toggle):not(:has(.match-pause, > :nth-child(2))) {
+  position: absolute; top: 4px; right: 4px;
+}
+.match-turn-heading .match-strip:has(.match-toggle):not(:has(.match-pause, > :nth-child(2))) ~ .turn-panel [data-turn-text] {
+  padding-right: 34px; min-height: 32px; overflow-wrap: anywhere;
+}
+.page-shared .match-turn-heading .match-controls { min-width: 0; justify-content: flex-end; }
+.page-shared .match-turn-heading .match-toggle {
+  width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 5px;
+  color: var(--text); border: 1px solid var(--border); background: var(--surface-2);
+}
+.page-shared .shared-turn:has(.match-menu:not([hidden])) { overflow: visible; }

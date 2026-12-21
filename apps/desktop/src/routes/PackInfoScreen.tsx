@@ -12,7 +12,7 @@ import { isGinPack } from "../components/gin/ginView.ts";
 
 const LABEL: Record<SupportStatus, string> = { verified: "Verified", "needs-block": "Needs a building block", "not-started": "Not verified yet" };
 
-export function PackInfoScreen() {
+export function PackInfoScreen({ compact = false, onBack }: { compact?: boolean; onBack?(): void } = {}) {
   const pack = useSelectedPack();
   const { library, platform } = useServices();
   const source = useProfile(s => s.lastGame);
@@ -44,7 +44,8 @@ export function PackInfoScreen() {
   }, [pack, filter, query]);
   if (!pack) {
     return (
-      <Page title="Game info">
+      <Page title={compact ? "Browse cards" : "Game info"}>
+        {compact && onBack && <Button onClick={onBack}>Back to decks</Button>}
         <p>No game is loaded. Load one from Home.</p>
         <Button onClick={() => nav({ to: "/" })}>Home</Button>
       </Page>
@@ -52,7 +53,8 @@ export function PackInfoScreen() {
   }
   if (isGinPack(pack)) {
     return (
-      <Page title={`${pack.title ?? pack.game} rules`}>
+      <Page title={compact ? "Browse cards" : `${pack.title ?? pack.game} rules`}>
+        {compact && onBack && <Button onClick={onBack}>Back to decks</Button>}
         <div className="gin-info">
           <article className="gin-info-rules" aria-label="How to play">
             <GinRulesText markdown={pack.rules_markdown} />
@@ -79,7 +81,8 @@ export function PackInfoScreen() {
   const needs = pack.cards.filter((c) => c.support.status === "needs-block");
   const selected = pack.cards.find((c) => c.id === open);
   return (
-    <Page title="Game info">
+    <Page title={compact ? "Browse cards" : "Game info"}>
+      {compact && onBack && <div className="mb-3"><Button onClick={onBack}>Back to decks</Button></div>}
       {platform.native && (source?.kind === "private" || source?.kind === "folder") &&
         <div className="flex flex-wrap items-center gap-3">
           <Button disabled={loading || busy || downloading} onClick={refresh}>{loading ? "Refreshing…" : "Refresh local cards"}</Button>

@@ -20,6 +20,6 @@ export function Welcome() {
       <Button onClick={go}>Play as a guest</Button>
     </div>
     <p className="text-muted">Play offline against the computer or a friend as a guest. Sign in now or later for online play and card pictures.</p>
-    {signIn && <SignInSheet onClose={closed} />}
+    {signIn && <SignInSheet startDiscord onClose={closed} />}
   </main>;
 }

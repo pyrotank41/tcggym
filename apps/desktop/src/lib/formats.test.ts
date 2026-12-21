@@ -5,7 +5,7 @@ import extra from "../../../../tests/fixtures/onepiece/formats/extra-2026-11-27.
 import { FAKE_PACK, type DeckRulesInfo } from "@tcggym/engine-client";
 import { expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
-import { formatChoices, formatNotes, formatRules, isBetaFormat, playedFormat, useFormat } from "./formats.ts";
+import { sessionFormatIds, formatChoices, formatNotes, formatRules, isBetaFormat, playedFormat, useFormat } from "./formats.ts";
 
 it("changes Current on the effective date, retaining the preceding list", () => {
   const pack = { ...FAKE_PACK, formats: ["2026-11-27", "2026-10-12", "2027-01-01"].map(day =>
@@ -91,4 +91,16 @@ it("knows the format of a hub game and of an online room, so the board shows its
   expect(playedFormat({ online: { revision: 0, format: "double-test" } })).toBe("double-test");
   expect(playedFormat({ online: { revision: 0, format: null } })).toBeUndefined();
   expect(playedFormat({})).toBeUndefined();
+});
+
+it("offers only the effective regulations and enabled events for new sessions", () => {
+  const dated = [extra, upcoming, previous, current].map(({ id, name, version, effective_on, banned }) =>
+    ({ id, name, version, effective_on, banned }));
+  const event = { ...dated[3]!, id: "event-2026-11-27", beta: true, name: "Event" };
+  const formats = [{ id: "cr-1.2.1", version: "1.2.1", banned: [] }, ...dated, event];
+  const pack = { ...FAKE_PACK, formats };
+  expect(sessionFormatIds(pack, "2027-03-31")).toEqual([current.id, extra.id, event.id]);
+  expect(sessionFormatIds(pack, "2027-04-01")).toEqual([upcoming.id, extra.id, event.id]);
+  expect(sessionFormatIds({ ...pack, formats: [dated[1]!] }, "2027-03-31")).toEqual([]);
+  expect(sessionFormatIds({ ...pack, formats: [] })).toBeUndefined();
 });

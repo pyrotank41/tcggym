@@ -343,6 +343,8 @@ export interface AttachInfo {
   owner_turn_only?: boolean;
 }
 export interface EffectInfo {
+  /** Required turn relative to this effect's controller, if unconditional. */
+  owner_turn?: boolean;
   /** Static action cues in the engine's action order, relative to the effect owner. */
   steps?: string[];
   trigger: string;
@@ -582,6 +584,8 @@ export interface MoveEnd {
 }
 /** A card that changed zone in one step, as the viewer may know it. Hidden cards have no `handle` and are drawn as backs. */
 export interface MoveView {
+  /** Public counter amount confirmed by the viewer’s match log, when known. */
+  counterValue?: number;
   from: MoveEnd;
   to: MoveEnd;
   handle?: Handle | null;
@@ -599,6 +603,8 @@ export interface StartRequest {
   seed?: string | null;
 }
 export interface LogEntry {
+  /** Seat-scoped position attached to a referee log entry. */
+  revision?: number;
   seat: number;
   text: string;
 }
@@ -615,6 +621,8 @@ export interface Outcome {
   conceded_by?: number;
 }
 export interface FinalZones {
+  /** Unordered original recipe. When present, deck contains remaining cards, next draw first. */
+  deck_list?: string[];
   hand: string[];
   life: string[];
   deck: string[];
@@ -658,6 +666,7 @@ export interface RewindEvent {
 export interface RewindView {
   revision: number;
   timeline: number[];
+  turn_starts?: number[];
   remaining: number | null;
   cooldown_ms: number;
   pending: { mine: boolean; target_revision: number; request: string; left_ms: number; description: string } | null;
@@ -785,6 +794,7 @@ export interface ReplayInfo {
   downloaded?: { manifest: RoomStatus["manifest"]; finished_at: string; timer: RoomTimer; board: PackInfo };
   notice?: string;
   onlineSeat?: number;
+  original_seat?: number;
   fullRoom?: boolean;
   replay_id: number;
   pack_id: string;

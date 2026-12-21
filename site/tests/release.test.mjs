@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { games, leaderGameFull, rulesRepo, rummyGame, source, release as launch } from '../config.mjs'
+import { rulesRepo, rummyGame, source, release as launch } from '../config.mjs'
 import { renderPages } from '../src/pages.mjs'
 import { latestVersion, validateRelease, verifyRelease } from '../src/release.mjs'
 
@@ -39,8 +39,11 @@ test('launch pages distinguish available downloads, limited online play, sample 
     assert.ok(file.url.startsWith(launch.latest + '/download/'))
     assert.ok(pages.download.includes(`href="${file.url}"`))
   }
-  for (const text of ['Signed and notarized', 'Apple Silicon and Intel', 'Windows x64', 'Standard', 'Extra Regulation', 'Previous', 'Upcoming', 'block rotation', 'current ban list', 'Sign in to the app']) {
+  for (const text of ['Signed and notarized', 'Apple Silicon and Intel', 'Windows x64', 'Sign in to the app']) {
     assert.ok(pages.download.includes(text), text)
+  }
+  for (const text of ['Standard', 'Extra Regulation', 'Previous', 'Upcoming', 'block rotation', 'current ban list']) {
+    assert.ok(pages.games.includes(text), text)
   }
   assert.match(pages.faq, /How do I play online\?/)
   assert.doesNotMatch(Object.values(pages).join(''), /first wave|50 invited|waiting list|join the queue/i)
@@ -83,31 +86,27 @@ test('a single shared file or a non-HTTPS installer cannot enable downloads', as
   await assert.rejects(verifyRelease({...release, mac:{url:'http://example.invalid/mac.zip'}}, installer), /HTTPS/)
 })
 
-test('both games ship with the app, with independent rule updates', () => {
+test('the Games directory and install guidance are independent of release assets', () => {
   for (const state of [launch, release]) {
     const pages = renderPages(null, state)
-    assert.deepEqual([...pages.download.matchAll(/<h3>([^<]+) <span class="version">([^<]+)<\/span><\/h3>/g)]
-      .map(([,game,status]) => [game,status]), [[leaderGameFull, 'Pre-installed'], [rummyGame, 'Built in']])
-    assert.ok(pages[''].includes(`TCGgym comes with ${games}.`))
     assert.ok(pages[''].includes(`alt="${rummyGame} in TCGgym.`))
     assert.ok(pages[''].includes(`<figcaption>${rummyGame} in TCGgym.`))
-    assert.ok(pages.faq.includes(`TCGgym comes with two games, ${games}.`))
-    assert.match(pages.download, /rules engine is open<\/a>, and more games can be added/)
+
+    assert.match(pages.games, /rules engine is open<\/a>, and more games can be added/)
     for (const page of [pages[''], pages.download, pages.faq]) {
-      assert.match(page, /unofficial/i)
-      assert.match(page, /ban list/)
-      assert.match(page, /(?:without|don't need) a new app version/)
+      assert.match(page, /href="\/games\/"/)
+      assert.match(page, /Home → Add a game/)
     }
-    assert.doesNotMatch(Object.values(pages).join(''), /\bdemos?\b|rule[ -]?sets?\b|in one click|downloads once|\[CHECK\]/i)
+    assert.doesNotMatch(Object.values(pages).join(''), /\bdemos?\b|in one click|downloads once|\[CHECK\]/i)
   }
 })
 
-test('only the download page links to the rules repository, and ruling reports go to its issues', () => {
+test('only the Games directory links to the rules repository, and ruling reports go to its issues', () => {
   const after = renderPages(null, release)
   if (rulesRepo) {
-    assert.ok(after.download.includes(`href="${rulesRepo}"`))
+    assert.ok(after.games.includes(`href="${rulesRepo}"`))
     assert.equal(Object.values(after).filter(page => page.includes(`href="${rulesRepo}"`)).length, 1)
-    for (const page of [after.download, after.faq, after.support]) {
+    for (const page of [after.games, after.faq, after.support]) {
       assert.ok(page.includes(`href="${rulesRepo}/issues"`))
     }
     // App bugs stay on TCGgym.

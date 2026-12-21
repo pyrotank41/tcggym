@@ -1,80 +1,106 @@
+import { canPlayOnline } from "../../stores/account.ts";
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { useAccount, useServices, useSettings } from "../../app/context.tsx";
-import { PLAY_MODE_INFO, type PlayModeId } from "../../app/nav.ts";
+import { Button } from "../../components/Ui.tsx";
+import { useAccount, useGame, useRoom, useServices, useSettings } from "../../app/context.tsx";
+import type { PlayModeId } from "../../app/nav.ts";
 import { GymIcon, type GymIconName } from "../../components/GymIcon.tsx";
+import { ListingIcon } from "../../components/ListingIcon.tsx";
 import { Sheet } from "../../components/Sheet.tsx";
-import { BUILTIN_OPPONENT } from "../../stores/profile.ts";
 import { appsSearch } from "../AppsScreen.tsx";
 import { PlayExtras, useSelectedPack } from "../GameHub.tsx";
-import { ProgramLabel } from "./ProgramLabel.tsx";
 import { useProgramUpdate } from "./ProgramUpdate.tsx";
 import { localOnly } from "../../lib/games.ts";
+import { isIncluded, showsFor } from "../../lib/apps.ts";
+import { useAppsDirectory, usePlayShortcuts } from "../../lib/usePlayShortcuts.ts";
 import { usePrograms } from "./usePrograms.ts";
 import "../../play.css";
+import "../../play-discovery.css";
 
 function ModeCard({ icon, title, detail, locked, soon, onOpen }: {
   icon: GymIconName; title: string; detail: string; locked?: string; soon?: boolean; onOpen?: () => void;
 }) {
-  return <button type="button" className="play-mode" disabled={!!locked} aria-disabled={locked || soon ? true : undefined}
-    onClick={() => { if (!locked && !soon) onOpen?.(); }}>
+  return <button type="button" className="play-mode" disabled={!!locked || soon}
+    aria-disabled={locked || soon ? true : undefined} onClick={onOpen}>
     <span className="mode-icon" aria-hidden="true"><GymIcon name={locked ? "lock" : icon} /></span>
-    <span><strong>{title}{soon && <><span className="app-tag">Online</span><span className="mode-soon">Coming soon</span></>}</strong>
-      <small>{locked ?? detail}</small></span>
+    <span><strong>{title}</strong><small>{locked ?? detail}</small></span>
   </button>;
 }
 
-/**
- * The game page's Play tab: the ways to play (Bounty, Quick match, Play a friend, Solo practice),
- * then "Your apps". Each opens `/play/$mode`.
- */
 export function PlayTab() {
   const nav = useNavigate();
   const pack = useSelectedPack();
-  const { client, platform } = useServices();
+  const active = useGame(s => s.handover?.pack_id ?? (s.snapshot?.status !== "over" ? s.snapshot?.pack_id : undefined));
+  const session = useRoom(s => s.lobby?.modern && !s.lobby.ended ? s.lobby.pack.pack_id : undefined);
+  const { client, platform, account } = useServices();
   const advanced = useSettings(s => s.advanced);
-  const signedIn = useAccount((s) => !!s.status);
+  const signedIn = useAccount(s => canPlayOnline(s.status));
   const [friend, setFriend] = useState(false);
   const open = (mode: PlayModeId) => void nav({ to: "/play/$mode", params: { mode } });
   const onlineFor = pack?.online_rooms === true;
-  const sessions = !!(onlineFor && signedIn && client.sessionCatalog && platform.native && (import.meta.env.VITE_TCGGYM_ONLINE === "1" || (import.meta.env.DEV && advanced)));
+  const sessions = !!(onlineFor && signedIn && client.sessionCatalog && platform.native &&
+    (import.meta.env.VITE_TCGGYM_ONLINE === "1" || (import.meta.env.DEV && advanced)));
   const update = useProgramUpdate();
-  const programs = usePrograms(pack ?? undefined);
+  const shortcuts = usePlayShortcuts();
+  const directory = useAppsDirectory();
+  const saved = pack ? directory?.apps.filter(app =>
+    !isIncluded(app) && shortcuts.listings?.includes(app.id) && showsFor(app, pack.game)) ?? [] : [];
+  const programs = usePrograms(saved.some(app => app.program) ? pack ?? undefined : undefined);
   const local = onlineFor && platform.native && advanced && client.connectProgram;
+  const browse = (listing?: string) => void nav({ to: "/apps", search: appsSearch({ from: "hub", game: pack?.game, listing }) });
+
   return <>
-    <section className="play-tab" aria-label="Ways to play">
-      <h2 className="sr-only">Ways to play</h2>
-      <div className="play-modes">
-        <ModeCard icon="bounty" title="Bounty" detail="Get matched with players in the queue. Win to raise your bounty."
-          locked={signedIn ? undefined : "Sign in to play online"} soon />
-        <ModeCard icon="quick" title="Quick match" detail="See who is ready, pick an opponent, or get paired at random. No bounty."
-          locked={signedIn ? undefined : "Sign in to play online"} soon />
-        <ModeCard icon="friend" title="Play a friend" detail={sessions ? "Share a session code, join a friend or play on this computer." : signedIn && onlineFor ? "Send a friend a room code, or play together on this computer." : onlineFor ? "On this computer (sign in for online rooms)" : "Take turns on this computer."} onOpen={() => sessions ? open("friend-online") : setFriend(true)} />
-        <ModeCard icon="solo" title={PLAY_MODE_INFO.solo.title} detail="Play both sides yourself to test lines and how your deck draws." onOpen={() => open("solo")} />
-      </div>
-      <section className="gym-panel">
-        <h3>Your apps</h3>
-        <p className="gym-sub">Choose an opponent to play the other side.</p>
-        <div className="play-apps">
-          <button type="button" onClick={() => open("builtin")}>
-            <span aria-hidden="true" className="app-logo included">T</span>
-            <span><strong>{BUILTIN_OPPONENT.name}</strong><small>{BUILTIN_OPPONENT.tag}</small></span>
-          </button>
-          {programs?.map(program => <button type="button" key={program.id}
-            onClick={() => {
-              if (!update.check(program)) void nav({ to: "/play/$mode", params: { mode: "app" }, search: { program: program.id } });
-            }}>
-            <ProgramLabel program={program} />
-          </button>)}
-          {local && <button type="button" onClick={() => open("app")}>
-            <span aria-hidden="true" className="app-logo"><GymIcon name="apps" /></span>
-            <span><strong>Play a program</strong><small>{signedIn ? "Connect locally or with a room code" : "Connect on this computer"}</small></span>
-          </button>}
-          <button type="button" onClick={() => void nav({ to: "/apps", search: appsSearch({ from: "hub", game: pack?.game }) })}>
-            <span aria-hidden="true" className="app-logo more">+</span>
-            <span><strong>Get apps</strong><small>Browse Apps</small></span>
-          </button>
+    <section className="play-tab play-discovery" aria-label="Ways to play">
+      {pack && active === pack.pack_id ?
+        <Button kind="primary" onClick={() => nav({ to: "/game" })}>Back to your game</Button> :
+        pack && session === pack.pack_id && <Button kind="primary" onClick={() => nav({ to: "/room" })}>Back to session</Button>}
+      <section className="play-discovery-group">
+        <h2>Play with people</h2>
+        <div className="play-modes">
+          <ModeCard icon="friend" title="Play a friend" detail={sessions ? "Create or join a private session." : signedIn && onlineFor ? "Send a friend a room code, or play together on this computer." : onlineFor ? "Sign in for online rooms." : "Take turns on this computer."}
+            onOpen={() => sessions ? open("friend-online") : setFriend(true)} />
+          <ModeCard icon="quick" title="Find a player" detail="Public queue · Coming soon" soon />
         </div>
+      </section>
+      <section className="play-discovery-group">
+        <h2>Practice offline</h2>
+        <div className="play-modes">
+          <ModeCard icon="local" title="Play the computer" detail="Basic practice opponent" onOpen={() => open("builtin")} />
+          <ModeCard icon="solo" title="Play both sides" detail="Test your own plays." onOpen={() => open("solo")} />
+        </div>
+      </section>
+      <section className="play-discovery-group">
+        {saved.length ? <>
+          <div className="play-discovery-heading">
+            <h2>More ways to play</h2><Button onClick={() => browse()}>Browse</Button>
+          </div>
+          <ul className="play-shortcut-list">
+            {saved.map(app => <li key={app.id}>
+              <button className="play-mode play-shortcut" type="button" disabled={!!app.program && programs === null} onClick={() => {
+                const program = programs?.find(candidate => candidate.id === app.program);
+                if (!program || !canPlayOnline(account.getState().status)) {
+                  browse(app.id);
+                  return;
+                }
+                if (!update.check(program)) {
+                  void nav({ to: "/play/$mode", params: { mode: "app" }, search: { program: program.id } });
+                }
+              }}>
+                <ListingIcon app={app} />
+                <span><strong>{app.name}</strong><small>by {app.maker}</small></span>
+                <GymIcon name="next" />
+              </button>
+            </li>)}
+          </ul>
+        </> : <button type="button" className="play-mode play-shortcut" onClick={() => browse()}>
+          <span className="mode-icon"><GymIcon name="apps" /></span>
+          <span><strong>More ways to play</strong><small>Discover creators, clubs and community events.</small></span>
+          <GymIcon name="next" />
+        </button>}
+        {shortcuts.error && <p role="status" className="gym-sub">Couldn’t load your Play shortcuts.{" "}
+          <button className="underline" onClick={shortcuts.retry}>Retry</button></p>}
+        {local && <ModeCard icon="apps" title="Play a program" detail={signedIn ? "Connect locally or with a room code" : "Connect on this computer"}
+          onOpen={() => open("app")} />}
       </section>
     </section>
     {friend && <Sheet title="Play a friend" onClose={() => setFriend(false)}>

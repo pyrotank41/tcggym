@@ -1,7 +1,7 @@
 import { FAKE_PACK, type CardInfo, type DeckRulesInfo, type LocalDeck } from "@tcggym/engine-client";
 import { formatRules } from "./formats.ts";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_FILTERS, addBlockReason, deckCards, deckCode, deckProgress, deckNameProblem, deckTextProblems, deckWarnings, exportDeck, filterCards, parseDeck, readDeckText, shortDeckName, sortDeckEntries, swapLeader, withFixed } from "./decks.ts";
+import { savedNameProblem, unusedDeckName, DEFAULT_FILTERS, addBlockReason, deckCards, deckCode, deckProgress, deckNameProblem, deckTextProblems, deckWarnings, exportDeck, filterCards, parseDeck, readDeckText, shortDeckName, sortDeckEntries, swapLeader, withFixed } from "./decks.ts";
 
 const card = (id: string, patch: Partial<CardInfo> = {}): CardInfo => ({
   ...FAKE_PACK.cards[0]!, id, name: "Night Guide", kind: "character", text: "[Trigger] Draw a card.", colors: ["purple"],
@@ -267,4 +267,13 @@ describe("community deck text (OPTCG Sim and deck sites)", () => {
       expect(withFixed(parseDeck(text.replace(/\n/g, "\r\n") + "\r\n", catalog), rulesWithDon)).toEqual(deck.cards);
     }
   });
+});
+
+it("keeps saved names unique while allowing an existing deck to be edited", () => {
+  const decks = ["Sunny Day", "Sunny Day (2)", "x".repeat(80)].map((name, i) => ({ id: String(i), name, cards: [] }));
+  expect(savedNameProblem("  sunny   DAY  ", decks)).toMatch(/already/);
+  expect(savedNameProblem("Sunny Day", decks, "0")).toBeNull();
+  expect(savedNameProblem("Sunny Day", decks, "1")).toMatch(/already/);
+  expect(unusedDeckName("Sunny Day", decks)).toBe("Sunny Day (3)");
+  expect(unusedDeckName("x".repeat(80), decks)).toBe("x".repeat(76) + " (2)");
 });

@@ -156,6 +156,21 @@ impl Room {
             .filter(|r| *r < revision)
             .collect();
         timeline.dedup();
+        // Derive turn boundaries only from this viewer's positions on the
+        // current branch. Keep a boundary even when it is the live revision.
+        let mut turn_starts = Vec::new();
+        let mut last_turn = None;
+        for point in &self.points {
+            let point_revision = point.frames[viewer];
+            if point_revision > revision || !timeline.contains(&point_revision) && point_revision != revision {
+                continue;
+            }
+            if last_turn != Some(point.turn) {
+                turn_starts.push(point_revision);
+                last_turn = Some(point.turn);
+            }
+        }
+        turn_starts.dedup();
         let pending = journal.pending().and_then(|e| {
             let p = self.points.iter().find(|p| p.private == e.target)?;
             let target_revision = p.frames[viewer];
@@ -181,6 +196,7 @@ impl Room {
         Some(RewindView {
             revision,
             timeline,
+            turn_starts,
             pending,
             remaining: self
                 .meta

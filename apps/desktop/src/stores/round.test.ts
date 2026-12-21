@@ -76,6 +76,9 @@ describe("single game qualifying overtime", () => {
     vi.useFakeTimers();
     const c = new FakeClient();
     vi.spyOn(c, "packInfo").mockResolvedValue(pack);
+    const zones = [{ hand: [], life: [], deck: ["A"], deck_list: ["A"] }, { hand: ["B"], life: [], deck: [], deck_list: ["B"] }];
+    const finishLocalRound = vi.fn(async () => zones);
+    Object.assign(c, { finishLocalRound });
     const choose = vi.spyOn(c, "chooseHub"), concede = vi.spyOn(c, "concede");
     const read = createGameStore(c, () => 0, undefined, undefined, () => timer).getState;
     await read().startHub(req);
@@ -90,7 +93,10 @@ describe("single game qualifying overtime", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(read().snapshot?.status).toBe("over");
     expect(read().roundResult?.cutoff).toBe("Five minutes elapsed");
+    expect(finishLocalRound).toHaveBeenCalledWith(read().snapshot!.game_id, false);
+    expect(read().snapshot?.final_zones).toEqual(zones);
     const frames = read().visibleFrames();
+    expect(frames.at(-1)?.final_zones).toEqual(zones);
     expect(frames.at(-1)?.observation).toBe(read().snapshot!.observation);
     expect(frames.every(frame => frame.observation.view.viewer === read().snapshot!.human_seat)).toBe(true);
     expect(clockAt(read().clock!, performance.now()).elapsed).toBe(2100000);

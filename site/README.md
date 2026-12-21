@@ -9,7 +9,7 @@ npm run check:release  # check both public installers and build
 npm run preview   # Python 3, http://127.0.0.1:4173
 ```
 
-For Cloudflare Pages, use `site` as the root directory, `npm run build` as the build command and `dist` as the output directory. The site builds on its own without game files.
+For Cloudflare Pages, use `site` as the root directory, `npm run build` as the build command and `dist` as the output directory. The site reads the shared game directory from `../packages/games.json`. Build with the repository checkout available.
 
 The live site is a direct-upload Pages project named `tcggym`: run `npm test`, then, from this directory so Wrangler finds `functions/`, `npx wrangler pages deploy dist --project-name tcggym --branch main`. `public/_headers` sets the security headers (a same-origin Content Security Policy, no framing). The pages use no inline scripts or styles; keep it that way or widen the policy.
 

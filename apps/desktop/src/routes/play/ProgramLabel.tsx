@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { useServices } from "../../app/context.tsx";
+import { ListingIcon } from "../../components/ListingIcon.tsx";
 import { AppHomepage } from "../../components/AppHomepage.tsx";
 import type { Program } from "./usePrograms.ts";
 
 export function ProgramLabel({ program, linkMaker }: { program: Program; linkMaker?: boolean }) {
   const byline = program.maker && `by ${program.maker}`;
   return <>
-    <span aria-hidden="true" className="app-logo">{Array.from(program.name.trim())[0]?.toUpperCase()}</span>
+    <ListingIcon app={program} />
     <span className="min-w-0 break-words">
       <strong>{program.name}</strong>
       {byline && <small>{linkMaker ? <AppHomepage app={{ ...program, program: program.id }} byline={byline} /> : byline}</small>}

@@ -1,3 +1,4 @@
+import { canPlayOnline } from "../../stores/account.ts";
 import { useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import type { CardInfo, DeckRulesInfo, GameMode, LocalDeck, PackInfo, ProgramLevel } from "@tcggym/engine-client";
@@ -9,10 +10,10 @@ import { DeckViewer } from "../../components/DeckViewer.tsx";
 import { ImportDeckSheet } from "../../components/deck/ImportDeck.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
 import { deckCode, deckWarnings, leaderOf, shortDeckName } from "../../lib/decks.ts";
-import { formatChoices, formatRules, isBetaFormat, today } from "../../lib/formats.ts";
+import { formatGroups, formatRules } from "../../lib/formats.ts";
 import { localId } from "../../lib/localId.ts";
 import { listingText } from "../../lib/listing.ts";
-import { roundSettings } from "../../lib/matchTimer.ts";
+import { roundLabels, roundSettings } from "../../lib/matchTimer.ts";
 import { ResumeGame, useSavedGames } from "../SavedGames.tsx";
 import { BUILTIN_OPPONENT, PROGRAM_LEVELS } from "../../stores/profile.ts";
 import { EMPTY_DECKS, FormatNotes, useDeckRules } from "../GameHub.tsx";
@@ -23,6 +24,7 @@ import { onlineTable } from "../../stores/room.ts";
 import { OnlineRoom } from "../OnlineRoom.tsx";
 import { localOnly } from "../../lib/games.ts";
 import { usePrograms, type Program } from "./usePrograms.ts";
+import { PlayStatus } from "./PlayStatus.tsx";
 import type { AppMatch } from "../../stores/game.ts";
 import "../../play.css";
 
@@ -32,21 +34,9 @@ declare module "@tanstack/react-router" {
 
 export type Step = 1 | 2 | 3;
 export type Clock = "off" | "championship";
-export const CLOCK_LABEL: Record<Clock, string> = { off: "Untimed", championship: "Official · 30 + 5 min" };
-/** Untimed is Off; Official is today's Championship timer (30 minutes plus 5 minutes extra time). */
+export const CLOCK_LABEL: Record<Clock, string> = { off: "Untimed", championship: roundLabels.championship };
+/** Untimed is Off; the timed option uses the referee's 30-minute preset (30 minutes plus 5 minutes extra time). */
 export const clockSettings = (clock: Clock) => roundSettings({ preset: clock, minutes: "30" });
-
-/** "Long-running" formats first, then the rest behind "More formats", then special events (beta). */
-export function formatGroups(pack: PackInfo | null, day = today()) {
-  const choices = formatChoices(pack, day);
-  const current = choices.find(c => c.id.startsWith("standard-") && !isBetaFormat(pack, c.id) &&
-    pack?.formats?.some(f => f.id === c.id && (f.effective_on ?? "") <= day));
-  const extra = choices.find(c => c.id.startsWith("extra-"));
-  const main = [current, extra].filter((c): c is NonNullable<typeof c> => !!c);
-  const events = choices.filter(c => isBetaFormat(pack, c.id) && !c.id.startsWith("preview-"));
-  const more = choices.filter(c => !main.includes(c) && !events.includes(c));
-  return { main, more, events, all: choices };
-}
 
 const short = (label: string) => label.replace(/ · Current$/, "").replace(/ Regulation/, "");
 
@@ -146,7 +136,8 @@ const ENGINE_MODE: Partial<Record<PlayModeId, GameMode>> = { builtin: "program",
 export function PlayFlow({ mode, pack }: { mode: PlayModeId; pack: PackInfo | null }) {
   const { client, platform } = useServices();
   const advancedPlay = useSettings(s => s.advanced);
-  const signedIn = useAccount(s => !!s.status);
+  const player = useAccount(s => s.status);
+  const signedIn = canPlayOnline(player);
   const [inRoom, setInRoom] = useState(false);
   const attached = useRoom(s => s.attached);
   const waiting = useRoom(s => !!s.lobby && !s.lobby.ended);
@@ -166,6 +157,16 @@ export function PlayFlow({ mode, pack }: { mode: PlayModeId; pack: PackInfo | nu
       <RoomConflict local={!online} />
     </>;
   }
+  // A named app is always hosted. The unqualified app route also supports a local process.
+  if ((requested || mode === "friend-online") && !signedIn && pack?.online_rooms) {
+    return <section className="play-flow">
+      <Link to="/hub" className="play-back">← Play</Link>
+      <p className="play-locked">{player?.blocked ? "This account can’t play online." :
+        player ? "Confirm your agreement to play online." : "Sign in to play online."}{" "}
+        <Link to="/profile" className="underline">{player ? "Profile" : "Sign in"}</Link>
+      </p>
+    </section>;
+  }
   if (!restoring && signedIn && pack?.online_rooms && platform.native && client.sessionCatalog &&
       (import.meta.env.VITE_TCGGYM_ONLINE === "1" || (import.meta.env.DEV && advancedPlay)) &&
       (mode === "friend-online" || opponent)) {
@@ -179,10 +180,10 @@ export function PlayFlow({ mode, pack }: { mode: PlayModeId; pack: PackInfo | nu
       <h2>{info.title}</h2>
       <span className="gym-sub">{info.subtitle}</span>
     </header>}
-    {restoring && online ? <p role="status">Checking for an open room…</p> :
+    {restoring && online ? <PlayStatus>Checking for an open room…</PlayStatus> :
       !pack ? <p className="text-muted">Choose a game first.</p> :
       (mode === "friend-online" || mode === "app") && !pack.online_rooms ? <p className="play-locked">{localOnly}</p> :
-      requested && !opponent ? <p role="status">{programs ? "This opponent is unavailable." : "Finding opponent…"}</p> :
+      requested && !opponent ? <PlayStatus state={programs ? "unavailable" : "pending"}>{programs ? "This opponent is unavailable." : "Finding opponent…"}</PlayStatus> :
       <Flow key={`${pack.pack_id}:${mode}:${opponent?.id ?? ""}`} mode={mode} pack={pack} opponent={opponent} inRoom={inRoom} onRoomChange={setInRoom} />}
   </section>;
 }
@@ -190,7 +191,7 @@ export function PlayFlow({ mode, pack }: { mode: PlayModeId; pack: PackInfo | nu
 function Flow({ mode, pack, opponent, inRoom, onRoomChange }: { inRoom: boolean; onRoomChange(value: boolean): void; mode: PlayModeId; pack: PackInfo; opponent?: Program }) {
   const { profile } = useServices();
   const nav = useNavigate();
-  const signedIn = useAccount((s) => !!s.status);
+  const signedIn = useAccount(s => canPlayOnline(s.status));
   const remembered = useProfile((s) => s.picks[pack.game]);
   const rules = useDeckRules(pack);
   const groups = formatGroups(pack);
@@ -275,7 +276,7 @@ function Flow({ mode, pack, opponent, inRoom, onRoomChange }: { inRoom: boolean;
       {step === 2 && <section aria-label="Pick a deck">
         {locked?.format && <p className="play-note" role="note">The room plays {formatName}. Pick a deck allowed there.</p>}
         {notAllowed && !locked?.format && <p className="play-note" role="note">{deckLabel(rememberedRow!)} isn't allowed in {formatName}. Pick another deck for this game.</p>}
-        {!rules?.rules && !rules?.error && <p role="status" className="text-muted">Checking decks…</p>}
+        {!rules?.rules && !rules?.error && <PlayStatus>Checking decks…</PlayStatus>}
         <ErrorNote message={rules?.error ?? null} />
         <DeckList pack={pack} rows={rows} selected={selectedDeck} formatName={formatName} label="Your deck" onPick={pickDeck} onView={setViewing} />
         <div className="play-import">
@@ -285,7 +286,7 @@ function Flow({ mode, pack, opponent, inRoom, onRoomChange }: { inRoom: boolean;
         </div>
       </section>}
       {step === 3 && again && (!rules?.rules || !mine || mine.problems.length) ?
-        <p role="status">{rules?.error ?? (!rules?.rules ? "Checking decks…" : "That deck is no longer available in this format. Go back to pick another deck.")}</p> :
+        <PlayStatus state={rules?.error || rules?.rules ? "unavailable" : "pending"}>{rules?.error ?? (!rules?.rules ? "Checking decks…" : "That deck is no longer available in this format. Go back to pick another deck.")}</PlayStatus> :
         step === 3 && <OpponentStep inRoom={inRoom} onRoomChange={onRoomChange} mode={mode} app={opponent} pack={pack} format={format} formatName={formatName} mine={fixed ? undefined : mine}
         rows={rows} onView={setViewing} joinCode={locked?.code}
         onDeckNotAllowed={(roomFormat, code) => { setFormat(roomFormat); setLocked({ format: roomFormat, code }); go(2); }} />}
@@ -316,7 +317,7 @@ function OpponentStep({ mode, app, inRoom, onRoomChange, pack, format, formatNam
   const error = useGame((s) => s.error);
   const fixed = !!pack.family;
   const engineMode = ENGINE_MODE[mode];
-  const signedIn = useAccount(s => !!s.status);
+  const signedIn = useAccount(s => canPlayOnline(s.status));
   const soloClock = useSettings(s => s.soloClock);
   const [clock, setClock] = useState<Clock>(mode === "solo" && soloClock ? "championship" : "off");
   const [level, setLevel] = useState<ProgramLevel>("regular");
@@ -425,6 +426,7 @@ function OpponentStep({ mode, app, inRoom, onRoomChange, pack, format, formatNam
         <span className="text-xs text-muted">A fixed seed can reveal the deal. Leave it blank for a private random deal.</span></label>}
       {showClock && <Chips label="Clock" value={clock} onChange={setClock} options={[["off", CLOCK_LABEL.off], ["championship", CLOCK_LABEL.championship]]} />}
       <ErrorNote message={error} />
+      {busy && <PlayStatus>Starting game…</PlayStatus>}
       <div className="play-start"><Button kind="primary" className="play-main" disabled={!ready || busy} onClick={() => void start()}>Start</Button></div>
     </div>
   </section>;

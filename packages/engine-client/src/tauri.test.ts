@@ -108,6 +108,10 @@ it("scopes history to a pack and routes replay actions to the recorded channel",
   expect(invoke.lastCall()).toEqual(["head_to_head", { pack: "p", opponent: "player", before: "session" }]);
   await c.watchHistory("code",true);
   expect(invoke.lastCall()).toEqual(["online_room", { action: { type: "download", code: "code", beta: true, dest: null } }]);
+  await c.openFinishedReplay(2 ** 32);
+  expect(invoke.lastCall()).toEqual(["online_room", { action: { type: "open_finished", id: 2 ** 32 } }]);
+  await c.finishedReplayCards(2 ** 32);
+  expect(invoke.lastCall()).toEqual(["online_room", { action: { type: "open_finished", id: 2 ** 32, final_only: true } }]);
   await c.downloadReplay("code","path",false);
   expect(invoke.lastCall()).toEqual(["online_room", { action: { type: "download", code: "code", beta: false, dest: "path" } }]);
 });

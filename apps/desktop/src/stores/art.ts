@@ -26,9 +26,10 @@ export interface ArtOutcome {
 export type PackageAction = "import" | "export" | "download" | "folder";
 export type PictureSource = {
   id: string; kind: "hosted" | "folder" | "link" | "file" | "library" | "game";
+  selected?: boolean; link?: string | null;
   name: string; count: number; version: string | null; updated: number;
 };
-export type SourceEdit = { type: "list" | "open" } | { type: "remove"; id: string } | { type: "move"; id: string; to: string };
+export type SourceEdit = { type: "list" | "open" } | { type: "remove"; id: string } | { type: "select"; id: string };
 export type Transfer = { phase: string; done: number; total: number };
 export type LibraryInfo = { game: string; total: number; present: number; missing: string[]; shared: number };
 /** The public One Piece card list (no sign-in) and the optional community card source. */
@@ -43,7 +44,7 @@ export interface ArtTools {
   sources?(pack: string, folder: string, edit: SourceEdit): Promise<PictureSource[]>;
   noticeVersion?(): Promise<string | null>;
   library?(pack: string | null, folder: string): Promise<LibraryInfo>;
-  transfer?(action: PackageAction, pack: string | null, folder: string, link: string | null, progress: (p: Transfer) => void, replace?: string): Promise<number | null>;
+  transfer?(action: PackageAction, pack: string | null, folder: string, link: string | null, progress: (p: Transfer) => void, replace?: string, rememberLink?: boolean, sourceName?: string): Promise<number | null>;
   /** How many of the pack's cards already have an image in `folder` ("" means no folder yet). */
   status(packId: string, folder: string): Promise<{ total: number; present: number }>;
   /** Download after the player confirmed. `again` replaces files that exist. Resolves when finished or cancelled. */
@@ -65,7 +66,7 @@ export interface ArtState {
   transfer: Transfer | null;
   receipt: string | null;
   revision: number;
-  movePackage(action: PackageAction, pack: PackInfo | null, link?: string, replace?: string): Promise<void>;
+  movePackage(action: PackageAction, pack: PackInfo | null, link?: string, replace?: string, rememberLink?: boolean, sourceName?: string): Promise<void>;
   kind: ArtStatusKind;
   progress: ArtProgress | null;
   outcome: ArtOutcome | null;
@@ -116,13 +117,13 @@ export function createArtStore(tools: ArtTools | undefined, getFolder: () => str
     transfer: null,
     receipt: null,
     revision: 0,
-    async movePackage(action, pack, link, replace) {
+    async movePackage(action, pack, link, replace, rememberLink, sourceName) {
       if (!tools?.transfer || get().kind === "running") return;
       const phase = action === "download" ? "Connecting" : "Choosing file";
       set({ kind: "running", transfer: { phase, done: 0, total: 0 }, receipt: null, error: null, outcome: null, progress: null });
       try {
         const n = await tools.transfer(action, pack?.pack_id ?? null, getFolder(), link ?? null,
-          (transfer) => { if (get().transfer) set({ transfer }); }, replace);
+          (transfer) => { if (get().transfer) set({ transfer }); }, replace, !!rememberLink, sourceName);
         const receipt = n === null ? null : action === "export" ? n.toLocaleString() + " images exported." :
           n === 0 ? "Your library already has these images." : n.toLocaleString() + " images added. Ready to play.";
         set({ transfer: null, receipt, kind: "idle", revision: get().revision + 1 });

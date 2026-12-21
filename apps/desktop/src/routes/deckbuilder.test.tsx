@@ -256,6 +256,31 @@ describe("deck builder", () => {
 });
 
 describe("deck studio controls", () => {
+  it("opens the card catalog from Decks and returns to the deck library", async () => {
+    renderApp({ client: new Leaders() });
+    await enterTestGame();
+    await userEvent.click(screen.getByRole("link", { name: "Decks" }));
+    expect(screen.queryByRole("link", { name: "Cards" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Format" })).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "Browse cards" }));
+    expect((await screen.findAllByRole("heading", { name: "Browse cards" })).length).toBeGreaterThan(0);
+    expect(screen.getByRole("searchbox", { name: "Search cards" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Back to decks" }));
+    expect(screen.getByRole("button", { name: "New deck" })).toBeVisible();
+  });
+
+  it("gives a new deck an unused name", async () => {
+    const ui = renderApp({ client: new Leaders() });
+    await enterTestGame();
+    await userEvent.click(screen.getByRole("link", { name: "Decks" }));
+    await userEvent.click(await screen.findByRole("button", { name: "New deck" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save deck" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back to decks" }));
+    await userEvent.click(screen.getByRole("button", { name: "New deck" }));
+    expect(screen.getByLabelText(/^Deck name/)).toHaveValue("New deck (2)");
+    expect(Object.values(ui.services.profile.getState().decks).flat()).toHaveLength(1);
+  });
+
   it("searches templates and opens a copy after clearing an empty result", async () => {
     renderApp();
     await enterTestGame();

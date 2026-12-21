@@ -4,7 +4,7 @@ Any game can [declare online rooms](GAME_AUTHORS.md#online-rooms). Its maker is 
 
 In a friend room, **Create room** and **Join** mark you ready. Use **Copy** to send the code to your friend. The game starts when both players are ready. Before it starts, choose **Change deck** to take back your confirmation or **Leave room** to exit. The creator can change the clock until a friend joins. After a deck or clock change, both players must confirm again. Older versions may still ask players to select **Ready** when they join.
 
-To [invite a registered program](SEAT_API.md#invite-a-registered-program), select its name under **Your apps** on the game’s Play tab. Pick a format and deck, check the opponent and select **Start**.
+To [invite a registered program](SEAT_API.md#invite-a-registered-program), open **More ways to play** on the game’s Play tab. Choose **Add to Play**, then select the saved listing. Pick a format and deck, check the opponent and select **Start**.
 
 The [hosted referee](../deploy/rooms/README.md) deals the cards, checks each choice and keeps the clock. It sends each player only what their seat can see. The desktop keeps one room open at a time across games and channels. Select **In a room** next to your account to return from any game page. You can practice locally while waiting. Once the online match starts, return to it or leave before starting another game. When the referee is busy or has trouble, the app says so in plain words and offline play keeps working. See the [capacity tests](LOAD_TEST.md) before raising the room limit.
 
@@ -33,10 +33,10 @@ npm run dev
 3. Open another development instance with the same flag. On macOS, run `TCGGYM_LOOPBACK_TEST=1 ./target/debug/tcggym-desktop` from the root in another terminal. The instances share a local profile. Choose the same game, enter the code and select **Join room**.
 4. Check that the game starts automatically when the second player joins. Desktop rooms between people reveal final card lists by default. To check this setting from a client, read `status.post_game_reveal` through the [Seat API](SEAT_API.md).
 
-To try a program opponent, choose **Your apps → Play a program**, pick a format and deck, select **Create room for a program** and replace `CODE` with the room code in this command.
+To try a program opponent, choose **Play a program**, pick a format and deck, select **Create room for a program** and replace `CODE` with the room code in this command.
 
 ```sh
-env -u TCGGYM_PROGRAM_ACCESS cargo run --locked -p tcggym-server -- program CODE onepiece-ruleset test-green
+env -u TCGGYM_PROGRAM_ACCESS cargo run --locked -p tcggym-server --features hosted-game -- program CODE onepiece-ruleset test-green
 ```
 
 The example supplies its own deck and confirms automatically. See [Connect a program](PROGRAM_EXAMPLE.md) for the desktop connection and [Seat API](SEAT_API.md) for requests and replies.

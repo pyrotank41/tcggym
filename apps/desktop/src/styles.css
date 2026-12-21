@@ -357,6 +357,11 @@ button:disabled {
 .log-closed { flex: none; }
 .preview-box { flex: 1 1 0; min-height: 0; overflow-y: auto; }
 .prompt-box { flex: none; max-height: 45%; overflow-y: auto; border-radius: 8px; border: 2px solid var(--accent); background: var(--surface); padding: 6px 8px; }
+.turn-order-notice {
+  flex: none; margin: 0; border: 1px solid var(--accent); border-radius: 9px;
+  background: var(--surface); color: var(--accent); padding: 8px 6px;
+  font-size: 15px; line-height: 1.25; text-align: center;
+}
 .board {
   display: flex;
   height: 100%;
@@ -945,21 +950,31 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
   .deck-search { flex-basis: 8rem; }
 }
 
-.compact-game-nav { display: none; }
+.table-nav { position: relative; min-width: 0; z-index: 94; }
+.table-nav > button {
+  display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 5px 10px;
+  border-radius: 8px; font: 700 21px/1.1 var(--display);
+}
+.table-nav > button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.table-nav svg { flex: none; color: var(--bar-brand); }
+.table-nav > button[aria-expanded=true] svg { transform: rotate(180deg); }
+.table-nav > button:hover, .table-nav > button[aria-expanded=true] { background: var(--bar-soft); }
+.table-nav nav {
+  position: absolute; top: calc(100% + 6px); left: 0; display: grid; padding: 6px;
+  width: 214px; max-width: calc(100vw - 20px); max-height: calc(100dvh - 68px); overflow: auto;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: 0 8px 24px #0003; font-size: 14px; font-weight: 600;
+}
+.table-nav nav a { padding: 10px 12px; border-radius: 7px; overflow-wrap: anywhere; }
+.table-nav nav a:first-child { color: var(--accent); }
+.table-nav nav a:hover, .table-nav nav a:focus-visible { background: var(--surface-2); }
+.table-nav nav .table-library { border-top: 1px solid var(--border); margin-top: 4px; }
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 480px) {
-  .app-shell:has(.page-shared) > .main-nav { display: none; }
-  .app-shell:has(.page-shared) > .compact-game-nav { display: block; position: absolute; top: 6px; left: 6px; z-index: 94; }
-  .compact-game-nav summary {
-    display: grid; place-items: center; width: fit-content; min-width: 56px; min-height: 44px;
-    padding-inline: 8px; border: 1px solid var(--border); border-radius: 8px;
-    background: var(--surface); font-size: 12px; font-weight: 650; cursor: pointer;
-  }
-  .compact-game-nav summary::-webkit-details-marker { display: none; }
-  .compact-game-nav nav {
-    display: grid; min-width: 132px; margin-top: 4px; padding: 4px; border: 1px solid var(--border);
-    border-radius: 8px; background: var(--surface); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
-  }
-  .compact-game-nav nav a { display: grid; align-items: center; min-height: 44px; }
+  .app-shell:has(.page-shared) > .main-nav { display: contents; }
+  .app-shell:has(.page-shared) > .main-nav > :not(.table-nav) { display: none; }
+  .app-shell:has(.page-shared) .table-nav { position: absolute; top: 6px; left: 6px; }
+  .table-nav > button { background: var(--surface); color: var(--text); min-height: 44px; max-width: 128px; font-size: 17px; }
+  .table-nav nav a { min-height: 44px; }
   .page-shared > .bar-left { padding-top: 48px; }
 }
 .card-reading {
@@ -1120,4 +1135,10 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
     transform: perspective(560px) translateZ(34px) rotateX(-9deg) rotateY(var(--yaw, 3deg));
     box-shadow: 1px 13px 18px -2px #0d041caa;
   }
+}
+
+.public-flight-caption {
+  position: fixed; z-index: 1; top: calc(29% + min(82px, 11vh) + 6px); left: 50%; translate: -50% 0;
+  max-width: 80vw; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 8px;
+  color: var(--text); background: var(--surface); font-weight: 700; text-align: center; opacity: 0;
 }

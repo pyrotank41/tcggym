@@ -13,10 +13,13 @@ test('directory links to public documentation and manual intake only', () => {
   assert.ok(page.includes('mailto:' + generalEmail))
   assert.ok(page.includes('href="/contributors/"'))
 })
-test('playtesting thanks are collective and separate from authorship', () => {
-  assert.match(read('contributors'), /Playtesting and feedback/)
+test('approved playtesting credits are specific and separate from authorship', () => {
+  const page = read('contributors')
+  for (const role of ['Playtesting', 'Player feedback', 'Community support']) assert.ok(page.includes(`<li>${role}</li>`))
+  assert.match(page, /<h2>FinnaTCG<\/h2>/)
+  assert.match(page, /simplify friend invitations/)
+  assert.ok(page.includes('href="https://finnatcg.com/"'))
   assert.match(read('contributors'), /only list contributors who agree/)
-  assert.doesNotMatch(read('contributors'), /<article/)
   assert.match(read('about'), /Karan Kochar created TCGgym/)
   assert.match(read('faq'), /Karan Kochar created TCGgym/)
 })

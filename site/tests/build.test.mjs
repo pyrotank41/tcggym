@@ -160,14 +160,18 @@ test('the Games directory lists the shared catalog and explains installation', (
   assert.match(page, /href="\/games\/" aria-current="page">Games/)
   assert.match(page, /href="\/download\/">Download TCGgym/)
   assert.match(page, /Home → Add a game/)
+  assert.doesNotMatch(page, /unofficial rules/i)
+  assert.equal(page.match(/independent of game publishers/g)?.length, 1)
+  if (showGameNames) assert.match(page, /official ONE PIECE CARD GAME rules/)
+  assert.match(page, /Verification doesn’t imply endorsement/)
   for (const [i, game] of catalog.entries()) {
     const card = cards[i][1]
     if (showGameNames) assert.ok(card.includes(game.title))
     assert.ok(card.includes(game.publisher))
     assert.ok(card.includes(`class="icon ${game.icon}"`))
     assert.equal(card.includes('Built in'), game.builtin)
-    assert.equal(card.includes('Install from Home'), !game.builtin)
-    assert.equal(card.includes('✓ Verified by TCGgym'), game.verified)
+    assert.equal(card.includes('Install from <strong>Home → Add a game</strong>'), !game.builtin)
+    assert.equal(card.includes('Verified by TCGgym</summary>'), game.verified)
   }
   for (const route of ['/', '/download/', '/faq/']) {
     const body = read(route + 'index.html').split('</main>')[0]

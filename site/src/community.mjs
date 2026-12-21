@@ -1,5 +1,6 @@
-import { emailLink, source } from '../config.mjs'
+import { emailLink, source, showGameNames } from '../config.mjs'
 
+import { icon } from './icons.mjs'
 import { gameTitles } from './games.mjs'
 
 export const community = `
@@ -19,8 +20,19 @@ export const community = `
 // Only add public names after the contributor approves their credit.
 export const contributors = `
   <h1>Contributors</h1>
-  <p class="lead">Thank you to everyone who plays early builds, reports bugs and helps make TCGgym easier to use.</p>
-  <h2>Playtesting and feedback</h2>
-  <p>In early matches, playtesters showed us where they got stuck joining friends and choosing cards. Their feedback helped us simplify invitations and keep the board in view during card selection.</p>
+  <p>Thank you to the people and communities who help improve TCGgym.</p>
+  <article class="panel contributor">
+    <div class="listing-heading">
+      <img src="/finnatcg.webp" alt="" width="76" height="76">
+      <div>
+        <h2>FinnaTCG</h2>
+        <ul class="listing-meta" aria-label="Contributions">
+          <li>Playtesting</li><li>Player feedback</li><li>Community support</li>
+        </ul>
+      </div>
+    </div>
+    <p>FinnaTCG organizes ${showGameNames ? 'One Piece ' : ''}playtests and gathers feedback from players. Her work helped us simplify friend invitations, make card choices clearer and keep the board visible while players resolve effects.</p>
+    <a href="https://finnatcg.com/">Visit FinnaTCG ${icon('external')}</a>
+  </article>
   <h2>Get involved</h2>
   <p><a href="${source}/issues">Report a problem</a> or tell us what you found at ${emailLink}. We only list contributors who agree to be named. You can ask us to change or remove your credit at any time.</p>`

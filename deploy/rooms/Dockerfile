@@ -5,6 +5,8 @@ RUN curl -fsSL https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/s
 WORKDIR /src
 COPY . .
 ENV TCGGYM_ONEPIECE_ARCHIVE=/src/game.tar
+# One long-lived process: spend build time on the fastest code.
+ENV CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target cargo build --release --locked -p tcggym-server --features hosted-game --bin tcggym-server && cp target/release/tcggym-server /rooms
 
 FROM debian:bookworm-slim

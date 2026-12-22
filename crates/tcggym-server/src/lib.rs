@@ -29,6 +29,9 @@ pub const BETA_ADDRESS: &str = "https://tcggym-rooms-beta.fly.dev";
 const PATH: &str = "/rooms/v2";
 const PROTOCOL: u8 = 2;
 const FINAL_ZONES_HEADER: &str = "x-tcggym-final-zones";
+/// A stream opened with this set to 1 repeats only the clock between changes.
+#[cfg(feature = "host")]
+const CLOCK_HEADER: &str = "x-tcggym-clock";
 
 // Older v2 clients reject unknown Position fields. HTTP requests opt in
 // independently, including when the two seats use different releases.
@@ -527,6 +530,30 @@ pub struct MatchLine {
     pub revision: u64,
     pub seat: usize,
     pub text: String,
+}
+
+/// Everything in a running game's status that moves without an event.
+#[cfg(feature = "host")]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClockBeat {
+    clock: ClockView,
+    time_budget_ms: Option<u64>,
+    cooldown_ms: u64,
+    left_ms: u64,
+}
+#[cfg(feature = "host")]
+impl ClockBeat {
+    fn apply(self, status: &mut RoomStatus) {
+        status.clock = self.clock;
+        status.time_budget_ms = self.time_budget_ms;
+        if let Some(view) = &mut status.take_back {
+            view.cooldown_ms = self.cooldown_ms;
+            if let Some(pending) = &mut view.pending {
+                pending.left_ms = self.left_ms;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

@@ -201,6 +201,45 @@ Exact heap use, from [`referee_memory`](../crates/tcggym-server/examples/referee
 | Lobby with two custom decks | — | 0.07 MiB |
 | A game in progress, with rewind | about 18 MiB | about 0.4 MiB |
 
-The game in progress keeps the latest four positions for each seat, as the hosted referee does. Every card, deck, format and pack hash matched the previous build in all 30 installed games. `--identity` prints that comparison. In a local debug referee with Postgres, 30 full rooms with custom decks raised resident memory from 23 to 58 MB, with 4,141 moves and no errors.
+The game in progress keeps the latest four positions for each seat, as the hosted referee did then. Every card, deck, format and pack hash matched the previous build in all 30 installed games. `--identity` prints that comparison. In a local debug referee with Postgres, 30 full rooms with custom decks raised resident memory from 23 to 58 MB, with 4,141 moves and no errors.
 
 A test keeps formats from holding their own copy of the cards. Run the example after changing the loader, `CardDef` or what a room keeps.
+
+## A thousand games on one shared CPU, 22 December 2026
+
+The hosted limit was 30 rooms. This round removed repeated work from the referee so the same machine (shared-cpu-1x, 1 GiB) can hold far more, and lets it judge for itself when to stop admitting games.
+
+What changed:
+
+- Each seat keeps two recent positions instead of four. A position and the match log are encoded once and reused for every update, status and move reply.
+- A quiet seat gets a small update every 1.9 seconds, so the 0.3.7 desktop no longer falls back to reading over HTTP. Newer clients get only the clock. The ping leaves in the same write.
+- The release build optimizes across crates.
+- The room limit is a ceiling. The referee follows the processor time a shared CPU has saved, and queues new games before the current ones would use it up.
+
+Every run used full games with the players' own decks, two sockets per game and one decision per game every 6 seconds on average, from two client machines through Fly's proxy to a temporary referee and Postgres in Chicago. Clients behaved like the released 0.3.7 desktop. The program is [`room_seats`](../crates/tcggym-server/examples/room_seats.rs).
+
+| Games | Machine | Length | CPU | Memory | Move p50 / p95 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 100, before | shared, 1 GiB | 3 min | 10–11% | — | — |
+| 500 | dedicated CPU | 8 min | 15% rising to 19% | 174 MB | 6 / 9 ms |
+| 982 | dedicated CPU | 10 min | 28% rising to 34% | 337 MB | 6 / 11 ms |
+| 184 admitted of 800 offered | shared, 1 GiB | 30 min | 8% rising to 9% | 92 MB | 7 / 10 ms |
+
+### What limits capacity
+
+A shared CPU may be busy 6.25% of the time. It saves what it leaves unused, up to 500 seconds, and spends that when busier. When the saving runs out, the host withholds about 90% of the CPU and moves take 2–9 seconds. An earlier build showed this with 1,000 games after 3.5 minutes, and with 296 games after 11 minutes because games cost more as their history grows. The guard therefore assumes that games in progress will cost half as much again, and looks 30 minutes ahead.
+
+The 30-minute run started with about 50 seconds saved, which is what a new machine has. The guard stopped at 184 games. The saving never fell below 30 seconds, no CPU was withheld, and it recovered as games ended. A machine idle for two hours has 500 seconds saved. From the measured use, it should admit about 650 games in a rush. That was calculated, not run. About 140 games can continue indefinitely.
+
+### Restart
+
+With 958 games in progress, the referee was accepting players again after 17 seconds on the shared machine, using 12 seconds of CPU and 279 MB.
+
+### Errors
+
+On one of the two client machines, new connections stalled for several seconds four times and 211 moves and 18 deals failed. The other client machine and the referee carried on normally each time. During the last stall, a separate probe from the affected machine timed out too. That points to its network path, not the referee. The affected games continued. Offers beyond the guard's limit were refused as busy.
+
+### Not measured
+
+- Database latency was within one region and lower than the hosted database's. Earlier local runs at 13 ms sustained about 200 moves per second; 1,000 games make about 167.
+- Clients older than 0.3.5 poll instead of holding a socket and cost more.

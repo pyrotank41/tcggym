@@ -1,6 +1,6 @@
 //! One lazy, read-only change stream per native seat. The existing HTTP client
 //! owns TLS, endpoint validation, proxy policy and the redirect prohibition.
-use super::{Key, Position, RESPONSE_LIMIT, RoomStatus, Seat};
+use super::{CLOCK_HEADER, ClockBeat, Key, Position, RESPONSE_LIMIT, RoomStatus, Seat};
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::{
@@ -10,13 +10,17 @@ use tokio::{
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
-        Message,
+        Message, Utf8Bytes,
         handshake::{client::generate_key, derive_accept_key},
         protocol::{Role, WebSocketConfig},
     },
 };
 
-type Socket = WebSocketStream<reqwest::Upgraded>;
+struct Socket {
+    stream: WebSocketStream<reqwest::Upgraded>,
+    /// The last full update as received. The referee then repeats only the clock.
+    last: Option<Utf8Bytes>,
+}
 const HEARTBEAT: Duration = Duration::from_millis(2300);
 
 #[derive(serde::Deserialize)]
@@ -83,6 +87,7 @@ async fn subscribe(client: &reqwest::Client, url: &str, key: &Key) -> Option<(So
         .header("sec-websocket-version", "13")
         .header("sec-websocket-key", &nonce)
         .header("x-tcggym-room", &key.code)
+        .header(CLOCK_HEADER, "1")
         .send()
         .await
         .ok()?;
@@ -110,13 +115,15 @@ async fn subscribe(client: &reqwest::Client, url: &str, key: &Key) -> Option<(So
         .write_buffer_size(0)
         .max_frame_size(Some(RESPONSE_LIMIT))
         .max_message_size(Some(RESPONSE_LIMIT));
-    let mut stream = WebSocketStream::from_raw_socket(
+    let stream = WebSocketStream::from_raw_socket(
         response.upgrade().await.ok()?,
         Role::Client,
         Some(config),
     )
     .await;
+    let mut stream = Socket { stream, last: None };
     stream
+        .stream
         .send(Message::Text(serde_json::to_string(key).ok()?.into()))
         .await
         .ok()?;
@@ -126,8 +133,17 @@ async fn subscribe(client: &reqwest::Client, url: &str, key: &Key) -> Option<(So
 
 async fn receive(socket: &mut Socket) -> Option<SeatUpdate> {
     loop {
-        match socket.next().await {
-            Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).ok(),
+        match socket.stream.next().await {
+            Some(Ok(Message::Text(text))) => {
+                if let Ok(beat) = serde_json::from_str::<ClockBeat>(&text) {
+                    let mut update: SeatUpdate = serde_json::from_str(socket.last.as_ref()?).ok()?;
+                    beat.apply(&mut update.status);
+                    return Some(update);
+                }
+                let update = serde_json::from_str(&text).ok()?;
+                socket.last = Some(text);
+                return Some(update);
+            }
             // tungstenite queues the pong on read and flushes on the next read.
             Some(Ok(Message::Ping(_))) => continue,
             _ => return None,

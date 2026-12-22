@@ -173,19 +173,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     };
+    // Two streams a room, plus a few for seats that reconnect before the old one is noticed.
+    let streams = |rooms: usize| match std::env::var("TCGGYM_MAX_STREAMS") {
+        Ok(n) => n.parse(),
+        Err(_) => Ok(rooms * 2 + rooms / 4 + 8),
+    };
     let (server, bind) = if hosted {
         let rooms = std::env::var("TCGGYM_MAX_ROOMS")?.parse()?;
         let connections = std::env::var("TCGGYM_MAX_CONNECTIONS")?.parse()?;
-        (server.hosted(rooms, connections)?, Ipv4Addr::UNSPECIFIED)
+        (
+            server.hosted(rooms, connections, streams(rooms)?)?,
+            Ipv4Addr::UNSPECIFIED,
+        )
     } else if cfg!(all(debug_assertions, room_dev))
         && std::env::var("TCGGYM_LOOPBACK_TEST").as_deref() == Ok("1")
         && std::env::var_os("TCGGYM_MAX_ROOMS").is_some()
     {
         // Measure capacity locally with the hosted limits.
         #[cfg(all(debug_assertions, room_dev))]
+        let rooms = std::env::var("TCGGYM_MAX_ROOMS")?.parse()?;
+        #[cfg(all(debug_assertions, room_dev))]
         let server = server.loopback_limits(
-            std::env::var("TCGGYM_MAX_ROOMS")?.parse()?,
+            rooms,
             std::env::var("TCGGYM_MAX_CONNECTIONS")?.parse()?,
+            streams(rooms)?,
             // Optionally lift the request budget to find the next limit.
             std::env::var("TCGGYM_LOOPBACK_REQUESTS")
                 .ok()

@@ -14,7 +14,7 @@ Set repository Actions secrets from protected files. Never commit credentials or
 
 ## Release-day checks for online play
 
-The Mac and Windows packaging job sets `VITE_TCGGYM_ONLINE=1` for both Vite and Cargo. Leave it unset for local development. Before release, apply the account migrations, check the [hosted referee](../deploy/rooms/README.md) in Chicago, its health endpoint, its account project and its alert email. Start with 30 rooms and 96 connections.
+The Mac and Windows packaging job sets `VITE_TCGGYM_ONLINE=1` for both Vite and Cargo. Leave it unset for local development. Before release, apply the account migrations, check the [hosted referee](../deploy/rooms/README.md) in Chicago, its health endpoint, its account project and its alert email. Its limits are in `deploy/rooms/fly.toml`.
 
 On both installed builds, verify a new account without an invitation can accept the agreement, create or join a One Piece room, reconnect and download a finished replay. Confirm a blocked account and a signed-out app cannot enter. The app must use `https://tcggym-rooms.fly.dev` without a server address field. Rooms in a beta format use the [beta referee](../deploy/rooms-beta/README.md) at `https://tcggym-rooms-beta.fly.dev`: redeploy it with each app release that changes the engine and each new beta rules release, then check a beta room with Beta rules on in both apps.
 

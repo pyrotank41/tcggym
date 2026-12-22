@@ -18,8 +18,11 @@ primary_region = "ord"
   TCGGYM_ROOM_PACKS = "/srv/rules/beta"
   # Only rooms in beta formats (stable formats stay on tcggym-rooms).
   TCGGYM_ROOM_FORMATS = "beta"
-  TCGGYM_MAX_ROOMS = "10"
-  TCGGYM_MAX_CONNECTIONS = "32"
+  TCGGYM_MAX_ROOMS = "200"
+  TCGGYM_MAX_CONNECTIONS = "256"
+  # A shared CPU may be busy 6.25% of the time and saves up the rest (500 seconds at most).
+  # New games wait in the queue before the games in progress would use up what is saved.
+  TCGGYM_CPU_SHARE = "0.0625"
   MALLOC_ARENA_MAX = "2"
 
 [http_service]
@@ -29,11 +32,12 @@ primary_region = "ord"
   auto_stop_machines = "off"
   auto_start_machines = false
   min_machines_running = 0
-  # Stay just above TCGGYM_MAX_CONNECTIONS so the referee, not the proxy, answers when busy.
+  # An open stream counts as one request. Stay above TCGGYM_MAX_CONNECTIONS plus the streams
+  # (2.25 a room, plus 8) so the referee, not the proxy, answers when busy.
   [http_service.concurrency]
     type = "requests"
-    soft_limit = 28
-    hard_limit = 36
+    soft_limit = 720
+    hard_limit = 740
   [[http_service.checks]]
     grace_period = "15s"
     interval = "15s"

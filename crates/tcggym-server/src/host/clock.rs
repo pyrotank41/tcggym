@@ -10,6 +10,8 @@ const GRACE: u64 = 90_000;
 const ABSENT: u64 = EXTRA;
 /// An untimed game ends without a winner once the player to move is this silent.
 const IDLE: u64 = 1_800_000;
+/// While a missing player's grace runs down, save the clock this often.
+const SAVE: u64 = 5_000;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Clock {
@@ -17,6 +19,11 @@ pub(super) struct Clock {
     last: u64,
     seen: [u64; 2],
     pub(super) last_life: Option<usize>,
+    /// The saved clock can't reproduce this one. Not part of the record.
+    #[serde(skip)]
+    unsaved: bool,
+    #[serde(skip)]
+    saved: u64,
 }
 
 impl Clock {
@@ -33,7 +40,21 @@ impl Clock {
             last: now,
             seen: [now; 2],
             last_life: None,
+            unsaved: false,
+            saved: now,
         }
+    }
+    /// Whether to save this clock between moves. A restart charges the time
+    /// since the last save to the player to move, exactly as play would have,
+    /// so a running clock needs no save. Grace spent on a missing player and
+    /// the turn overtime began can't be derived again.
+    pub fn take_unsaved(&mut self, now: u64) -> bool {
+        let due = self.unsaved && now.saturating_sub(self.saved) >= SAVE;
+        if due {
+            self.unsaved = false;
+            self.saved = now;
+        }
+        due
     }
     pub fn contact(&mut self, viewer: usize, now: u64, due: Option<usize>) {
         self.seen[viewer] = now;
@@ -85,6 +106,7 @@ impl Clock {
             let grace = silent.min(v.grace_ms[p]);
             used -= grace;
             v.grace_ms[p] -= grace;
+            self.unsaved |= grace > 0;
             v.paused = grace > 0 && v.grace_ms[p] > 0;
             v.spent_ms[p] += used;
         }
@@ -104,7 +126,10 @@ impl Clock {
             });
         };
         if v.elapsed_ms >= main {
-            v.overtime_turn.get_or_insert(state.turn());
+            if v.overtime_turn.is_none() {
+                v.overtime_turn = Some(state.turn());
+                (self.unsaved, self.saved) = (true, 0);
+            }
             return self.limit(state, false, false, silent >= ABSENT);
         }
         None

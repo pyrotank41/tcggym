@@ -22,6 +22,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
+use serde_json::value::RawValue;
 use std::{
     collections::HashMap,
     convert::Infallible,
@@ -40,6 +41,9 @@ const PROGRAM_ONLINE_MS: u64 = 30_000;
 const LOBBY_IDLE_MS: u64 = 600_000;
 const QUEUE_LIFETIME_MS: u64 = 3_600_000;
 const SEAT_LIFETIME_MS: u64 = 3_600_000;
+/// Positions kept in memory for each seat: the live one, and the one before
+/// for a move being retried. Older ones come back from the durable log.
+const HOT_FRAMES: usize = 2;
 const INVALID: Status = Status::UNPROCESSABLE_ENTITY;
 const FULL: Status = Status::SERVICE_UNAVAILABLE;
 /// An idle reused connection closes after this. Fly's proxy keeps idle
@@ -75,9 +79,13 @@ struct Stream {
     frames: Vec<Arc<Position>>,
     rewind_events: Vec<RewindEvent>,
     // The engine step is private. Only a released two-sided record uses it.
-    lines: Vec<(u64, MatchLine)>,
+    lines: Vec<Arc<(u64, MatchLine)>>,
     refs: refs::References,
     receipts: HashMap<u64, Receipt>,
+    // The latest frame as sent. A waiting seat is told the same thing often.
+    wire: Option<(Arc<Position>, Arc<RawValue>)>,
+    // The match log as sent, and how many lines it had. Lines are only added.
+    log: Option<(usize, Arc<RawValue>)>,
 }
 
 fn on_channel(game: &Game, beta: bool) -> bool {
@@ -122,17 +130,48 @@ impl Played {
 }
 
 impl Stream {
+    /// The latest position, written out once and shared by every read and push.
+    /// A finished one is written each time: its fields depend on the client.
+    fn latest(&mut self) -> Result<Option<Arc<RawValue>>> {
+        let Some(frame) = self.frames.last() else {
+            return Ok(None);
+        };
+        if let Some((_, body)) = self.wire.as_ref().filter(|(of, _)| Arc::ptr_eq(of, frame)) {
+            return Ok(Some(body.clone()));
+        }
+        let body: Arc<RawValue> = serde_json::value::to_raw_value(frame.as_ref())
+            .map_err(|_| FULL)?
+            .into();
+        if frame.finished() {
+            return Ok(Some(body));
+        }
+        self.wire = Some((frame.clone(), body.clone()));
+        Ok(Some(body))
+    }
+
     fn match_log(&self, both: bool) -> Vec<MatchLine> {
         self.lines
             .iter()
-            .map(|(step, line)| {
-                let mut line = line.clone();
+            .map(|entry| {
+                let mut line = entry.1.clone();
                 if both {
-                    line.revision = *step;
+                    line.revision = entry.0;
                 }
                 line
             })
             .collect()
+    }
+    /// The seat's own match log, written out once for all who ask.
+    fn log(&mut self) -> Result<Arc<RawValue>> {
+        if let Some((_, body)) = self.log.as_ref().filter(|(n, _)| *n == self.lines.len()) {
+            return Ok(body.clone());
+        }
+        let lines: Vec<_> = self.lines.iter().map(|entry| &entry.1).collect();
+        let body: Arc<RawValue> = serde_json::value::to_raw_value(&lines)
+            .map_err(|_| FULL)?
+            .into();
+        self.log = Some((lines.len(), body.clone()));
+        Ok(body)
     }
 
     fn record(
@@ -184,14 +223,14 @@ impl Stream {
             record::append_reveals(&mut reveals, previous.map(|p| &p.observation), &observation);
         }
         let mut push = |seat, text| {
-            self.lines.push((
+            self.lines.push(Arc::new((
                 meta.private_revision,
                 MatchLine {
                     revision,
                     seat,
                     text,
                 },
-            ));
+            )));
         };
         let mut described_reveal = false;
         if let Some((actor, text)) = sentence {
@@ -351,6 +390,13 @@ struct Room {
     // published. Commits for different rooms overlap; one room's never do.
     turn: Arc<AsyncMutex<()>>,
     updates: watch::Sender<()>,
+    // Open streams each seat may still add.
+    listeners: [Arc<Semaphore>; 2],
+}
+
+/// One in use, and one or two dropped connections nobody has noticed yet.
+fn listeners() -> [Arc<Semaphore>; 2] {
+    std::array::from_fn(|_| Arc::new(Semaphore::new(3)))
 }
 
 impl Room {
@@ -405,13 +451,14 @@ impl Room {
             streams: Default::default(),
             turn: Default::default(),
             updates: watch::channel(()).0,
+            listeners: listeners(),
         })
     }
     // The durable command log supplies older replies. Advance only the private
     // buffer offset, preserving each seat's wire numbering and idempotency.
     fn compact(&mut self) {
         for stream in &mut self.streams {
-            let evicted = stream.frames.len().saturating_sub(4);
+            let evicted = stream.frames.len().saturating_sub(HOT_FRAMES);
             stream.frames.drain(..evicted);
             stream.first += evicted;
         }
@@ -518,9 +565,43 @@ impl Room {
         self.reset(now);
         Ok(())
     }
-    fn status(&self, viewer: usize) -> RoomStatus {
-        let m = &self.meta;
+    fn time_budget(&self, viewer: usize) -> Option<u64> {
         let due = self.state.as_ref().and_then(State::decision_maker);
+        (!self.ended() && due == Some(viewer))
+            .then(|| self.meta.clock.budget())
+            .flatten()
+    }
+    fn beat(&self, viewer: usize) -> ClockBeat {
+        let view = self.rewind_view(viewer);
+        ClockBeat {
+            clock: self.meta.clock.view.clone(),
+            time_budget_ms: self.time_budget(viewer),
+            cooldown_ms: view.as_ref().map_or(0, |v| v.cooldown_ms),
+            left_ms: view.and_then(|v| v.pending).map_or(0, |p| p.left_ms),
+        }
+    }
+    fn status(&self, viewer: usize) -> RoomStatus {
+        RoomStatus {
+            match_log: self
+                .state
+                .as_ref()
+                .map(|_| self.streams[viewer].match_log(false)),
+            ..self.brief(viewer)
+        }
+    }
+    /// A brief status as sent, with the match log put back. The log is most of
+    /// a status and grows all game, so it is not copied line by line.
+    fn full(&mut self, viewer: usize, brief: &RoomStatus) -> Result<String> {
+        let body = serde_json::to_string(brief).map_err(|_| FULL)?;
+        if self.state.is_none() {
+            return Ok(body);
+        }
+        let log = self.streams[viewer].log()?;
+        Ok(format!("{{\"match_log\":{},{}", log.get(), &body[1..]))
+    }
+    /// The status without the match log.
+    fn brief(&self, viewer: usize) -> RoomStatus {
+        let m = &self.meta;
         let me = m.members[viewer].as_ref().unwrap();
         let chosen_by = if m.program_seat == Some(viewer)
             && me.owner.is_some()
@@ -548,10 +629,7 @@ impl Room {
             rewind_events: self.streams[viewer].rewind_events.clone(),
             chat_enabled: me.owner.is_some() && (me.program.is_none() || me.program_id.is_some()),
             messages: self.messages(Some(viewer)),
-            match_log: self
-                .state
-                .as_ref()
-                .map(|_| self.streams[viewer].match_log(false)),
+            match_log: None,
             invite_status: m
                 .target
                 .as_ref()
@@ -580,11 +658,7 @@ impl Room {
             invite: m.invite.clone(),
             started: self.state.is_some(),
             clock: m.clock.view.clone(),
-            time_budget_ms: if !self.ended() && due == Some(viewer) {
-                m.clock.budget()
-            } else {
-                None
-            },
+            time_budget_ms: self.time_budget(viewer),
         }
     }
     fn deal(&mut self, seed: u64) -> Result<()> {
@@ -642,6 +716,56 @@ impl Room {
         }
         Ok(())
     }
+    /// Move only the clock of a running game, in place. False leaves the room
+    /// untouched for `advance`: a lobby, an open proposal, or a clock that has
+    /// just ended the game, which must be committed before anyone sees it.
+    fn run_clock(&mut self, now: u64) -> bool {
+        let Some(state) = self.state.as_ref() else {
+            return false;
+        };
+        if self.ended() || self.proposal_open() {
+            return false;
+        }
+        let mut clock = self.meta.clock.clone();
+        if clock.advance(state, now).is_some() {
+            return false;
+        }
+        self.set_clock(clock);
+        true
+    }
+    /// The seat was heard from. Same rules as `run_clock`.
+    fn heard(&mut self, viewer: usize, now: u64) -> bool {
+        if !self.run_clock(now) {
+            return false;
+        }
+        let mut clock = self.meta.clock.clone();
+        clock.contact(viewer, now, self.state.as_ref().and_then(State::decision_maker));
+        self.set_clock(clock);
+        true
+    }
+    /// Look at the room with its clock run up to `now`, then put the clock back.
+    /// The stored one last ran when somebody did something, which would tell
+    /// the other seat that they did.
+    fn at<T>(&mut self, now: u64, look: impl FnOnce(&mut Self) -> T) -> T {
+        let kept = self.meta.clock.clone();
+        if let Some(state) = self.state.as_ref().filter(|_| !self.proposal_open()) {
+            let mut clock = kept.clone();
+            if clock.advance(state, now).is_none() {
+                self.meta.clock = clock;
+            }
+        }
+        let seen = look(self);
+        self.meta.clock = kept;
+        seen
+    }
+    fn set_clock(&mut self, clock: Clock) {
+        let before = std::mem::replace(&mut self.meta.clock, clock).view;
+        let after = &self.meta.clock.view;
+        if before.paused != after.paused || before.overtime_turn != after.overtime_turn {
+            self.updates.send_replace(());
+        }
+    }
+
     fn advance(&mut self, now: u64) -> Result<()> {
         if self.ended() {
             return Ok(());
@@ -939,9 +1063,14 @@ impl Room {
         if self.proposal_open() {
             self.meta.clock.view.paused = true;
         }
+        if let Request::Read { .. } = req {
+            return match self.streams[viewer].latest()? {
+                Some(body) => Ok(body.get().into()),
+                None => json(&()),
+            };
+        }
         let stream = &self.streams[viewer];
         match req {
-            Request::Read { .. } => json(&stream.frames.last().map(Arc::as_ref)),
             Request::Frame { revision, .. } => {
                 if !self.ended() && !self.previewable(viewer, revision) {
                     return Err(Status::CONFLICT);
@@ -959,7 +1088,17 @@ impl Room {
                         .as_ref(),
                 )
             }
-            Request::Play { command, .. } => json(self.play(viewer, command, now, None)?.as_ref()),
+            Request::Play { command, .. } => {
+                let reply = self.play(viewer, command, now, None)?;
+                // Usually the newest position, which the seat's stream sends too.
+                let stream = &mut self.streams[viewer];
+                if stream.frames.last().is_some_and(|p| Arc::ptr_eq(p, &reply))
+                    && let Some(body) = stream.latest()?
+                {
+                    return Ok(body.get().into());
+                }
+                json(reply.as_ref())
+            }
             Request::Receipt { id, .. } => json(stream.receipt(id)?.as_ref()),
             Request::RewindAct { op, .. } => {
                 self.rewind_act(viewer, op, now)?;
@@ -986,14 +1125,14 @@ impl Room {
                 if viewer == 0 && self.meta.target.as_ref().is_some_and(Target::queued) {
                     self.meta.changed = now;
                 }
-                let mut status = self.status(viewer);
+                let mut status = self.brief(viewer);
                 if self.state.is_none() && self.meta.session_id.is_some() {
                     status.peer_away =
                         self.meta.members[1 - viewer].is_some() && !self.meta.clock.connected(now);
                     status.lobby_ms =
                         Some(LOBBY_IDLE_MS.saturating_sub(now.saturating_sub(self.meta.changed)));
                 }
-                json(&status)
+                self.full(viewer, &status).map(String::into_bytes)
             }
             Request::Ready {
                 chosen_program,
@@ -1050,7 +1189,8 @@ impl Room {
                 self.reset(now);
                 json(&self.status(viewer))
             }
-            Request::EditSession { .. }
+            Request::Read { .. }
+            | Request::EditSession { .. }
             | Request::SessionEnter { .. }
             | Request::SessionRead { .. }
             | Request::SessionAct { .. }
@@ -1081,7 +1221,7 @@ fn json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|_| FULL)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Receipt {
     engine_choice: Option<Choice>,
     command: Command,
@@ -1233,6 +1373,8 @@ pub struct Server {
     line: Arc<Mutex<capacity::Line>>,
     metrics: Arc<Mutex<capacity::Metrics>>,
     hosted: bool,
+    /// The machine is short of CPU, or soon would be. New games wait so running ones keep up.
+    strained: Arc<std::sync::atomic::AtomicBool>,
     max_rooms: usize,
     connections: usize,
     auth_slots: Arc<Semaphore>,
@@ -1476,6 +1618,7 @@ impl Server {
             line: Default::default(),
             metrics: Default::default(),
             hosted: false,
+            strained: Default::default(),
             max_rooms: 64,
             connections: 32,
             auth_slots: Arc::new(Semaphore::new(24)),
@@ -1540,16 +1683,22 @@ impl Server {
     }
 
     /// Explicit opt-in only after account verification and a real writer lock (or records off).
-    pub fn hosted(mut self, max_rooms: usize, connections: usize) -> std::io::Result<Self> {
+    pub fn hosted(
+        mut self,
+        max_rooms: usize,
+        connections: usize,
+        streams: usize,
+    ) -> std::io::Result<Self> {
         if !matches!(self.gate, Gate::Accounts(_))
             || (self.store.is_none() && !self.memory_only)
-            || !(1..=250).contains(&max_rooms)
-            || !(32..=512).contains(&connections)
+            || !(1..=2000).contains(&max_rooms)
+            || !(32..=1024).contains(&connections)
+            || !(1..=5000).contains(&streams)
         {
             return Err(std::io::Error::other("Invalid hosted room configuration."));
         }
         self.hosted = true;
-        Ok(self.limits(max_rooms, connections))
+        Ok(self.limits(max_rooms, connections, streams))
     }
 
     /// Developer load tests only: hosted room, socket and request limits
@@ -1559,10 +1708,11 @@ impl Server {
         self,
         max_rooms: usize,
         connections: usize,
+        streams: usize,
         requests: Option<usize>,
     ) -> Self {
         assert!(self.gate.testing() && self.store.is_some());
-        let server = self.limits(max_rooms, connections);
+        let server = self.limits(max_rooms, connections, streams);
         if let Some(limit) = requests {
             *server.budget.lock().unwrap() = Budget {
                 start: Instant::now(),
@@ -1573,12 +1723,12 @@ impl Server {
         server
     }
 
-    fn limits(mut self, max_rooms: usize, connections: usize) -> Self {
+    fn limits(mut self, max_rooms: usize, connections: usize, streams: usize) -> Self {
         self.in_flight = Arc::new(Semaphore::new(connections));
         self.max_rooms = max_rooms;
         self.connections = connections;
-        self.push_slots = Arc::new(Semaphore::new((connections / 4).max(1)));
-        // Two positions and two status polls every 750ms, plus moves and retries.
+        self.push_slots = Arc::new(Semaphore::new(streams));
+        // Seats without a stream read a position and a clock every 750ms. Add moves and retries.
         let limit = (max_rooms * 8).max(512);
         self.budget = Arc::new(Mutex::new(Budget {
             start: Instant::now(),
@@ -1648,24 +1798,38 @@ impl Server {
             }
             if room.expired(now) {
                 if room.state.is_none() {
-                    abandoned.push(id.as_str());
+                    abandoned.push(id.clone());
                 }
             } else if !room.ended()
                 && (room.state.is_some()
                     || room.meta.ready_until.is_some()
                     || room.meta.target.as_ref().is_some_and(Target::queued))
             {
+                if room.run_clock(now) {
+                    if room.meta.clock.take_unsaved(now) {
+                        active.push((id.clone(), json(&room.meta)?, room.meta.private_revision));
+                    }
+                    continue;
+                }
                 let mut next = room.clone();
                 next.advance(now)?;
                 if next.ended() || next.meta.generation != room.meta.generation {
                     self.persist(id, Some(room), &next, now).await?;
                 } else {
-                    active.push((id.as_str(), json(&next.meta)?, next.meta.private_revision));
+                    active.push((id.clone(), json(&next.meta)?, next.meta.private_revision));
                 }
                 if room.clock_or_state_changed(&next) { room.updates.send_replace(()); }
                 *room = next;
             }
         }
+        // Usually only the referee's uptime needs saving. Play goes on meanwhile.
+        let open = if abandoned.is_empty() && active.is_empty() {
+            rooms.retain(|id, room| !room.expired(now) || busy.contains(id));
+            drop(rooms);
+            None
+        } else {
+            Some(rooms)
+        };
         if let Some(store) = &self.store {
             if store.closed() {
                 return Err(FULL);
@@ -1677,7 +1841,9 @@ impl Server {
                     .map_err(|_| FULL)?;
             }
         }
-        rooms.retain(|id, room| !room.expired(now) || busy.contains(id));
+        if let Some(mut rooms) = open {
+            rooms.retain(|id, room| !room.expired(now) || busy.contains(id));
+        }
         Ok(())
     }
 
@@ -2028,7 +2194,7 @@ impl Server {
                     self.store
                         .as_ref()
                         .ok_or(FULL)?
-                        .checkpoint(&[], &[&key.code], now)
+                        .checkpoint(&[], &[key.code.clone()], now)
                         .await
                         .map_err(|_| FULL)?;
                     rooms.remove(&key.code);
@@ -2052,7 +2218,7 @@ impl Server {
                 self.store
                     .as_ref()
                     .ok_or(FULL)?
-                    .checkpoint(&[], &[&key.code], now)
+                    .checkpoint(&[], &[key.code.clone()], now)
                     .await
                     .map_err(|_| FULL)?;
                 rooms.remove(&key.code);
@@ -2309,6 +2475,15 @@ impl Server {
                 {
                     return Err(Status::FORBIDDEN);
                 }
+                // Most requests only ask a running game what changed. The seat
+                // and the room's turn were checked above, so answer in place
+                // instead of copying the game and its history.
+                if matches!(other, Request::Read { .. } | Request::Status { .. })
+                    && room.meta.invite.is_none()
+                    && room.heard(viewer, now)
+                {
+                    return room.request(viewer, other, now);
+                }
                 let mut next = room.clone();
                 next.advance(now)?;
                 // Expiry and timeout win even if the incoming action is stale.
@@ -2374,7 +2549,8 @@ impl Server {
                 .values()
                 .filter(|r| !r.ended() && !r.expired(now))
                 .count();
-            let free = if self.hosted && capacity::pressure() {
+            let strained = self.strained.load(std::sync::atomic::Ordering::Relaxed);
+            let free = if self.hosted && (strained || capacity::pressure()) {
                 0
             } else {
                 self.max_rooms.saturating_sub(active)
@@ -2635,6 +2811,8 @@ impl Server {
         let mut last_pulse = None;
         let mut retiring: Option<Instant> = None;
         let mut report = Instant::now();
+        let mut cpu = alerts::Cpu::default();
+        let mut allowance = capacity::Allowance::from_env();
         let mut sweep = Instant::now();
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2666,9 +2844,12 @@ impl Server {
                         sweep=Instant::now();
                     }
                     if self.hosted && report.elapsed()>=Duration::from_secs(5) {
+                        let sample=alerts::Cpu::read();
                         let rooms=self.rooms.lock().await.values().filter(|r| !r.ended()).count();
+                        let short=allowance.short(sample.map(|s| s.0), report.elapsed(), rooms);
+                        self.strained.store(cpu.strained(sample) || short, std::sync::atomic::Ordering::Relaxed);
                         let mut metrics=self.metrics.lock().unwrap();
-                        if rooms>0 || metrics.requests>1 || metrics.rejected>0 { metrics.report(rooms); }
+                        if rooms>0 || metrics.requests>1 || metrics.rejected>0 { metrics.report(rooms, allowance.saved()); }
                         report=Instant::now();
                     }
                     if matches!(self.gate, Gate::Local { .. }) && self.rooms.lock().await.is_empty() {

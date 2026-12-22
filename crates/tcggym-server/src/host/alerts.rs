@@ -572,13 +572,13 @@ pub fn dispatch(sinks: &[Arc<dyn Sink>], origin: &Arc<Origin>, notice: Notice) {
 
 /// Steal time is how the shared-CPU allowance shows up inside the VM.
 #[derive(Default)]
-struct Cpu {
+pub(super) struct Cpu {
     last: Option<(u64, u64, u64)>,
     windows: Vec<(u64, u64, u64)>,
 }
 
 impl Cpu {
-    fn read() -> Option<(u64, u64, u64)> {
+    pub(super) fn read() -> Option<(u64, u64, u64)> {
         let stat = std::fs::read_to_string("/proc/stat").ok()?;
         let v: Vec<u64> = stat
             .lines()
@@ -593,6 +593,18 @@ impl Cpu {
         }
         let busy = v[0] + v[1] + v[2] + v[5] + v[6];
         Some((busy, v[7], v.iter().sum()))
+    }
+
+    /// Whether at least a third of the CPU the referee wanted since the last
+    /// sample was withheld, while it wanted at least a tenth of the time.
+    pub(super) fn strained(&mut self, sample: Option<(u64, u64, u64)>) -> bool {
+        let Some(now) = sample else { return false };
+        self.last.replace(now).is_some_and(|prev| {
+            let steal = now.1.saturating_sub(prev.1);
+            let wanted = now.0.saturating_sub(prev.0) + steal;
+            let total = now.2.saturating_sub(prev.2);
+            total > 0 && wanted * 10 >= total && steal * 3 >= wanted
+        })
     }
 
     /// One minute where at least half the CPU the referee wanted was withheld,
@@ -830,6 +842,13 @@ mod tests {
             t = (t.0 + 100, t.1 + 150, t.2 + 500);
             assert_eq!(cpu.throttled(Some(t)), i == 11);
         }
+        // New games wait after a single withheld window, not for quiet noise.
+        let mut cpu = Cpu::default();
+        assert!(!cpu.strained(Some((0, 0, 0))));
+        assert!(cpu.strained(Some((30, 100, 500))));
+        assert!(!cpu.strained(Some((130, 110, 1000))));
+        assert!(!cpu.strained(Some((135, 125, 1500))));
+        assert!(!cpu.strained(None));
         let mut idle = Cpu::default();
         let mut t = (0, 0, 0);
         for _ in 0..20 {

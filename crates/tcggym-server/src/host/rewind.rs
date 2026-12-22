@@ -11,7 +11,7 @@ pub(super) struct Point {
     step: usize,
     active: usize,
     turn: u32,
-    phase: String,
+    phase: Arc<str>,
     last_life: Option<usize>,
 }
 
@@ -122,7 +122,7 @@ impl Room {
             step: s.history().len(),
             active: s.active_player(),
             turn: s.turn(),
-            phase: s.phase_name().to_owned(),
+            phase: s.phase_name().into(),
             last_life: self.meta.clock.last_life,
         });
     }
@@ -162,7 +162,7 @@ impl Room {
         let mut last_turn = None;
         for point in &self.points {
             let point_revision = point.frames[viewer];
-            if point_revision > revision || !timeline.contains(&point_revision) && point_revision != revision {
+            if point_revision > revision {
                 continue;
             }
             if last_turn != Some(point.turn) {
@@ -246,14 +246,14 @@ impl Room {
                 continue;
             }
             let revision = stream.frames.last().unwrap().revision;
-            stream.lines.push((
+            stream.lines.push(Arc::new((
                 self.meta.private_revision,
                 MatchLine {
                     revision,
                     seat: actor,
                     text: text.clone(),
                 },
-            ));
+            )));
         }
     }
     fn restore(&mut self, approver: usize) -> Result<Outcome> {

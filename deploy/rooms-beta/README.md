@@ -8,7 +8,7 @@ Rooms in a beta format of the beta rules (for example Red Bull Double DON!!) run
 - **Records off, as a fallback** (`TCGGYM_ROOM_RECORDS=off`, no `TCGGYM_DATABASE_URL`). No database: rooms live in memory until they expire or the machine stops, with no history or downloads. Beta formats always use one of these two settings, never the main records.
 - **Beta formats only** (`TCGGYM_ROOM_FORMATS=beta`). It loads the beta rules (`TCGGYM_ROOM_PACKS`) and the card releases, keeps only games in a beta format, and refuses rooms in any other format.
 - **Release ownership.** One 1 GB shared CPU machine per release. It stays awake to serve games and check retirement deadlines. [Switch releases](../rooms/ROLLOUT.md) separately from main.
-- **Lower limits.** `TCGGYM_MAX_ROOMS=10`, `TCGGYM_MAX_CONNECTIONS=32`, proxy limits soft 28 and hard 36.
+- **Lower limits.** `TCGGYM_MAX_ROOMS=200`, `TCGGYM_MAX_CONNECTIONS=256`, proxy limits soft 720 and hard 740.
 - **Same sign-in checks.** `TCGGYM_SUPABASE_PROJECT_REF` and `TCGGYM_SUPABASE_PUBLISHABLE_KEY` as Fly secrets, as on the main referee, plus `TCGGYM_DATABASE_URL` for the `tcggym_beta_referee` login (a TLS session connection on port 5432, like the main referee). No alert secrets are configured on beta.
 
 ## How the app finds it

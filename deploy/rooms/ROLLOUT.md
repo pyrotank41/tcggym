@@ -21,7 +21,7 @@ deploy/rooms/rollout.sh main stage 2 "registry.fly.io/tcggym-rooms@sha256:$DIGES
 deploy/rooms/rollout.sh main status
 ```
 
-Status reports slot, phase, machine, heartbeat age, open lobbies, active games, drain start and retirement time. Check the candidate digest, Fly HTTP check, database heartbeat, signed-in read and compatibility with registered programs. Verify the current channel's settings before staging. The script inherits the active service and environment switches. A new switch or service change requires an explicit configuration review.
+Status reports slot, phase, machine, heartbeat age, open lobbies, active games, drain start and retirement time. Check the candidate digest, Fly HTTP check, database heartbeat, signed-in read and compatibility with registered programs. Verify the current channel's settings before staging. The script takes the room, connection, CPU share and proxy limits from the channel's `fly.toml` in this checkout, and inherits the rest of the active service and environment switches. Any other new switch or service change requires an explicit configuration review.
 
 A warming machine forwards requests to the current owner. Promotion rechecks the expected owner, recent heartbeat and absence of waiting rooms, including unclaimed program invitations. Wait for any pending lobby to start or expire before retrying. A full-capacity waiting line and program presence are process-local and may need a refresh. Admission racing the switch may require a retry.
 
@@ -34,7 +34,7 @@ Check sign-in, program polling, prior records and reconnects through the public 
 
 ## Rollback and retirement
 
-To switch back while the old owner is healthy and draining, run `deploy/rooms/rollout.sh main promote 1 2`. This cancels the previous retirement deadline. After retirement, stage a compatible build under a fresh slot. Never reuse a retired slot.
+To switch back while the old owner is healthy and draining, run `deploy/rooms/rollout.sh main promote 1 2`. This cancels the previous retirement deadline. After retirement, stage a compatible build under a fresh slot. Builds from before December 22, 2026 accept at most 250 rooms, so set `TCGGYM_MAX_ROOMS` in `fly.toml` to the value they ran with (30 on main, 10 on beta) before staging one. Never reuse a retired slot.
 
 A draining release keeps playing until empty. Only this phase enables the 24-hour backstop. Use the latest of drain start, deal and last committed command. Polling, chat, clock checkpoints and restarts give no extension. Normal timeouts still run. The room lock, revision and database check protect a concurrent move or rollback. A server closure preserves the record and awards neither player a win, loss or draw.
 

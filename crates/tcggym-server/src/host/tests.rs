@@ -210,6 +210,141 @@ async fn websocket_room_events_authenticate_and_wake_on_guest_join() {
     );
 }
 
+/// A quiet game must not make a connected seat ask for anything: the stream
+/// repeats the clock before the desktop's 2.3 second limit. Older desktops get
+/// the whole update they already read, newer ones just the clock.
+#[tokio::test]
+async fn a_quiet_stream_repeats_the_clock_for_old_and_new_clients() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::{net::TcpStream, time::timeout};
+    use tokio_tungstenite::{
+        client_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (addr, task) = listen(&server, 0).await;
+    let game = server.game("onepiece-ruleset").unwrap();
+    let seats = pair(&addr, game, ["test-red", "test-green"]).await;
+    let actor = server.rooms.lock().await[seats[0].code()]
+        .state
+        .as_ref()
+        .unwrap()
+        .decision_maker()
+        .unwrap();
+    for (seat, header) in [(actor, "0"), (1 - actor, "1")] {
+        let seat = &seats[seat];
+        let mut request = format!("ws://{addr}/rooms/v2/events")
+            .into_client_request()
+            .unwrap();
+        for (name, value) in [("x-tcggym-room", seat.code()), (CLOCK_HEADER, header)] {
+            request.headers_mut().insert(name, value.parse().unwrap());
+        }
+        let (mut socket, _) = client_async(request, TcpStream::connect(&addr).await.unwrap())
+            .await
+            .unwrap();
+        let key = serde_json::to_string(&seat.admission.key).unwrap();
+        socket.send(Message::Text(key.into())).await.unwrap();
+        let mut texts = Vec::new();
+        while texts.len() < 3 {
+            let next = timeout(Duration::from_millis(2300), socket.next()).await;
+            if let Message::Text(text) = next.unwrap().unwrap().unwrap() {
+                texts.push(text);
+            }
+        }
+        let full = |t: &str| serde_json::from_str::<crate::events::SeatUpdate>(t).unwrap();
+        let first = full(&texts[0]);
+        for text in &texts[1..] {
+            let clock = if header == "1" {
+                assert!(text.len() < 400, "{text}");
+                serde_json::from_str::<ClockBeat>(text).unwrap().clock
+            } else {
+                let again = full(text);
+                assert_eq!(again.position, first.position);
+                assert_eq!(again.status.match_log, first.status.match_log);
+                again.status.clock
+            };
+            // The time now, not when either seat last did something.
+            let now = {
+                let room = &server.rooms.lock().await[seat.code()];
+                room.meta.clock.view.elapsed_ms + server.now() - room.meta.clock.now()
+            };
+            let ago = now - clock.elapsed_ms;
+            assert!(ago < 300 || text == &texts[1] && ago > 1500, "{ago}");
+            assert!(clock.elapsed_ms > first.status.clock.elapsed_ms);
+        }
+        // A seat may reconnect before its dropped streams are noticed, not more.
+        let room = &server.rooms.lock().await[seat.code()];
+        assert_eq!(room.listeners[seat.number()].available_permits(), 2);
+        assert_eq!(room.listeners[1 - seat.number()].available_permits(), 3);
+    }
+    // The client library hides the difference.
+    let events = seats[actor].events();
+    let first = events.wait().await.unwrap();
+    let again = timeout(Duration::from_millis(2300), events.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.position, again.position);
+    assert_eq!(first.status.own_deck, again.status.own_deck);
+    assert!(again.status.clock.elapsed_ms > first.status.clock.elapsed_ms);
+    assert!(seats[actor].validate_update(&events, again).is_some());
+    task.abort();
+}
+
+/// The referee no longer saves a running clock every second. A crash at any
+/// moment must still restore the clock the players were looking at.
+#[test]
+fn a_clock_saved_only_at_the_last_move_restores_what_players_saw() {
+    let server = Server::public_packs().unwrap();
+    let game = Arc::new(server.game("onepiece-ruleset").unwrap().clone());
+    let state = State::new(game, 7, &["test-red", "test-green"]).unwrap();
+    let actor = state.decision_maker().unwrap();
+    let reload = |clock: &Clock| -> Clock {
+        serde_json::from_slice(&serde_json::to_vec(clock).unwrap()).unwrap()
+    };
+    for timer in [Timer::Off, Timer::Custom { minutes: 1 }] {
+        // Both players present: nothing to save, and nothing is lost.
+        let mut live = Clock::new(timer, 0);
+        let saved = reload(&live);
+        for now in (1000..=50_000).step_by(1000) {
+            live.contact(0, now, Some(actor));
+            live.contact(1, now, Some(actor));
+            assert!(live.advance(&state, now).is_none());
+            assert!(!live.take_unsaved(now));
+            let mut restored = reload(&saved);
+            restored.resume(now);
+            assert!(restored.advance(&state, now).is_none());
+            assert_eq!(restored.view, live.view, "at {now}");
+        }
+        // The player to move disappears. Grace is spent, so the clock is saved
+        // often enough to lose at most a few seconds of it.
+        let mut saved = reload(&live);
+        let mut saves = 0;
+        for now in (51_000..=90_000).step_by(1000) {
+            live.contact(1 - actor, now, Some(actor));
+            assert!(live.advance(&state, now).is_none());
+            if live.take_unsaved(now) {
+                saved = reload(&live);
+                saves += 1;
+            }
+            let mut restored = reload(&saved);
+            restored.resume(now);
+            assert!(restored.advance(&state, now).is_none());
+            let extra = restored.view.elapsed_ms - live.view.elapsed_ms;
+            assert!(extra <= 5000, "charged {extra} ms more at {now}");
+        }
+        assert!((5..=9).contains(&saves), "{saves} saves");
+    }
+    // Overtime starts at a turn that a later restart could not work out.
+    let mut live = Clock::new(Timer::Custom { minutes: 1 }, 0);
+    for now in (1000..=61_000).step_by(1000) {
+        live.contact(0, now, Some(actor));
+        live.contact(1, now, Some(actor));
+        assert!(live.advance(&state, now).is_none());
+        assert_eq!(live.take_unsaved(now), now == 60_000, "at {now}");
+    }
+}
+
 async fn post(seat: &Seat, bytes: Vec<u8>) -> reqwest::Response {
     seat.client
         .post(&seat.endpoint)
@@ -398,6 +533,7 @@ async fn match_history_depends_only_on_each_viewers_visible_cards() {
             for (step, line) in stream
                 .lines
                 .iter()
+                .map(Arc::as_ref)
                 .filter(|(_, l)| !l.text.starts_with("Turn ") && !l.text.contains(" revealed "))
             {
                 assert_eq!(line.text, local[*step as usize - 1].text);
@@ -2365,7 +2501,7 @@ async fn accounted_storage_samples() {
                     assert!(room.meta.private_revision < 5000);
                 }
                 let rebuilt = store.for_key(&server, &key, server.now()).await.unwrap();
-                // The hosted referee retains only the last four live frames.
+                // The hosted referee retains only the last two live frames.
                 // Check an older receipt, retry and replay against the full log.
                 let mut hot = rebuilt.clone();
                 hot.compact();
@@ -2374,7 +2510,7 @@ async fn accounted_storage_samples() {
                     .values()
                     .min_by_key(|r| r.frame)
                     .unwrap();
-                assert_eq!(hot.streams[0].frames.len(), 4);
+                assert_eq!(hot.streams[0].frames.len(), HOT_FRAMES);
                 assert_eq!(
                     hot.streams[0].frames.last(),
                     rebuilt.streams[0].frames.last()
@@ -3208,7 +3344,7 @@ async fn pinned_game_survives_restart_in_reversed_catalog_order() {
 #[tokio::test]
 async fn hosted_limits_reserve_the_second_seat_and_keep_existing_games_live() {
     let mut server = Server::public_packs().unwrap();
-    assert!(server.clone().hosted(25, 96).is_err());
+    assert!(server.clone().hosted(25, 96, 50).is_err());
     server.gate = Gate::Fixture(vec!["a".into(), "b".into(), "c".into()]);
     server.hosted = true;
     server.max_rooms = 1;
@@ -4573,7 +4709,7 @@ async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
         Server::public_packs()
             .unwrap()
             .verified(project())
-            .hosted(10, 32)
+            .hosted(10, 32, 20)
             .is_err()
     );
     let server = Server::public_packs()
@@ -4581,7 +4717,7 @@ async fn records_off_keeps_hosted_rooms_in_memory_with_account_checks() {
         .verified(project())
         .without_records()
         .unwrap()
-        .hosted(10, 32)
+        .hosted(10, 32, 20)
         .unwrap();
     let (addr, _) = listen(&server, 0).await;
     let health = reqwest::get(format!("http://{addr}/healthz"))

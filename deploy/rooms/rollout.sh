@@ -5,8 +5,8 @@ set -euo pipefail
 umask 077
 : "${TCGGYM_PSQL:?Set the path of the migration-owner psql wrapper}"
 case "${1:-}" in
-  main) app=tcggym-rooms; schema=game; mem=1024;;
-  beta) app=tcggym-rooms-beta; schema=game_beta; mem=1024;;
+  main) app=tcggym-rooms; schema=game; mem=1024; toml=rooms;;
+  beta) app=tcggym-rooms-beta; schema=game_beta; mem=1024; toml=rooms-beta;;
   *) echo "Expected main or beta" >&2; exit 2;;
 esac
 sql() { "$TCGGYM_PSQL" -qXAt -v ON_ERROR_STOP=1 -c "$1"; }
@@ -33,12 +33,25 @@ if [[ "$2" == stage ]]; then
   test "$(sql "select count(*) from $schema.deployments where slot=$n")" = 0
   tmp=$(mktemp -d)
   trap 'rm -f "$tmp/config.json"; rmdir "$tmp"' EXIT
-  # Preserve this channel's service, limits, rules, and feature switches.
+  # Capacity comes from the channel's reviewed fly.toml. Everything else is this
+  # channel's running service, rules, and feature switches.
   # No credentials are copied. Fly injects the existing app secrets.
-  fleet | jq -e --arg owner "$owner" --arg slot "$n" '
+  toml="$(cd "$(dirname "$0")/../$toml" && pwd)/fly.toml"
+  limit() {
+    local v
+    v=$(sed -nE "s/^ *$1 *= *\"?([0-9.]+)\"?\$/\1/p" "$toml")
+    [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "Expected one $1 in $toml" >&2; exit 2; }
+    echo "$v"
+  }
+  rooms=$(limit TCGGYM_MAX_ROOMS); connections=$(limit TCGGYM_MAX_CONNECTIONS)
+  share=$(limit TCGGYM_CPU_SHARE); soft=$(limit soft_limit); hard=$(limit hard_limit)
+  fleet | jq -e --arg owner "$owner" --arg slot "$n" --arg rooms "$rooms" --arg connections "$connections" \
+    --arg share "$share" --argjson soft "$soft" --argjson hard "$hard" '
     .[]|select(.id==$owner and .state=="started" and .checks[0].status=="passing")
     | .config | select(.env.TCGGYM_ROOM_HOSTED=="1" and (.services|length)==1)
-    | {env:(.env+{TCGGYM_RELEASE_SLOT:$slot}),services:(.services
+    | {env:(.env+{TCGGYM_RELEASE_SLOT:$slot,TCGGYM_MAX_ROOMS:$rooms,
+          TCGGYM_MAX_CONNECTIONS:$connections,TCGGYM_CPU_SHARE:$share}),services:(.services
+        | .[0].concurrency={type:"requests",soft_limit:$soft,hard_limit:$hard}
         | .[0].autostop=false | .[0].autostart=false | .[0].min_machines_running=0),
         restart:{policy:"on-failure",max_retries:10}}' > "$tmp/config.json"
   fly machine create "$image" --name "referee-$n" -a "$app" -r ord --vm-size shared-cpu-1x \

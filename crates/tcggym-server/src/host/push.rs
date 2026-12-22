@@ -10,6 +10,16 @@ use tokio_tungstenite::{
 
 type Socket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 
+/// How often a quiet stream repeats the clock of a running game. A client that
+/// hears nothing for 2.3 seconds reads the position and clock over HTTP
+/// instead, which costs both sides far more.
+const BEAT: Duration = Duration::from_millis(1900);
+
+fn frame(position: Option<&RawValue>, status: &str) -> String {
+    let position = position.map_or("null", RawValue::get);
+    format!("{{\"position\":{position},\"status\":{status}}}")
+}
+
 pub(super) struct PushShutdownGuard(pub(super) watch::Sender<bool>);
 impl Drop for PushShutdownGuard {
     fn drop(&mut self) {
@@ -78,9 +88,13 @@ impl Server {
                 .body(Full::new(Bytes::new()))
                 .unwrap();
         };
+        let clock_only = request
+            .headers()
+            .get(CLOCK_HEADER)
+            .is_some_and(|h| h == "1");
         let config = WebSocketConfig::default()
             .read_buffer_size(1024)
-            .write_buffer_size(0)
+            .write_buffer_size(4096)
             .max_message_size(Some(REQUEST_LIMIT))
             .max_frame_size(Some(REQUEST_LIMIT));
         let upgrade = hyper::upgrade::on(request);
@@ -94,13 +108,18 @@ impl Server {
                     Some(config),
                 )
                 .await;
-                let _ = server.stream_seat(ws, code).await;
+                let _ = server.stream_seat(ws, code, clock_only).await;
             }
         });
         response
     }
 
-    async fn stream_seat(&self, mut ws: Socket, header_code: String) -> Option<()> {
+    async fn stream_seat(
+        &self,
+        mut ws: Socket,
+        header_code: String,
+        clock_only: bool,
+    ) -> Option<()> {
         let first = timeout(REQUEST_TIME, ws.next()).await.ok()??.ok()?;
         let Message::Text(text) = first else {
             return None;
@@ -113,20 +132,18 @@ impl Server {
         if *shutdown.borrow() {
             return None;
         }
-        let mut changes = {
+        let (mut changes, _place) = {
             let rooms = self.rooms.lock().await;
             let room = rooms
                 .get(&key.code)
                 .filter(|room| !room.ended() && !room.expired(self.now()))?;
-            room.seat(&key).ok()?;
-            room.updates.subscribe()
+            let seat = room.seat(&key).ok()?;
+            let place = room.listeners[seat].clone().try_acquire_owned().ok()?;
+            (room.updates.subscribe(), place)
         };
         let mut visible = None;
         self.push_view(&key, &mut ws, &mut visible).await?;
-        let mut ping = tokio::time::interval_at(
-            tokio::time::Instant::now() + Duration::from_secs(2),
-            Duration::from_secs(2),
-        );
+        let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + BEAT, BEAT);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut pending_ping: Option<(u64, tokio::time::Instant)> = None;
         loop {
@@ -144,8 +161,10 @@ impl Server {
                             // A busy observer may receive a continuous stream of moves and
                             // never need a recovery read. Only a verified reply counts as
                             // contact. Resolve expiry first via the same handler as HTTP.
-                            Box::pin(self.handle_as(Request::Status { key: key.clone() }, None, None))
-                                .await.ok()?;
+                            if !self.heard(&key).await? {
+                                Box::pin(self.handle_as(Request::Status { key: key.clone() }, None, None))
+                                    .await.ok()?;
+                            }
                         }
                         Message::Ping(_) => { timeout(REQUEST_TIME, ws.flush()).await.ok()?.ok()?; }
                         Message::Close(_) => return None,
@@ -156,36 +175,90 @@ impl Server {
                     if pending_ping.is_some_and(|(_, sent)| sent.elapsed() > REQUEST_TIME) { return None; }
                     if pending_ping.is_none() {
                         let nonce = getrandom::u64().ok()?;
-                        timeout(REQUEST_TIME, ws.send(Message::Ping(nonce.to_be_bytes().to_vec().into()))).await.ok()?.ok()?;
+                        // Leaves with the beat, in one packet.
+                        timeout(REQUEST_TIME, ws.feed(Message::Ping(nonce.to_be_bytes().to_vec().into()))).await.ok()?.ok()?;
                         pending_ping = Some((nonce, tokio::time::Instant::now()));
                     }
+                    // Sent on a fixed beat whatever happens in the game, like
+                    // the read it replaces, so it says nothing about the other seat.
+                    self.push_beat(&key, &mut ws, clock_only).await?;
                 }
             }
         }
+    }
+
+    /// Count a verified reply as contact without copying the room. False when
+    /// the full handler has to decide, because the clock or lobby may change state.
+    async fn heard(&self, key: &Key) -> Option<bool> {
+        let mut rooms = self.rooms.lock().await;
+        let room = rooms.get_mut(&key.code)?;
+        let seat = room.seat(key).ok()?;
+        // A change being committed publishes its own copy of the clock.
+        let Ok(_turn) = room.turn.clone().try_lock_owned() else {
+            return Some(false);
+        };
+        Some(room.heard(seat, self.now()))
+    }
+
+    async fn push_beat(&self, key: &Key, ws: &mut Socket, clock_only: bool) -> Option<()> {
+        let body = {
+            let mut rooms = self.rooms.lock().await;
+            let room = rooms.get_mut(&key.code)?;
+            let seat = room.seat(key).ok()?;
+            // A lobby still reads its status, and the final position has its own push.
+            if room.state.is_none() || room.ended() {
+                drop(rooms);
+                return timeout(REQUEST_TIME, ws.flush()).await.ok()?.ok();
+            }
+            let position = room.streams[seat].latest().ok()?;
+            room.at(self.now(), |room| {
+                if clock_only {
+                    serde_json::to_string(&room.beat(seat)).ok()
+                } else {
+                    let status = room.brief(seat);
+                    let status = room.full(seat, &status).ok()?;
+                    Some(frame(position.as_deref(), &status))
+                }
+            })?
+        };
+        if body.len() > RESPONSE_LIMIT {
+            return None;
+        }
+        timeout(REQUEST_TIME, ws.send(Message::Text(body.into())))
+            .await
+            .ok()?
+            .ok()
     }
 
     async fn push_view(
         &self,
         key: &Key,
         ws: &mut Socket,
-        last: &mut Option<(Option<u64>, RoomStatus)>,
+        last: &mut Option<(Option<u64>, usize, RoomStatus)>,
     ) -> Option<()> {
         // Read only the committed room under the publication lock. Selection,
         // authentication and subscription never use a client-provided seat number.
-        let (position, status, ended) = {
-            let rooms = self.rooms.lock().await;
-            let room = rooms.get(&key.code).filter(|r| !r.expired(self.now()))?;
+        let (position, status, lines, body, ended) = {
+            let mut rooms = self.rooms.lock().await;
+            let now = self.now();
+            let room = rooms.get_mut(&key.code).filter(|r| !r.expired(now))?;
             let seat = room.seat(key).ok()?;
+            let revision = room.streams[seat].frames.last().map(|p| p.revision);
+            let status = room.brief(seat);
+            let lines = room.streams[seat].lines.len();
+            let body = room.full(seat, &status).ok()?;
             (
-                room.streams[seat].frames.last().cloned(),
-                room.status(seat),
+                room.streams[seat].latest().ok()?.map(|p| (revision, p)),
+                status,
+                lines,
+                body,
                 room.ended(),
             )
         };
         // Clock drift is not an event. Even a private action that consumes
         // time must leave the other seat's stream completely silent.
-        let revision = position.as_ref().map(|p| p.revision);
-        let mut visible = status.clone();
+        let revision = position.as_ref().and_then(|p| p.0);
+        let mut visible = status;
         visible.clock.elapsed_ms = 0;
         visible.clock.spent_ms = [0; 2];
         visible.clock.grace_ms = [0; 2];
@@ -198,21 +271,12 @@ impl Server {
         }
         if last
             .as_ref()
-            .is_some_and(|(previous, old)| *previous == revision && *old == visible)
+            .is_some_and(|(p, n, old)| *p == revision && *n == lines && *old == visible)
         {
             return Some(());
         }
-        *last = Some((revision, visible));
-        #[derive(Serialize)]
-        struct Frame<'a> {
-            position: Option<&'a Position>,
-            status: RoomStatus,
-        }
-        let body = serde_json::to_string(&Frame {
-            position: position.as_deref(),
-            status,
-        })
-        .ok()?;
+        *last = Some((revision, lines, visible));
+        let body = frame(position.as_ref().map(|p| p.1.as_ref()), &body);
         if body.len() > RESPONSE_LIMIT {
             return None;
         }

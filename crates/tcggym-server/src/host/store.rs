@@ -219,9 +219,7 @@ impl Server {
             if room.state.is_some() && !room.ended() {
                 room.meta.clock.resume(self.base);
             }
-            if matches!(self.gate, Gate::Accounts(_)) {
-                room.compact();
-            }
+            room.compact();
             rooms.insert(row.get(0), room);
         }
         self.rooms = Arc::new(AsyncMutex::new(rooms));
@@ -661,11 +659,11 @@ impl Store {
 
     pub async fn checkpoint(
         &self,
-        active: &[(&str, Vec<u8>, u64)],
-        abandoned: &[&str],
+        active: &[(String, Vec<u8>, u64)],
+        abandoned: &[String],
         now: u64,
     ) -> DbResult<()> {
-        let ids = active.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
+        let ids = active.iter().map(|(id, ..)| id.as_str()).collect::<Vec<_>>();
         let meta = active
             .iter()
             .map(|(_, m, _)| m.as_slice())
@@ -715,6 +713,7 @@ impl Store {
             streams: Default::default(),
             turn: Default::default(),
             updates: tokio::sync::watch::channel(()).0,
+            listeners: listeners(),
         };
         if let Some(seed) = row.get::<_, Option<i64>>("seed") {
             // Never run a wall clock during reconstruction. The saved clock

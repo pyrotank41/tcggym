@@ -11,8 +11,11 @@ primary_region = "ord"
   TCGGYM_ROOM_HOSTED = "1"
   TCGGYM_CARD_RELEASES = "/srv/card-releases"
   TCGGYM_DATABASE_CA_FILE = "/etc/tcggym-ca.crt"
-  TCGGYM_MAX_ROOMS = "30"
-  TCGGYM_MAX_CONNECTIONS = "96"
+  TCGGYM_MAX_ROOMS = "1000"
+  TCGGYM_MAX_CONNECTIONS = "512"
+  # A shared CPU may be busy 6.25% of the time and saves up the rest (500 seconds at most).
+  # New games wait in the queue before the games in progress would use up what is saved.
+  TCGGYM_CPU_SHARE = "0.0625"
   MALLOC_ARENA_MAX = "2"
 
 [http_service]
@@ -21,11 +24,12 @@ primary_region = "ord"
   auto_stop_machines = "off"
   auto_start_machines = false
   min_machines_running = 0
-  # Count requests and stay just above TCGGYM_MAX_CONNECTIONS so the referee, not the proxy, answers when busy.
+  # An open stream counts as one request. Stay above TCGGYM_MAX_CONNECTIONS plus the streams
+  # (2.25 a room, plus 8) so the referee, not the proxy, answers when busy.
   [http_service.concurrency]
     type = "requests"
-    soft_limit = 80
-    hard_limit = 100
+    soft_limit = 2780
+    hard_limit = 2800
   [[http_service.checks]]
     grace_period = "15s"
     interval = "15s"

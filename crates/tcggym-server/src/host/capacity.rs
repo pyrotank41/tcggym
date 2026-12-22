@@ -19,6 +19,61 @@ pub(super) fn pressure() -> bool {
     available_kb().is_some_and(|kb| kb < 48 * 1024)
 }
 
+/// Games any machine may run whatever its CPU allowance says.
+const SPARE_ROOMS: usize = 50;
+/// How long the games in progress should keep full speed if no more start.
+const HORIZON: f64 = 1800.;
+/// Games cost more as their history grows, so expect more than they use now.
+const AGEING: f64 = 1.5;
+/// Seconds of processor time a host lets an idle machine save up, and gives a new one.
+const SAVED: (f64, f64) = (500., 5.);
+
+/// A shared processor may be busy only for `share` of the time. What it leaves
+/// unused is saved for busy spells. Spending all of it slows every game to a
+/// crawl, so new games wait while the ones in progress still have enough.
+#[derive(Default)]
+pub(super) struct Allowance {
+    share: f64,
+    saved: f64,
+    usage: f64,
+    ticks: Option<u64>,
+}
+impl Allowance {
+    /// `TCGGYM_CPU_SHARE`: the part of one core the host always grants, such as
+    /// 0.0625. Without it only the room limit and withheld time hold games back.
+    pub fn from_env() -> Self {
+        let share = std::env::var("TCGGYM_CPU_SHARE").ok();
+        Self::new(share.and_then(|v| v.parse().ok()).unwrap_or_default())
+    }
+    fn new(share: f64) -> Self {
+        Self {
+            share: if share > 0. { share } else { 0. },
+            saved: SAVED.1,
+            ..Self::default()
+        }
+    }
+    /// Take the busy time so far, in hundredths of a second. True when the
+    /// saved time would run out within the horizon as the present games age.
+    pub fn short(&mut self, ticks: Option<u64>, elapsed: Duration, rooms: usize) -> bool {
+        let (Some(now), dt) = (ticks, elapsed.as_secs_f64()) else {
+            return false;
+        };
+        let Some(before) = self.ticks.replace(now) else {
+            return false;
+        };
+        if self.share == 0. || dt <= 0. {
+            return false;
+        }
+        let used = now.saturating_sub(before) as f64 / 100. / dt;
+        self.usage += (used - self.usage) * (dt / 30.).min(1.);
+        self.saved = (self.saved + (self.share - used) * dt).clamp(0., SAVED.0);
+        rooms >= SPARE_ROOMS && (self.usage * AGEING - self.share) * HORIZON > self.saved
+    }
+    pub fn saved(&self) -> u64 {
+        self.saved as u64
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Line(VecDeque<(String, u64)>);
 
@@ -34,7 +89,7 @@ impl Line {
         }
         if let Some(i) = spot {
             self.0[i].1 = now + 90_000;
-        } else if self.0.len() < 50 {
+        } else if self.0.len() < 500 {
             self.0.push_back((id.to_owned(), now + 90_000));
         } else {
             return Err(super::alerts::busy(super::alerts::Kind::Queue));
@@ -62,7 +117,7 @@ impl Metrics {
             self.writes.push(start.elapsed().as_micros() as u64);
         }
     }
-    pub fn report(&mut self, rooms: usize) {
+    pub fn report(&mut self, rooms: usize, cpu_saved: u64) {
         self.writes.sort_unstable();
         let n = self.writes.len();
         let pct = |p: usize| {
@@ -95,7 +150,7 @@ impl Metrics {
             })
             .unwrap_or_default();
         println!(
-            "capacity rooms={rooms} connections_peak={} requests={} rejected={} writes={n} db_errors={} db_p50_us={} db_p95_us={} db_p99_us={} cpu_busy_ticks={cpu} available_kb={available} rss_kb={rss}",
+            "capacity rooms={rooms} connections_peak={} requests={} rejected={} writes={n} db_errors={} db_p50_us={} db_p95_us={} db_p99_us={} cpu_busy_ticks={cpu} cpu_saved_s={cpu_saved} available_kb={available} rss_kb={rss}",
             self.peak,
             self.requests,
             self.rejected,
@@ -116,4 +171,31 @@ fn waiting_order_retries_and_expiry() {
     assert!(line.offer("a", 3, 1).is_ok());
     assert!(line.offer("c", 4, 1).is_err());
     assert!(line.offer("c", 90_003, 1).is_ok());
+}
+#[test]
+fn new_games_wait_before_the_cpu_allowance_runs_out() {
+    let five = Duration::from_secs(5);
+    // Ticks of a machine that is busy for `percent` of each second.
+    let run = |a: &mut Allowance, t: &mut u64, percent: u64, seconds: u64, rooms: usize| {
+        (0..seconds / 5).fold(false, |_, _| {
+            *t += percent * 5;
+            a.short(Some(*t), five, rooms)
+        })
+    };
+    let (mut a, mut t) = (Allowance::new(0.0625), 0);
+    a.short(Some(0), five, 0);
+    // A new machine has little saved, so a big rush waits but a few games never do.
+    assert!(run(&mut a, &mut t, 30, 60, 300));
+    assert!(!run(&mut a, &mut t, 30, 5, SPARE_ROOMS - 1));
+    // Rested, it takes the same rush at once and holds back while enough is left.
+    assert!(!run(&mut a, &mut t, 1, 12_000, 0));
+    assert_eq!(a.saved(), 500);
+    assert!(!run(&mut a, &mut t, 20, 300, 800));
+    assert!(run(&mut a, &mut t, 20, 300, 800));
+    assert!(a.saved() > 300);
+    // Games end, usage falls below the share, and the line moves again.
+    assert!(!run(&mut a, &mut t, 5, 120, 100));
+    // Hosts without a stated share are not guessed at.
+    let mut plain = Allowance::new(0.);
+    assert!(!run(&mut plain, &mut 0, 100, 600, 900));
 }

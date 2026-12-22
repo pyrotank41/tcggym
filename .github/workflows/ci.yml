@@ -65,5 +65,3 @@ jobs:
         run: npm run typecheck
       - name: Vitest and build guard
         run: npm test
-      - name: Website build and tests
-        run: npm --prefix site test

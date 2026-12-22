@@ -33,7 +33,6 @@ jobs:
           npm run typecheck
           npm test
           python3 -B scripts/test_card_storage.py
-          npm --prefix site test
       - name: Test the platform without an embedded game
         run: |
           rustup default stable

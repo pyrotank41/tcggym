@@ -58,8 +58,6 @@ test("public source filenames and application text use person and program termin
         path.endsWith("-LICENSE.txt") || path.endsWith("package-lock.json") || path === "scripts/public-language.test.mjs") continue;
     const lines = readFileSync(join(root, path), "utf8").split("\n");
     lines.forEach((line, index) => {
-      // The website guard must spell out the words it rejects in built pages.
-      if (path === "site/tests/build.test.mjs" && /^\s*const banned = \/.*\/i$/.test(line)) return;
       if (containsTerm(withoutOldKeys(path, line))) problems.push(path + ":" + (index + 1));
     });
   }

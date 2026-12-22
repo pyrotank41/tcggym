@@ -91,7 +91,7 @@ scripts/mac-dmg.sh install TCGgym-mac-universal.dmg "$(mktemp -d)"   # from the 
 
 On a clean Mac, open the disk image from the browser download: the window shows TCGgym next to Applications with an arrow. Drag it across, open it from Applications and confirm there's no Gatekeeper warning.
 
-Run `node scripts/release.mjs verify downloads vX.Y.Z` from the checkout. After publishing, `npm run check:release` in `site/` checks that both download links resolve on the latest release.
+Run `node scripts/release.mjs verify downloads vX.Y.Z` from the checkout. After publishing, the [Release published](../.github/workflows/release-published.yml) workflow checks that both download links resolve on the latest release.
 
 ## Mac disk image
 
@@ -107,4 +107,4 @@ scripts/mac-dmg.sh build target/debug/bundle/macos/TCGgym.app /tmp/TCGgym.dmg
 scripts/mac-dmg.sh install /tmp/TCGgym.dmg "$(mktemp -d)"
 ```
 
-The zip stays in the release because the website's Mac button and older links use it. The updater uses `TCGgym.app.tar.gz` and is unchanged. The website moves to the disk image only after a release with one is published: change the Mac asset in `site/public/downloads.js`, the matching check in `scripts/release.mjs` and the site tests together.
+The website's Mac button links the disk image. The zip stays in the release for older links. The updater uses `TCGgym.app.tar.gz`. The website is kept in a separate repository; keep the download names the same.

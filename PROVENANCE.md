@@ -12,7 +12,7 @@ The engine's [random number generator](crates/tcggym-engine/src/rng.rs) implemen
 
 ## Font
 
-Barlow Condensed, copyright 2017 The Barlow Project Authors, is distributed under the SIL Open Font License 1.1. The full notices accompany the [desktop app](apps/desktop/public/Barlow-LICENSE.txt) and [website](site/public/Barlow-LICENSE.txt).
+Barlow Condensed, copyright 2017 The Barlow Project Authors, is distributed under the SIL Open Font License 1.1. The full notice accompanies the [desktop app](apps/desktop/public/Barlow-LICENSE.txt).
 
 ## Libraries
 

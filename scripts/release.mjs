@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { createHash, createPublicKey, verify } from 'node:crypto'
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { release as site } from '../site/config.mjs'
 
 const [command, dir, tag] = process.argv.slice(2)
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -54,13 +53,6 @@ assert.equal(config.version, version)
 assert.equal(config.productName, 'TCGgym')
 assert.equal(config.identifier, 'org.tcggym.desktop')
 assert.equal(config.mainBinaryName ?? 'tcggym-desktop', 'tcggym-desktop')
-assert.ok(!('version' in site), 'The website reads the version from GitHub')
-assert.equal(site.latest, root + '/latest')
-assert.equal(site.mac.signedAndNotarized, true)
-assert.equal(site.mac.asset, 'TCGgym-mac-universal.dmg')
-assert.equal(site.windows.asset, 'TCGgym-windows-x64-setup.exe')
-assert.equal(site.mac.url, site.latest + '/download/' + site.mac.asset)
-assert.equal(site.windows.url, site.latest + '/download/' + site.windows.asset)
 assert.equal(json('apps/desktop/package.json').version, version)
 assert.equal(readFileSync('Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.[1], version)
 assert.equal(updater.requireSignedVersion, true)
@@ -93,6 +85,7 @@ if (command === 'rules') {
   const mac = 'TCGgym.app.tar.gz'
   const win = 'TCGgym-windows-x64-setup.exe'
   // The Mac disk image (drag to Applications) and zip are downloads only; the updater uses mac.
+  // tcggym.org links the disk image and the Windows setup by these names: don't rename them.
   const assets = ['TCGgym-mac-universal.dmg', 'TCGgym-mac-universal.zip', mac, mac + '.sig', win, win + '.sig']
   if (command === 'verify') assets.push('latest.json', 'latest.json.sig')
   assert.deepEqual(readdirSync(dir).sort(), assets.sort(), 'Unexpected release files')

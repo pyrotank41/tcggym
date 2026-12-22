@@ -104,7 +104,6 @@ cargo test --locked -j 2
 npm run typecheck
 npm test
 npm run build:ui
-npm --prefix site test
 ```
 
 The database integration tests run separately. See [Online play](docs/ONLINE_PLAY.md) to try a local room with a temporary database. Developers can also explore the [online server](crates/tcggym-server/) and [account code](crates/tcggym-accounts/).

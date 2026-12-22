@@ -17,19 +17,19 @@ jobs:
     env:
       TAG: ${{ github.event.release.tag_name }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
       - name: Both website downloads resolve on the latest release
-        working-directory: site
         run: |
           # GitHub may need a moment to update the latest-release redirects.
           for delay in 0 5 15 30 60; do
             sleep "$delay"
-            if npm run check:release; then exit 0; fi
+            ok=1
+            for file in TCGgym-mac-universal.dmg TCGgym-windows-x64-setup.exe; do
+              size=$(curl -fsSIL --max-time 20 "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/$file" |
+                tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }') || size=0
+              echo "$file: $size bytes"
+              [[ "$size" -gt 1000000 ]] || ok=0
+            done
+            if [[ "$ok" == 1 ]]; then exit 0; fi
           done
           exit 1
       - name: The updater manifest and tcggym.org name the new version

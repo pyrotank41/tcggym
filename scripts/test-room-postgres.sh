@@ -48,7 +48,36 @@ EOF
 nice -n 12 "$pg/pg_ctl" -D "$data" -l "$tmp/postgres.log" -w start >/dev/null
 admin() { "$pg/psql" -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p "$port" -d postgres -U postgres "$@"; }
 for file in supabase/tests/room-fixture.sql supabase/migrations/*.sql supabase/seed.sql supabase/tests/{accounts,play-shortcuts,head-to-head,game}.sql; do
-  admin -f "$file"
+  if [[ ${1:-} == --rollout && $file == */20261222000000_referee_fleet.sql ]]; then
+    # Run the previous release's prepared checkpoint on a busy connection.
+    # Force one timeout, then retry the whole migration under traffic.
+    checkpoint=$(sed -n '/^const CHECKPOINT: /,/";$/p' crates/tcggym-server/src/host/store.rs | sed '1d;$s/";$/;/')
+    admin >"$tmp/writer.log" <<SQL &
+set role tcggym_referee;
+prepare checkpoint(text[],bytea[],text[],bigint,int[]) as $checkpoint
+begin;
+execute checkpoint('{}','{}','{}',0,'{}');
+\! touch "$tmp/writing"
+select pg_sleep(1);
+commit;
+select 'execute checkpoint(''{}'',''{}'',''{}'',0,''{}'')' from generate_series(1,2000) \gexec
+SQL
+    writer=$!
+    for ((i=0; i<500; i++)); do [[ -f "$tmp/writing" ]] && break; sleep .01; done
+    [[ -f "$tmp/writing" ]]
+    if admin -f "$file" 2>"$tmp/timeout"; then echo "Expected migration timeout" >&2; exit 1; fi
+    grep -q 'lock timeout' "$tmp/timeout"
+    [[ $(admin -Atc "select count(*) from information_schema.columns where table_schema in ('game','game_beta') and table_name='deployments' and column_name='front'") == 0 ]]
+    for ((i=0; i<10; i++)); do
+      if admin -f "$file" 2>"$tmp/retry"; then break; fi
+      grep -q 'lock timeout' "$tmp/retry" || { cat "$tmp/retry" >&2; exit 1; }
+    done
+    wait "$writer"
+    (( i < 10 ))
+    echo "PASS lock timeout, migration retry and 2000 checkpoints"
+  else
+    admin -f "$file"
+  fi
   echo "PASS $file"
 done
 python3 scripts/test-invite-player.py | admin >/dev/null

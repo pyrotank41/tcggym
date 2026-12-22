@@ -1261,6 +1261,9 @@ impl Seat {
         {
             return Err(BAD.into());
         }
+        if pos.finished() {
+            affinity::forget(&self.endpoint, self.code());
+        }
         Ok(pos)
     }
 
@@ -1443,6 +1446,11 @@ async fn with_access<T: serde::de::DeserializeOwned>(
         .await
         .map_err(|_| OFFLINE)?;
     if !response.status().is_success() {
+        if matches!(response.status().as_u16(), 403 | 404)
+            && let Some(code) = affinity::seat(&request)
+        {
+            affinity::forget(url, code);
+        }
         return Err(match response.status().as_u16() {
             400 if matches!(request, Request::RoomPreview { .. }) => NO_PREVIEW,
             400 if matches!(request, Request::Enter { rewind: true, .. }) => {

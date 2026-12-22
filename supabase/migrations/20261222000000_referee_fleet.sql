@@ -4,12 +4,19 @@
 do $migration$
 declare ns text; login text;
 begin
+  -- Keep both schemas atomic. A busy writer must be able to finish its
+  -- checkpoint (matches before deployments) while we wait or back off.
+  set local lock_timeout='250ms';
+  lock table game.matches,game_beta.matches,game.deployments,game_beta.deployments in access exclusive mode;
   foreach ns in array array['game','game_beta'] loop
     login := case ns when 'game' then 'tcggym_referee' else 'tcggym_beta_referee' end;
     execute replace(replace($ddl$
 alter table @ns.deployments
   drop constraint deployments_phase_check,
   add column front int references @ns.deployments(slot),
+  add column fleet boolean not null default false,
+  add column discarded boolean not null default false,
+  add column hold_until timestamptz,
   add column accepting boolean not null default false,
   add column rooms int not null default 0,
   add column asleep boolean not null default false,
@@ -50,6 +57,10 @@ set search_path=pg_catalog as $$
 declare who text;
 begin
   if new.slot=0 or new.finished_at is not null or new.abandoned_at is not null then return null; end if;
+  -- Only fleet binaries call report() and understand P0429 on join.
+  if tg_op='UPDATE' and not exists(select from @ns.deployments where slot=new.slot and fleet) then
+    return null;
+  end if;
   for who in select p from unnest(array[new.player0,new.player1]) p
       where p is not null and (tg_op='INSERT' or
         (p is distinct from old.player0 and p is distinct from old.player1))
@@ -72,13 +83,19 @@ create trigger check_members_join after update of player0,player1 on @ns.matches
 
 create or replace function @ns.guard_game() returns trigger language plpgsql security definer
 set search_path=pg_catalog as $$
+declare helper boolean;
 begin
   if tg_op='INSERT' then
-    perform from @ns.deployments where slot=new.slot and slot=@ns.writer_slot()
+    select front is not null into helper from @ns.deployments where slot=new.slot and slot=@ns.writer_slot()
+      and (hold_until is null or hold_until<=clock_timestamp())
       and (phase='active' or (phase='helper' and not asleep and not new.has_program_seat)) for share;
     if not found then raise exception 'Admission changed, retry' using errcode='40001'; end if;
     -- Replace the reservation with the actual room atomically.
-    delete from @ns.reservations where slot=new.slot and pairing=new.id and claimed;
+    if helper then
+      delete from @ns.reservations where slot=new.slot and pairing=new.id and claimed
+        and account in (new.player0,new.player1) and expires>clock_timestamp();
+      if not found then raise exception 'Reservation lost' using errcode='40001'; end if;
+    end if;
   elsif old.finished_at is null and new.finished_at is not null
       and new.result->>'cutoff'='No moves for 24 hours during a server update' then
     perform from @ns.deployments d where d.slot=old.slot and d.phase='draining'
@@ -105,11 +122,36 @@ begin
         and (expected=0 or m.started_at is null)) then
     raise exception 'Check current owner, candidate readiness and pending admissions';
   end if;
-  update @ns.deployments set phase='draining',draining_since=clock_timestamp(),accepting=false
+  update @ns.deployments set phase='draining',draining_since=clock_timestamp(),accepting=false,hold_until=null
     where slot=expected or front=expected;
   update @ns.deployments set phase=case when front is null then 'active' else 'helper' end,
-    draining_since=null where slot=candidate or front=candidate;
+    draining_since=null,hold_until=null where slot=candidate or front=candidate;
 end $$;
+
+-- Operator actions lock in the same order as promotion. Retire before
+-- removing machines so a concurrent promotion can never select them.
+create function @ns.discard(candidate int) returns setof text
+language plpgsql set search_path=pg_catalog as $$
+begin
+  perform from @ns.deployments where slot=candidate or front=candidate order by slot for update;
+  if not exists(select from @ns.deployments where slot=candidate and front is null and (phase='warming' or discarded))
+    or exists(select from @ns.matches m join @ns.deployments d using(slot) where coalesce(d.front,d.slot)=candidate)
+  then raise exception 'Only a never-promoted group without games can be discarded'; end if;
+  update @ns.deployments set phase='retired', discarded=true, draining_since=now(), retired_at=now()
+    where (slot=candidate or front=candidate) and not discarded;
+  return query select machine from @ns.deployments where slot=candidate or front=candidate order by slot;
+end $$;
+
+create function @ns.hold(expected int, pause boolean) returns void
+language plpgsql set search_path=pg_catalog as $$
+begin
+  perform from @ns.deployments where slot=expected and phase='active' for update;
+  if not found then raise exception 'Active release changed'; end if;
+  perform from @ns.deployments where front=expected order by slot for update;
+  update @ns.deployments set hold_until=case when pause then now()+interval '15 minutes' end
+    where slot=expected or front=expected;
+end $$;
+revoke all on function @ns.hold(int,boolean), @ns.discard(int) from public,anon,authenticated,service_role,@login;
 
 -- Only the front retires its group. Keep rollback possible until the last
 -- helper finishes, even if the front itself has been empty for hours.
@@ -138,19 +180,19 @@ begin
     and exists(select from @ns.deployments where slot=@ns.writer_slot() and front is not null)
     and not exists(select from @ns.reservations where slot=@ns.writer_slot() and expires>now())
     and not exists(select from @ns.matches where slot=@ns.writer_slot() and finished_at is null and abandoned_at is null);
-  update @ns.deployments set rooms=n, accepting=ready and state in ('active','helper') and not sleeping,
+  update @ns.deployments set fleet=true,rooms=n, accepting=ready and state in ('active','helper') and not sleeping,
     asleep=sleeping,retry_at=case when sleeping then now()+interval '55 seconds' end
     where slot=@ns.writer_slot();
   return case when sleeping then 'sleep' else state end;
 end $$;
 
--- Only on overflow. Lock in promotion order and count actual games plus
--- replays in flight, so a five-second-old heartbeat cannot overbook a slot.
-create function @ns.reserve(key text, person text, pair text, cap int, local_free boolean)
+-- A place in line protects one vacancy, even if its player is absent.
+-- Count actual rooms and replays under the same locks as promotion.
+create function @ns.reserve(key text, person text, pair text, cap int, local_free int, ahead int, creating boolean)
 returns text language plpgsql security definer set search_path=pg_catalog as $$
-declare door int := @ns.writer_slot(); chosen int; cold boolean; dest text;
+declare door int := @ns.writer_slot(); chosen int; cold boolean; dest text; spare int; held boolean;
 begin
-  perform from @ns.deployments where slot=door and phase='active' for update;
+  select hold_until>now() into held from @ns.deployments where slot=door and phase='active' for update;
   if not found then return null; end if;
   perform from @ns.deployments where front=door order by slot for update;
   delete from @ns.reservations where expires<=now();
@@ -159,28 +201,43 @@ begin
       (exists(select from @ns.matches m where m.id=pair and m.slot=d.slot
           and m.finished_at is null and m.abandoned_at is null)
        or exists(select from @ns.reservations r where r.pairing=pair and r.slot=d.slot));
-    if chosen is null and local_free then return 'local'; end if;
+  elsif creating then
+    -- A slow wake may have outlived the caller. Route to the owner even
+    -- when it is full. Only that owner can reissue an unused seat.
+    select m.slot into chosen from @ns.matches m join @ns.deployments d using(slot)
+      where d.front=door and m.player0=person and m.player1 is null and m.started_at is null
+        and m.abandoned_at is null and convert_from(m.setup,'UTF8')::jsonb->>'invite'=m.id
+        and convert_from(m.setup,'UTF8')::jsonb #>> '{pending,0}' is not null limit 1;
   end if;
+  if exists(select from @ns.reservations where account=person) then return null; end if;
   if chosen is null then
-    select slot,asleep or heartbeat is null or heartbeat<now()-interval '20 seconds'
-      into chosen,cold from @ns.deployments d where front=door and phase='helper' and machine is not null
-      -- Pack a burst onto the same starting machine for the three
-      -- seconds Fly is allowed to wake it. Never extend that window.
-      and (retry_at is null or retry_at<=now() or retry_at>now()+interval '57 seconds')
-      and (accepting or asleep or heartbeat is null or heartbeat<now()-interval '20 seconds')
-      and (select count(*) from @ns.matches m where m.slot=d.slot and m.finished_at is null and m.abandoned_at is null)
-         +(select count(distinct coalesce(r.pairing,r.ticket)) from @ns.reservations r where r.slot=d.slot
-           and not exists(select from @ns.matches m where m.id=r.pairing))<cap
-      order by 2,coalesce(retry_at>now(),false) desc,slot limit 1;
+    if held then return null; end if;
+    if local_free>ahead then return 'local'; end if;
+    if cap=0 then return null; end if;
+    -- Allow two fronts and at most thirteen helpers, including the old
+    -- release and sleepers that may still be forwarding requests.
+    select greatest(0,13-count(*)) into spare from @ns.deployments h where front is not null
+      and (heartbeat>now()-interval '55 seconds' or retry_at>now()
+        or exists(select from @ns.matches m where m.slot=h.slot and m.finished_at is null and m.abandoned_at is null));
+    with available as (
+      select slot,asleep or heartbeat is null or heartbeat<now()-interval '20 seconds' as sleeping,
+        coalesce(retry_at>now(),false) as waking,
+        cap-(select count(*) from @ns.matches m where m.slot=d.slot and m.finished_at is null and m.abandoned_at is null)
+           -(select count(distinct coalesce(r.pairing,r.ticket)) from @ns.reservations r where r.slot=d.slot
+              and not exists(select from @ns.matches m where m.id=r.pairing)) as free
+      from @ns.deployments d where front=door and phase='helper' and machine is not null
+        and (retry_at is null or retry_at<=now() or retry_at>now()+interval '57 seconds')
+        and (accepting or asleep or heartbeat is null or heartbeat<now()-interval '20 seconds')
+    ), ranked as (
+      select *,row_number() over(partition by sleeping,waking order by slot) as start_number
+      from available where free>0
+    )
+    select slot,sleeping into chosen,cold from (
+      select *,sum(free) over() as vacancies from ranked where not sleeping or waking or start_number<=spare
+    ) slots where vacancies+local_free>ahead order by sleeping,waking desc,slot limit 1;
     if chosen is null then return null; end if;
+    if local_free>0 then return 'local'; end if;
     if cold then
-      -- Two fronts plus at most thirteen helpers on a 15-session login.
-      -- Count sleepers still forwarding and reserve the session at wake,
-      -- before the new writer can report its first heartbeat.
-      if (select count(*) from @ns.deployments h where front is not null and slot<>chosen
-          and (heartbeat>now()-interval '55 seconds' or retry_at>now()
-            or exists(select from @ns.matches m where m.slot=h.slot and m.finished_at is null and m.abandoned_at is null)))>=13
-        then return null; end if;
       update @ns.deployments set retry_at=now()+interval '60 seconds' where slot=chosen
         and (retry_at is null or retry_at<=now());
     end if;
@@ -190,17 +247,17 @@ begin
   return dest;
 end $$;
 
--- Only a dispatcher with an outstanding request for this person can
--- cool a target. A new heartbeat always clears the backoff.
-create function @ns.failed(target text, person text) returns void
-language sql security definer set search_path=pg_catalog as $$
-  with lost as (
-    delete from @ns.reservations r using @ns.deployments d
-    where d.front=@ns.writer_slot() and d.machine=target and r.slot=d.slot
-      and r.account=person and not r.claimed and r.expires>now() returning r.slot
-  )
-  update @ns.deployments set retry_at=now()+interval '55 seconds' where slot in (select slot from lost)
-$$;
+create function @ns.failed(target text, person text, key text) returns boolean
+language plpgsql security definer set search_path=pg_catalog as $$
+declare dest int;
+begin
+  select slot into dest from @ns.deployments where front=@ns.writer_slot() and machine=target for update;
+  delete from @ns.reservations where slot=dest and account=person and (key is null or ticket=key)
+    and expires>clock_timestamp();
+  if not found then return false; end if;
+  update @ns.deployments set retry_at=now()+interval '55 seconds' where slot=dest;
+  return true;
+end $$;
 
 create function @ns.ticket(key text, person text, room text) returns boolean
 language plpgsql security definer set search_path=pg_catalog as $$
@@ -214,9 +271,9 @@ begin
   return found;
 end $$;
 revoke all on function @ns.route(text), @ns.check_members(), @ns.report(int,boolean,boolean),
-  @ns.failed(text,text), @ns.reserve(text,text,text,int,boolean), @ns.ticket(text,text,text) from public,anon,authenticated,service_role;
+  @ns.failed(text,text,text), @ns.reserve(text,text,text,int,int,int,boolean), @ns.ticket(text,text,text) from public,anon,authenticated,service_role;
 grant execute on function @ns.route(text), @ns.report(int,boolean,boolean),
-  @ns.failed(text,text), @ns.reserve(text,text,text,int,boolean), @ns.ticket(text,text,text) to @login;
+  @ns.failed(text,text,text), @ns.reserve(text,text,text,int,int,int,boolean), @ns.ticket(text,text,text) to @login;
 $ddl$,'@ns',ns),'@login',login);
   end loop;
 end

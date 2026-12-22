@@ -144,11 +144,15 @@ impl Server {
             return None;
         }
         let (mut changes, _place) = {
-            let rooms = self.rooms.lock().await;
+            let mut rooms = self.rooms.lock().await;
             let room = rooms
-                .get(&key.code)
+                .get_mut(&key.code)
                 .filter(|room| !room.ended() && !room.expired(self.now()))?;
             let seat = room.seat(&key).ok()?;
+            if room.meta.pending[seat].is_some() {
+                let _turn = room.turn.clone().try_lock_owned().ok()?;
+                self.confirm(&key.code, room, seat).await.ok()?;
+            }
             let place = room.listeners[seat].clone().try_acquire_owned().ok()?;
             (room.updates.subscribe(), place)
         };

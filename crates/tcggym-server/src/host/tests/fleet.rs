@@ -1,9 +1,17 @@
 use super::*;
 use std::sync::atomic::AtomicBool;
+use tokio::sync::oneshot;
+
+struct Delayed {
+    dispatched: oneshot::Sender<()>,
+    wake: oneshot::Receiver<()>,
+    created: oneshot::Sender<Admission>,
+}
 
 #[derive(Default)]
 struct Proxy {
     machines: Mutex<HashMap<String, String>>,
+    delay: Mutex<Option<Delayed>>,
     streams: AtomicU64,
     moves: AtomicU64,
     hint: AtomicBool,
@@ -83,6 +91,27 @@ impl Proxy {
                     "fly-replay-src",
                     format!("instance={id};state={state}").parse().unwrap(),
                 );
+                let delayed = self.delay.lock().unwrap().take();
+                if let Some(delay) = delayed {
+                    let addr = self.machines.lock().unwrap()[dest].clone();
+                    // Fly can finish a cold replay after its caller disconnects.
+                    tokio::spawn(async move {
+                        delay.dispatched.send(()).unwrap();
+                        delay.wake.await.unwrap();
+                        let res = client
+                            .post(format!("http://{addr}{PATH}"))
+                            .headers(headers)
+                            .body(bytes)
+                            .send()
+                            .await
+                            .unwrap();
+                        assert_eq!(res.status(), Status::OK);
+                        let admission =
+                            serde_json::from_slice(&res.bytes().await.unwrap()).unwrap();
+                        assert!(delay.created.send(admission).is_ok());
+                    });
+                    return std::future::pending().await;
+                }
                 id = dest.to_owned();
                 continue;
             }
@@ -152,6 +181,11 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
     let enter = |who, code| Seat::enter_deck(&addr, game, deck(), code, None, Some(who));
     let host = enter("fixture-0", None).await.unwrap();
     assert!(front.rooms.lock().await.contains_key(host.code()));
+    let recovered = enter("fixture-0", None).await.unwrap();
+    assert_eq!(recovered.code(), host.code());
+    assert!(host.status().await.is_err());
+    let host = recovered;
+    host.status().await.unwrap();
     // No machine is listening. Fly returns this request to the front.
     assert_eq!(enter("fixture-0", None).await.err().unwrap(), QUEUED);
     assert_eq!(
@@ -181,7 +215,10 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
         (helper, task)
     };
     let (created, (helper, task)) = tokio::join!(enter("fixture-0", None), wake);
-    let seat = created.unwrap();
+    let lost = created.unwrap();
+    let seat = enter("fixture-0", None).await.unwrap();
+    assert_eq!(lost.code(), seat.code());
+    assert!(lost.status().await.is_err());
     assert!(helper.rooms.lock().await.contains_key(seat.code()));
     let _late = enter("fixture-1", Some(seat.code().into())).await.unwrap();
     seat.ready(seat.status().await.unwrap().generation)
@@ -245,19 +282,36 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
     let (h, ht) = listen(&helper, 0).await;
     start(12, h);
     assert_eq!(before, wire(&seat).await);
-    let (x, y) = tokio::join!(enter("fixture-0", None), enter("fixture-0", None));
-    assert!(x.is_ok() ^ y.is_ok());
-    let (third, err) = if let Ok(x) = x {
-        (x, y.err().unwrap())
-    } else {
-        (y.unwrap(), x.err().unwrap())
-    };
-    assert!(err.contains("Too many"));
+    let third = enter("fixture-0", None).await.unwrap();
+    third.status().await.unwrap();
+    assert!(
+        enter("fixture-0", None)
+            .await
+            .err()
+            .unwrap()
+            .contains("Too many")
+    );
+    sql("select game.hold(10,true)").unwrap();
+    assert_eq!(enter("fixture-1", None).await.err().unwrap(), QUEUED);
+    assert_eq!(before, wire(&seat).await);
     third.leave_lobby().await.unwrap();
     host.leave_lobby().await.unwrap();
+    assert_eq!(enter("fixture-1", None).await.err().unwrap(), QUEUED);
+    sql("update game.deployments set hold_until=now()-interval '1 second' where slot=10 or front=10").unwrap();
+    enter("fixture-1", None)
+        .await
+        .unwrap()
+        .leave_lobby()
+        .await
+        .unwrap();
+    sql("select game.hold(10,true)").unwrap();
     let candidate = open(13, false).await;
     candidate.pulse().await.unwrap();
     sql("select game.promote(10,13); update game.deployments set draining_since=now()-interval '2 minutes' where slot=10 or front=10").unwrap();
+    assert_eq!(
+        sql("select count(*) from game.deployments where hold_until is not null").unwrap(),
+        "0"
+    );
     assert!(!front.pulse().await.unwrap());
     assert_eq!(
         sql("select phase from game.deployments where slot=12").unwrap(),
@@ -274,11 +328,29 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
         .unwrap();
     // The front cached this game before it finished.
     assert!(peer.read().await.unwrap().unwrap().finished());
+    let hint = |s: &Seat| {
+        affinity::prefer(s.client.post(&s.endpoint), &s.endpoint, s.code())
+            .build()
+            .unwrap()
+            .headers()
+            .contains_key("fly-prefer-instance-id")
+    };
+    assert!(!hint(&seat));
+    assert!(!hint(&peer));
+    peer.status().await.unwrap();
+    assert!(!hint(&peer));
     let keep = enter("fixture-2", None).await.unwrap();
     assert!(!helper.pulse().await.unwrap());
+    let lost = seat.rematch(Some("fixture-0")).await.unwrap();
+    assert!(seat.rematch(Some("fixture-1")).await.is_err());
     let a = seat.rematch(Some("fixture-0")).await.unwrap();
+    assert_eq!(lost.code(), a.code());
+    assert!(hint(&keep));
     keep.leave_lobby().await.unwrap();
+    assert!(!hint(&keep));
+    let lost = peer.rematch(Some("fixture-1")).await.unwrap();
     let b = peer.rematch(Some("fixture-1")).await.unwrap();
+    assert_eq!(lost.code(), b.code());
     assert_eq!(a.code(), b.code());
     assert!(helper.rooms.lock().await.contains_key(a.code()));
     a.leave_lobby().await.unwrap();
@@ -314,8 +386,43 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
     );
     occupied.leave_lobby().await.unwrap();
     proxy.start_on_helper.store(false, Ordering::Relaxed);
-    // Fill two helpers between pulses. They must account for outstanding
-    // replays, including simultaneous attempts for the same account.
+    // An absent head holds one vacancy, not a whole helper. A made-up
+    // replay failure cannot enter the line or cool an unrelated machine.
+    program.status().await.unwrap();
+    let (client, url) = connection(&addr).unwrap();
+    let bad = client
+        .post(url)
+        .bearer_auth("fixture-0")
+        .header("Content-Type", "application/json")
+        .header("fly-replay-failed", "instance=00000000000012")
+        .body(
+            serde_json::to_vec(&Request::Rematch {
+                key: seat.admission.key.clone(),
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), FULL);
+    assert_eq!(front.line.lock().unwrap().ahead("nobody", front.now()), 0);
+    sql("select game.hold(10,true)").unwrap();
+    assert_eq!(enter("fixture-2", None).await.err().unwrap(), QUEUED);
+    assert_eq!(enter("fixture-1", None).await.err().unwrap(), QUEUED);
+    sql("select game.hold(10,false)").unwrap();
+    helper.pulse().await.unwrap();
+    let second = enter("fixture-1", None).await.unwrap();
+    assert!(helper.rooms.lock().await.contains_key(second.code()));
+    second.leave_lobby().await.unwrap();
+    enter("fixture-2", None)
+        .await
+        .unwrap()
+        .leave_lobby()
+        .await
+        .unwrap();
+
+    // Fill two helpers between pulses. Confirm each key before requesting
+    // another lobby from that account.
     let low = open(11, false).await;
     let (l, lt) = listen(&low, 0).await;
     start(11, l);
@@ -323,8 +430,11 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
     assert!(!helper.pulse().await.unwrap());
     let mut lobbies = Vec::new();
     for who in ["fixture-0", "fixture-1"] {
-        let (x, y, z) = tokio::join!(enter(who, None), enter(who, None), enter(who, None));
-        lobbies.extend([x.unwrap(), y.unwrap(), z.unwrap()]);
+        for _ in 0..3 {
+            let lobby = enter(who, None).await.unwrap();
+            lobby.status().await.unwrap();
+            lobbies.push(lobby);
+        }
     }
     for (i, lobby) in lobbies.iter().enumerate() {
         let expected = if i < 3 { &low } else { &helper };
@@ -337,7 +447,7 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
     lt.abort();
     let _ = lt.await;
     drop(low);
-    sql("update game.deployments set accepting=false,asleep=true,retry_at=now()+interval '1 minute' where slot=11").unwrap();
+    sql("update game.deployments set accepting=false,asleep=true,retry_at=now()+interval '55 seconds' where slot=11").unwrap();
 
     // Enable the shared session directory for a fresh pair of writers.
     let game = game.clone();
@@ -364,7 +474,47 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
         )
     };
     let session = |who, code| Seat::enter_session(&addr, &game, deck(), code, None, Some(who));
-    let s = session("fixture-0", None).await.unwrap();
+    // Cancel the HTTP call before the proxy delivers it to the helper.
+    let (dispatched, started) = oneshot::channel();
+    let (wake, asleep) = oneshot::channel();
+    let (created, result) = oneshot::channel();
+    *proxy.delay.lock().unwrap() = Some(Delayed {
+        dispatched,
+        wake: asleep,
+        created,
+    });
+    tokio::select! {
+        _=session("fixture-0",None)=>panic!("caller returned before commit"),
+        sent=started=>sent.unwrap(),
+    }
+    wake.send(()).unwrap();
+    let orphan = result.await.unwrap().key.code;
+    assert!(helper.rooms.lock().await.contains_key(&orphan));
+    let other = session("fixture-1", None).await.unwrap();
+    assert_ne!(other.code(), orphan);
+    other.leave_lobby().await.unwrap();
+    let recovered = session("fixture-0", None).await.unwrap();
+    assert_eq!(recovered.code(), orphan);
+    let s = Seat::enter_session(
+        &addr,
+        &game,
+        deck(),
+        None,
+        Some("New_name".into()),
+        Some("fixture-0"),
+    )
+    .await
+    .unwrap();
+    assert_ne!(s.code(), orphan);
+    assert_eq!(sql("select count(*) from game.matches where slot=12 and session_id is not null and abandoned_at is null").unwrap(),"1");
+    s.session_read(&addr).await.unwrap();
+    assert!(
+        session("fixture-0", None)
+            .await
+            .err()
+            .unwrap()
+            .contains("open session")
+    );
     let t = session("fixture-1", Some(s.code().into())).await.unwrap();
     assert!(helper.rooms.lock().await.contains_key(s.code()));
     let g = s.status().await.unwrap().generation;

@@ -449,6 +449,13 @@ impl Server {
         let expired = phase == "between" && idle_ms <= 0;
         let present = delivery.reserved.is_some() || program_id.is_some() || self.contact(&key.code, seat)?;
         if matches!(request, Request::SessionRead { .. }) {
+            if phase == "waiting" && self.release.is_some() && key.code == current
+                && let Some(room) = self.rooms.lock().await.get_mut(&current)
+                && room.meta.pending[seat].is_some()
+            {
+                let _turn = room.turn.clone().try_lock_owned().map_err(|_| Status::CONFLICT)?;
+                self.confirm(&current, room, room.seat(key)?).await?;
+            }
             if expired {
                 self.expire_sessions().await?;
             }
@@ -658,7 +665,7 @@ impl Server {
                 } else {
                     owner.as_deref()
                 };
-                self.place(&rooms, account, program.is_some(), None, delivery)
+                self.place(&rooms, account, program.is_some(), None, false, delivery)
                     .await?;
                 let next = delivery.reserved.clone().map_or_else(code, Ok)?;
                 if rooms.contains_key(&next) {

@@ -2,7 +2,7 @@
 
 A seat is a person or a program. Both send JSON to `POST /rooms/v2` with `Content-Type: application/json`. Use a native client without a proxy, redirects or an Origin header. The referee accepts requests up to 4 KiB and replies up to 4 MiB. The only larger request is [publishing recommended decks](#publishing-recommended-decks). Local sessions bind to IPv4 loopback. Hosted sessions use the configured HTTPS origin. Never forward credentials to an untrusted listener.
 
-A hosted referee can return `x-tcggym-owner` on a successful admission, seat response or stream upgrade. Native clients can send that opaque 14-hex-digit value in `fly-prefer-instance-id` for later seat requests and upgrades on the same endpoint and room. Ignore invalid or absent values. [Fly falls back](https://docs.fly.io/networking/dynamic-request-routing#the-fly-prefer-instance-id-header) if the preferred machine is unavailable. The hint grants no access. Clients without hints use the same protocol.
+A hosted referee can return `x-tcggym-owner` on a successful admission, seat response or stream upgrade. Native clients can send that opaque 14-hex-digit value in `fly-prefer-instance-id` for later seat requests and upgrades on the same endpoint and room. Ignore invalid or absent values. A [preference](https://docs.fly.io/networking/dynamic-request-routing#the-fly-prefer-instance-id-header) can start a stopped machine. Forget it when the game ends, the room disappears or the player leaves. Omit it on new rooms, rematches, archives and account requests. The hint grants no access. Clients without hints use the same protocol.
 
 ## Live seat notifications
 

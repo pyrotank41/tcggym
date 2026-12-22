@@ -52,14 +52,13 @@ impl Server {
         let req: Envelope = serde_json::from_slice(body).map_err(|_| Status::BAD_REQUEST)?;
         // Only ordinary seat requests use the cache. A rematch and a
         // between-game proposal always start at the current front door.
-        let cacheable = req.key.is_some() || req.action.is_none();
+        let session_read = req.action.as_deref() == Some("session_read");
+        let cacheable = !session_read && (req.key.is_some() || req.action.is_none());
         let code = match req.action.as_deref() {
-            Some(
-                "rematch" | "session_act" | "session_claim" | "session_read" | "post_game_record",
-            ) => None,
+            Some("rematch" | "session_act" | "session_claim" | "post_game_record") => None,
             _ => req.key.map(|k| k.code).or(req.code),
         };
-        if let Some(id) = &code {
+        if !session_read && let Some(id) = &code {
             if self.rooms.lock().await.get(id).is_some_and(|r| !r.ended()) {
                 return Ok(None);
             }
@@ -73,9 +72,16 @@ impl Server {
                 return Ok(Some(owner.clone()));
             }
         }
+        // A lobby session read proves receipt of the key too. Keep all
+        // other session presence and proposals at the front.
+        let query = if session_read {
+            "select * from game.route((select match_id from session_hub.sessions where match_id=$1 and phase='waiting'))"
+        } else {
+            "select * from game.route($1)"
+        };
         let row = store
             .db
-            .query_one(&store.records.sql("select * from game.route($1)"), &[&code])
+            .query_one(&store.records.sql(query), &[&code])
             .await
             .map_err(|_| FULL)?;
         let machine = row
@@ -219,6 +225,7 @@ fn setting(key: &str, default: usize) -> std::io::Result<usize> {
 #[derive(Default)]
 pub(super) struct Delivery {
     pub replay: Option<String>,
+    pub finished: bool,
     pub reserved: Option<String>,
 }
 
@@ -243,8 +250,7 @@ pub(super) fn forward(headers: &hyper::HeaderMap, machine: String) -> Result<Str
     Ok(format!("instance={machine}{state}"))
 }
 
-// Fly starts the target on demand. Return to the dispatcher if it fails,
-// within the released client's five-second request deadline.
+// Fly may deliver this even after the client or fallback gives up.
 fn wake(machine: &str, ticket: &str) -> String {
     format!("instance={machine};state=room-{ticket};timeout=3s;fallback=force_self")
 }
@@ -278,6 +284,84 @@ impl Server {
         ok.then_some(()).ok_or(Status::TOO_EARLY)
     }
 
+    // The first valid use of a key closes the retry window durably.
+    pub(super) async fn confirm(&self, id: &str, room: &mut Room, seat: usize) -> Result<()> {
+        if room.meta.pending[seat].is_some() {
+            let mut next = room.clone();
+            next.meta.pending[seat] = None;
+            self.persist(id, Some(room), &next, self.now()).await?;
+            *room = next;
+        }
+        Ok(())
+    }
+
+    // The released client has no request ID. Only an unused seat belonging
+    // to this verified account can be recovered. Store no plaintext keys.
+    pub(super) async fn recover_create(
+        &self,
+        rooms: &mut HashMap<String, Room>,
+        account: &str,
+        request: [u8; 32],
+    ) -> Result<Option<Vec<u8>>> {
+        let Some((id, room)) = rooms.iter_mut().find(|(id, r)| {
+            r.state.is_none()
+                && r.meta.invite.as_ref() == Some(*id)
+                && r.meta.members[1].is_none()
+                && r.meta.pending[0].is_some()
+                && r.meta.members[0].as_ref().and_then(|m| m.owner.as_deref()) == Some(account)
+        }) else {
+            return Ok(None);
+        };
+        let _turn = room
+            .turn
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| Status::TOO_EARLY)?;
+        if room.meta.pending[0] == Some(request) && !room.expired(self.now()) {
+            return self.reissue(id, room, 0, account).await.map(Some);
+        }
+        // A changed deck or setup replaces the unclaimed invitation. Release
+        // its session claim before admitting the replacement.
+        let id = id.clone();
+        self.store
+            .as_ref()
+            .ok_or(FULL)?
+            .checkpoint(&[], std::slice::from_ref(&id), self.now())
+            .await
+            .map_err(|_| FULL)?;
+        rooms.remove(&id);
+        Ok(None)
+    }
+
+    pub(super) async fn reissue(
+        &self,
+        id: &str,
+        room: &mut Room,
+        seat: usize,
+        account: &str,
+    ) -> Result<Vec<u8>> {
+        let mut next = room.clone();
+        let member = next.meta.members[seat].as_mut().ok_or(Status::CONFLICT)?;
+        if member.owner.as_deref() != Some(account)
+            || next.meta.pending[seat].is_none()
+            || next.state.is_some()
+            || next.expired(self.now())
+        {
+            return Err(Status::CONFLICT);
+        }
+        let token = token()?;
+        next.meta.members[seat].as_mut().unwrap().digest = digest(&token);
+        self.persist(id, Some(room), &next, self.now()).await?;
+        *room = next;
+        json(&Admission {
+            key: Key {
+                code: id.to_owned(),
+                token,
+            },
+            seat,
+        })
+    }
+
     /// Called under the rooms lock, only for a new room. A rematch's
     /// second player must find the same helper even if space opened here.
     pub(super) async fn place(
@@ -286,6 +370,7 @@ impl Server {
         person: Option<&str>,
         program: bool,
         pair: Option<&str>,
+        creating: bool,
         delivery: &mut Delivery,
     ) -> Result<()> {
         let now = self.now();
@@ -315,42 +400,43 @@ impl Server {
         let Some(person) = person else {
             return (free > 0 && !self.hosted).then_some(()).ok_or(FULL);
         };
-        let local = free.min(release.share.saturating_sub(n));
-        if program || (local > 0 && pair.is_none()) {
-            return self.line.lock().map_err(|_| FULL)?.offer(
-                person,
-                now,
-                if program { free } else { local },
-            );
-        }
-        // Never reserve ahead of the waiting line. A zero cap still
-        // finds a partner's existing rematch, which needs no new room.
-        let next = self.line.lock().map_err(|_| FULL)?.next(person, now);
-        let cap = if next { self.max_rooms as i32 } else { 0 };
+        let local = if program {
+            free
+        } else {
+            free.min(release.share.saturating_sub(n))
+        };
+        let ahead = self.line.lock().map_err(|_| FULL)?.ahead(person, now);
+        let cap = if program { 0 } else { self.max_rooms as i32 };
         let key = token()?;
         let store = self.store.as_ref().ok_or(FULL)?;
         let target: Option<String> = store
             .db
             .query_one(
-                &store.records.sql("select game.reserve($1,$2,$3,$4,$5)"),
-                &[&key, &person, &pair, &cap, &(local > 0)],
+                &store
+                    .records
+                    .sql("select game.reserve($1,$2,$3,$4,$5,$6,$7)"),
+                &[
+                    &key,
+                    &person,
+                    &pair,
+                    &cap,
+                    &(local as i32),
+                    &(ahead as i32),
+                    &creating,
+                ],
             )
             .await
             .map_err(|_| FULL)?
             .get(0);
+        // reserve counted all vacancies under lock. A successful reservation
+        // (including an existing pairing) removes this person from the line.
+        self.line.lock().map_err(|_| FULL)?.offer(
+            person,
+            now,
+            if target.is_some() { usize::MAX } else { 0 },
+        )?;
         if target.as_deref() == Some("local") {
-            return self
-                .line
-                .lock()
-                .map_err(|_| FULL)?
-                .offer(person, now, local);
-        }
-        if next || target.is_none() {
-            self.line.lock().map_err(|_| FULL)?.offer(
-                person,
-                now,
-                usize::from(target.is_some()),
-            )?;
+            return Ok(());
         }
         let machine = target.filter(|s| valid_machine(s)).ok_or(FULL)?;
         delivery.replay = Some(wake(&machine, &key));

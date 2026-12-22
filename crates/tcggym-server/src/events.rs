@@ -110,7 +110,7 @@ async fn subscribe(client: &reqwest::Client, url: &str, key: &Key) -> Option<(So
     {
         return None;
     }
-    super::affinity::remember(headers, endpoint, &key.code);
+    let owner = headers.clone();
     let config = WebSocketConfig::default()
         .read_buffer_size(1024)
         .write_buffer_size(0)
@@ -129,6 +129,7 @@ async fn subscribe(client: &reqwest::Client, url: &str, key: &Key) -> Option<(So
         .await
         .ok()?;
     let first = receive(&mut stream).await?;
+    super::affinity::remember(&owner, endpoint, &key.code);
     Some((stream, first))
 }
 
@@ -201,6 +202,12 @@ async fn listen(
         } else {
             None
         };
+        if update
+            .as_ref()
+            .is_none_or(|u| u.position.as_ref().is_some_and(Position::finished))
+        {
+            super::affinity::forget(url.trim_end_matches("/events"), &key.code);
+        }
         let _ = reply.send(update);
     }
 }

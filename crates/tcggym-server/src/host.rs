@@ -329,6 +329,8 @@ struct SavedMessage {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Meta {
+    #[serde(default, skip_serializing_if = "no_pending")]
+    pending: [Option<[u8; 32]>; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     program_deck: Option<Deck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -372,6 +374,10 @@ struct Meta {
     timeout: Option<Timeout>,
 }
 
+fn no_pending(pending: &[Option<[u8; 32]>; 2]) -> bool {
+    pending == &[None, None]
+}
+
 impl Meta {
     fn match_game(&self, base: &Arc<Game>) -> Result<Arc<Game>> {
         let decks = self.members.each_ref().map(|m| m.as_ref().map(|m| &m.deck));
@@ -409,6 +415,7 @@ impl Room {
         now: u64,
     ) -> Result<Self> {
         let meta = Meta {
+            pending: Default::default(),
             rewind: false,
             rewind_limit: Some(0),
             session_id: None,
@@ -792,6 +799,7 @@ impl Room {
             let missed = usize::from(self.meta.ready[0]);
             self.meta.invite = Some(code()?);
             self.meta.members[missed] = None;
+            self.meta.pending[missed] = None;
             // A rotated code still reserves the program seat, but never
             // re-advertises an admitted request or a previous person's ID.
             if missed == 0 {
@@ -2068,6 +2076,18 @@ impl Server {
                 .archive(self, request, &owner)
                 .await;
         }
+        let retry = if self.release.is_some()
+            && owner.is_some()
+            && matches!(
+                request,
+                Request::Enter { code: None, .. }
+                    | Request::SessionEnter { code: None, .. }
+                    | Request::Rematch { .. }
+            ) {
+            Some(digest(json(&request)?))
+        } else {
+            None
+        };
         let (request, joining) = match request {
             Request::EditSession {
                 key,
@@ -2431,6 +2451,15 @@ impl Server {
                     return Err(Status::CONFLICT);
                 }
                 let id = old.meta.rematch_code.clone();
+                if let Some(account) = owner.as_deref()
+                    && rooms
+                        .get(&id)
+                        .is_some_and(|r| r.meta.pending[seat].is_some())
+                {
+                    return self
+                        .reissue(&id, rooms.get_mut(&id).unwrap(), seat, account)
+                        .await;
+                }
                 let room = match rooms.get(&id) {
                     Some(room)
                         if room.meta.manifest == old.meta.manifest
@@ -2469,6 +2498,8 @@ impl Server {
                     .filter(|r| (self.release.is_some() && r.ended()) || !r.expired(now))
                     .ok_or(Status::NOT_FOUND)?;
                 let viewer = room.seat(key)?;
+                self.confirm(&id, room, viewer).await?;
+                delivery.finished = room.ended();
                 if matches!(other, Request::RewindAct { .. })
                     && room.meta.members[viewer].as_ref().unwrap().owner != owner
                 {
@@ -2544,6 +2575,7 @@ impl Server {
                 if body.len() > RESPONSE_LIMIT {
                     return Err(FULL);
                 }
+                delivery.finished = next.ended();
                 // Publish only after the commit. The turn keeps this room
                 // unchanged meanwhile, while other rooms read and commit.
                 if !read {
@@ -2562,19 +2594,6 @@ impl Server {
                 return Ok(body);
             }
         };
-        if !rooms.contains_key(&id) {
-            if self.hosted {
-                limits::open_rooms(&rooms, &member, now)?;
-            }
-            self.place(
-                &rooms,
-                member.owner.as_deref(),
-                room.meta.program_seat.is_some(),
-                rematch.then_some(id.as_str()),
-                delivery,
-            )
-            .await?;
-        }
         if let Some((name, timer, program_deck)) = joining {
             if let Some(deck) = program_deck {
                 record::match_game(
@@ -2612,6 +2631,31 @@ impl Server {
         let token = token()?;
         member.digest = digest(&token);
         room.join(seat, member, now)?;
+        let member = room.meta.members[seat].as_ref().unwrap();
+        if !rematch
+            && let (Some(hash), Some(account)) = (retry, member.owner.as_deref())
+            && let Some(body) = self.recover_create(&mut rooms, account, hash).await?
+        {
+            return Ok(body);
+        }
+        if !rooms.contains_key(&id) {
+            if self.hosted {
+                limits::open_rooms(&rooms, member, now)?;
+            }
+            self.place(
+                &rooms,
+                member.owner.as_deref(),
+                room.meta.program_seat.is_some(),
+                rematch.then_some(id.as_str()),
+                !rematch,
+                delivery,
+            )
+            .await?;
+        }
+        if !rematch {
+            room.meta.pending = Default::default();
+        }
+        room.meta.pending[seat] = retry;
         if target.is_some() {
             room.meta.target = target;
         }
@@ -2627,7 +2671,7 @@ impl Server {
     async fn receive(
         &self,
         req: hyper::Request<Incoming>,
-        target: &mut Option<String>,
+        route: &mut rollout::Delivery,
     ) -> Result<Vec<u8>> {
         if self.hosted && req.method() == hyper::Method::GET && req.uri() == "/healthz" {
             if self
@@ -2690,7 +2734,7 @@ impl Server {
                 .destination(&bytes, head.headers.contains_key("fly-replay-src"))
                 .await?
         {
-            *target = Some(rollout::forward(&head.headers, machine)?);
+            route.replay = Some(rollout::forward(&head.headers, machine)?);
             return Err(Status::TEMPORARY_REDIRECT);
         }
         let request = serde_json::from_slice(&bytes).map_err(|_| Status::BAD_REQUEST)?;
@@ -2700,16 +2744,13 @@ impl Server {
                 Request::Enter {
                     code: None,
                     program: None,
-                    has_program_seat: false,
                     ..
-                } | Request::SessionEnter {
-                    code: None,
-                    requested_program: None,
-                    ..
-                } | Request::SessionAct {
-                    change: SessionAction::Accept { .. },
-                    ..
-                } | Request::Rematch { .. }
+                } | Request::SessionEnter { code: None, .. }
+                    | Request::SessionAct {
+                        change: SessionAction::Accept { .. },
+                        ..
+                    }
+                    | Request::Rematch { .. }
             )
         {
             return Err(FULL);
@@ -2816,13 +2857,22 @@ impl Server {
             .is_some_and(|h| h == "1");
         if failed {
             let person = owner.as_deref().ok_or(Status::UNAUTHORIZED)?;
-            if let Some(store) = &self.store
-                && let Some(machine) = rollout::field(&head.headers, "fly-replay-failed", "instance")
-            {
-                let _ = store.db.query_one(
-                    &store.records.sql("select game.failed($1,$2)"),
-                    &[&machine, &person],
-                ).await;
+            let machine =
+                rollout::field(&head.headers, "fly-replay-failed", "instance").ok_or(FULL)?;
+            let key = rollout::field(&head.headers, "fly-replay-failed", "state")
+                .and_then(|s| s.strip_prefix("room-"));
+            let store = self.store.as_ref().ok_or(FULL)?;
+            let lost: bool = store
+                .db
+                .query_one(
+                    &store.records.sql("select game.failed($1,$2,$3)"),
+                    &[&machine, &person, &key],
+                )
+                .await
+                .map_err(|_| FULL)?
+                .get(0);
+            if !lost {
+                return Err(FULL);
             }
             self.line.lock().map_err(|_| FULL)?.offer(person, self.now(), 0)?;
             return Err(Status::TOO_EARLY);
@@ -2835,12 +2885,11 @@ impl Server {
         } else {
             None
         };
-        let rematch = matches!(request, Request::Rematch { .. });
-        let (result, replay) = tokio::spawn(async move {
+        let (result, delivery) = tokio::spawn(async move {
             let _permit = permit;
             let mut delivery = rollout::Delivery {
                 reserved: reservation.as_ref().map(|(_, _, room)| room.clone()),
-                replay: None,
+                ..Default::default()
             };
             let result = ORDERED_REVIEW
                 .scope(
@@ -2848,16 +2897,14 @@ impl Server {
                     server.handle_routed(request, owner, program, &mut delivery),
                 )
                 .await;
-            if let Some((key, account, _)) = reservation
-                && (result.is_err() || rematch)
-            {
+            if let Some((key, account, _)) = reservation {
                 let _ = server.ticket(&key, &account, None).await;
             }
-            (result, delivery.replay)
+            (result, delivery)
         })
         .await
         .map_err(|_| FULL)?;
-        *target = replay;
+        *route = delivery;
         let body = result?;
         if body.len() > RESPONSE_LIMIT {
             return Err(FULL);
@@ -2972,15 +3019,23 @@ impl Server {
                 let service = service_fn(|request| async {
                     // A commit finishes in its own task even if this reply
                     // times out, and a retry finds its receipt.
-                    let mut target = None;
-                    if request.method() == hyper::Method::GET && request.uri() == "/rooms/v2/events" {
-                        let response = tokio::time::timeout(REQUEST_TIME, server.websocket_upgrade(request)).await
-                            .unwrap_or_else(|_| Response::builder().status(FULL).body(Full::new(Bytes::new())).unwrap());
+                    let mut route = rollout::Delivery::default();
+                    if request.method() == hyper::Method::GET && request.uri() == "/rooms/v2/events"
+                    {
+                        let response =
+                            tokio::time::timeout(REQUEST_TIME, server.websocket_upgrade(request))
+                                .await
+                                .unwrap_or_else(|_| {
+                                    Response::builder()
+                                        .status(FULL)
+                                        .body(Full::new(Bytes::new()))
+                                        .unwrap()
+                                });
                         return Ok::<_, Infallible>(response);
                     }
                     let (status, body) = match tokio::time::timeout(
                         REQUEST_TIME,
-                        server.receive(request, &mut target),
+                        server.receive(request, &mut route),
                     )
                     .await
                     {
@@ -2988,7 +3043,7 @@ impl Server {
                         Ok(Err(status)) => (status, vec![]),
                         Err(_) => (FULL, vec![]),
                     };
-                    if let Some(machine) = target {
+                    if let Some(machine) = route.replay {
                         return Ok(Response::builder()
                             .status(Status::TEMPORARY_REDIRECT)
                             .header("fly-replay", machine)
@@ -3003,6 +3058,7 @@ impl Server {
                     }
                     let mut response = Response::builder();
                     if status.is_success()
+                        && !route.finished
                         && let Some(release) = &server.release
                     {
                         response = response.header(OWNER_HEADER, &release.machine);

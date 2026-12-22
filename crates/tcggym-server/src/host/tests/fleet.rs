@@ -1,0 +1,564 @@
+use super::*;
+use std::sync::atomic::AtomicBool;
+use tokio::sync::oneshot;
+
+struct Delayed {
+    dispatched: oneshot::Sender<()>,
+    wake: oneshot::Receiver<()>,
+    created: oneshot::Sender<Admission>,
+}
+
+#[derive(Default)]
+struct Proxy {
+    machines: Mutex<HashMap<String, String>>,
+    delay: Mutex<Option<Delayed>>,
+    streams: AtomicU64,
+    moves: AtomicU64,
+    hint: AtomicBool,
+    start_on_helper: AtomicBool,
+}
+
+impl Proxy {
+    async fn bind(self: &Arc<Self>) -> String {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let proxy = self.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let proxy = proxy.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(|req| proxy.route(req));
+                    let _ = http1::Builder::new()
+                        .serve_connection(TokioIo::new(socket), service)
+                        .with_upgrades()
+                        .await;
+                });
+            }
+        });
+        addr.to_string()
+    }
+
+    // Deliberately ignore preferences to exercise the released client's
+    // path too. Keep the original body and Authorization across every hop.
+    async fn route(
+        &self,
+        mut req: hyper::Request<Incoming>,
+    ) -> std::result::Result<Response<Full<Bytes>>, Infallible> {
+        let upgrade = req.method() == hyper::Method::GET;
+        let client_upgrade = hyper::upgrade::on(&mut req);
+        let (head, body) = req.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        let mut headers = head.headers;
+        let mut id = format!(
+            "{:014}",
+            if self.start_on_helper.load(Ordering::Relaxed) {
+                12
+            } else {
+                10
+            }
+        );
+        let (client, _) = connection("127.0.0.1:1").unwrap();
+        for _ in 0..4 {
+            let addr = self.machines.lock().unwrap()[&id].clone();
+            let res = client
+                .request(head.method.clone(), format!("http://{addr}{}", head.uri))
+                .headers(headers.clone())
+                .body(bytes.clone())
+                .send()
+                .await
+                .unwrap();
+            if let Some(replay) = res.headers().get("fly-replay") {
+                let replay = replay.to_str().unwrap();
+                let dest = rollout::field(res.headers(), "fly-replay", "instance").unwrap();
+                if !self.machines.lock().unwrap().contains_key(dest) {
+                    assert!(replay.contains("fallback=force_self"));
+                    headers.insert("fly-replay-failed", replay.parse().unwrap());
+                    continue;
+                }
+                if upgrade {
+                    self.streams.fetch_add(1, Ordering::Relaxed);
+                    self.hint.store(
+                        headers
+                            .get("fly-prefer-instance-id")
+                            .is_some_and(|h| h == dest),
+                        Ordering::Relaxed,
+                    );
+                } else if bytes.windows(6).any(|w| w == br#""play""#) {
+                    self.moves.fetch_add(1, Ordering::Relaxed);
+                }
+                let state = rollout::field(res.headers(), "fly-replay", "state").unwrap_or("");
+                headers.insert(
+                    "fly-replay-src",
+                    format!("instance={id};state={state}").parse().unwrap(),
+                );
+                let delayed = self.delay.lock().unwrap().take();
+                if let Some(delay) = delayed {
+                    let addr = self.machines.lock().unwrap()[dest].clone();
+                    // Fly can finish a cold replay after its caller disconnects.
+                    tokio::spawn(async move {
+                        delay.dispatched.send(()).unwrap();
+                        delay.wake.await.unwrap();
+                        let res = client
+                            .post(format!("http://{addr}{PATH}"))
+                            .headers(headers)
+                            .body(bytes)
+                            .send()
+                            .await
+                            .unwrap();
+                        assert_eq!(res.status(), Status::OK);
+                        let admission =
+                            serde_json::from_slice(&res.bytes().await.unwrap()).unwrap();
+                        assert!(delay.created.send(admission).is_ok());
+                    });
+                    return std::future::pending().await;
+                }
+                id = dest.to_owned();
+                continue;
+            }
+            let mut response = Response::builder().status(res.status());
+            *response.headers_mut().unwrap() = res.headers().clone();
+            if res.status() == Status::SWITCHING_PROTOCOLS {
+                tokio::spawn(async move {
+                    let mut incoming = TokioIo::new(client_upgrade.await.unwrap());
+                    let mut outgoing = res.upgrade().await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await;
+                });
+                return Ok(response.body(Full::new(Bytes::new())).unwrap());
+            }
+            return Ok(response
+                .body(Full::new(res.bytes().await.unwrap()))
+                .unwrap());
+        }
+        panic!("replay loop")
+    }
+}
+
+async fn open(slot: i32, sessions: bool) -> Server {
+    let mut s = Server::public_packs()
+        .unwrap()
+        .with_sessions(sessions)
+        .with_release(slot, format!("{slot:014}"))
+        .unwrap();
+    s.gate = Gate::Fixture(players());
+    s.release.as_mut().unwrap().share = 1;
+    open_postgres(s.limits(3, 64, 16)).await.unwrap()
+}
+
+pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, String>) {
+    sql("select game.prepare_release(i) from generate_series(10,13) i;
+        update game.deployments set machine=lpad(slot::text,14,'0'),
+        front=case when slot in (11,12) then 10 end,asleep=slot in (11,12) where slot>=10;
+        set role tcggym_referee; set tcggym.slot='10'; select game.pulse(); select game.destination(null);
+        reset role; select game.promote(2,10)").unwrap();
+    let proxy = Arc::new(Proxy::default());
+    let addr = proxy.bind().await;
+    let start = |slot, addr| {
+        proxy
+            .machines
+            .lock()
+            .unwrap()
+            .insert(format!("{slot:014}"), addr)
+    };
+    let front = open(10, false).await;
+    let (a, at) = listen(&front, 0).await;
+    start(10, a);
+    let game = &front
+        .catalogs
+        .iter()
+        .find(|c| !c.game.decks.is_empty())
+        .unwrap()
+        .game;
+    let deck = || {
+        Deck::Registered(
+            game.decks
+                .iter()
+                .find(|d| d.format.as_deref() == room_format(game))
+                .unwrap()
+                .id
+                .clone(),
+        )
+    };
+    let enter = |who, code| Seat::enter_deck(&addr, game, deck(), code, None, Some(who));
+    let host = enter("fixture-0", None).await.unwrap();
+    assert!(front.rooms.lock().await.contains_key(host.code()));
+    let recovered = enter("fixture-0", None).await.unwrap();
+    assert_eq!(recovered.code(), host.code());
+    assert!(host.status().await.is_err());
+    let host = recovered;
+    host.status().await.unwrap();
+    // No machine is listening. Fly returns this request to the front.
+    assert_eq!(enter("fixture-0", None).await.err().unwrap(), QUEUED);
+    assert_eq!(
+        sql("select retry_at>now() from game.deployments where slot=11").unwrap(),
+        "t"
+    );
+
+    // One original create survives cold start. Its first pulse cannot go
+    // back to sleep while the reservation is outstanding.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    start(12, listener.local_addr().unwrap().to_string());
+    let wake = async {
+        let start = Instant::now();
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "no reservation for waking helper"
+            );
+            if sql("select count(*) from game.reservations where slot=12").unwrap() == "1" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut helper = open(12, false).await;
+        helper.release.as_mut().unwrap().sleep = Duration::ZERO;
+        let task = tokio::spawn(helper.clone().listen(listener));
+        (helper, task)
+    };
+    let (created, (helper, task)) = tokio::join!(enter("fixture-0", None), wake);
+    let lost = created.unwrap();
+    let seat = enter("fixture-0", None).await.unwrap();
+    assert_eq!(lost.code(), seat.code());
+    assert!(lost.status().await.is_err());
+    assert!(helper.rooms.lock().await.contains_key(seat.code()));
+    let _late = enter("fixture-1", Some(seat.code().into())).await.unwrap();
+    seat.ready(seat.status().await.unwrap().generation)
+        .await
+        .unwrap();
+    // A missed confirmation rotates the invitation away from the room ID.
+    helper
+        .rooms
+        .lock()
+        .await
+        .get_mut(seat.code())
+        .unwrap()
+        .meta
+        .ready_until = Some(0);
+    helper.tick().await.unwrap();
+    let invite = seat.status().await.unwrap().invite.unwrap();
+    assert_ne!(invite, seat.code());
+    let peer = enter("fixture-1", Some(invite)).await.unwrap();
+    assert_eq!(peer.code(), seat.code());
+    let g = seat.status().await.unwrap().generation;
+    seat.ready(g).await.unwrap();
+    peer.ready(g).await.unwrap();
+    let update = seat.events().wait().await.unwrap();
+    assert!(update.position.is_some());
+    assert_eq!(proxy.streams.load(Ordering::Relaxed), 1);
+    assert!(proxy.hint.load(Ordering::Relaxed));
+    let p = seat.read().await.unwrap().unwrap();
+    let actor = if p.observation.view.decision_maker == Some(0) {
+        &seat
+    } else {
+        &peer
+    };
+    let p = actor.read().await.unwrap().unwrap();
+    actor
+        .choose(p.revision, p.observation.view.legal_choices[0])
+        .await
+        .unwrap();
+    assert_eq!(proxy.moves.load(Ordering::Relaxed), 1);
+    let before = wire(&seat).await;
+
+    // The helper can serve a seat even with no front door.
+    at.abort();
+    let _ = at.await;
+    let direct = seat.endpoint.clone();
+    let helper_addr = proxy.machines.lock().unwrap()[&format!("{:014}", 12)].clone();
+    let mut seat = seat;
+    seat.endpoint = format!("http://{helper_addr}{PATH}");
+    assert_eq!(before, wire(&seat).await);
+    seat.endpoint = direct;
+    let (a, at) = listen(&front, 0).await;
+    start(10, a);
+
+    // Lose the helper, including its connections. The same slot replays
+    // its own log. A second writer cannot acquire that slot.
+    assert!(sql("select game.promote(10,13)").is_err());
+    task.abort();
+    let _ = task.await;
+    drop(helper);
+    tokio::task::yield_now().await;
+    let helper = open(12, false).await;
+    let (h, ht) = listen(&helper, 0).await;
+    start(12, h);
+    assert_eq!(before, wire(&seat).await);
+    let third = enter("fixture-0", None).await.unwrap();
+    third.status().await.unwrap();
+    assert!(
+        enter("fixture-0", None)
+            .await
+            .err()
+            .unwrap()
+            .contains("Too many")
+    );
+    sql("select game.hold(10,true)").unwrap();
+    assert_eq!(enter("fixture-1", None).await.err().unwrap(), QUEUED);
+    assert_eq!(before, wire(&seat).await);
+    third.leave_lobby().await.unwrap();
+    host.leave_lobby().await.unwrap();
+    assert_eq!(enter("fixture-1", None).await.err().unwrap(), QUEUED);
+    sql("update game.deployments set hold_until=now()-interval '1 second' where slot=10 or front=10").unwrap();
+    enter("fixture-1", None)
+        .await
+        .unwrap()
+        .leave_lobby()
+        .await
+        .unwrap();
+    sql("select game.hold(10,true)").unwrap();
+    let candidate = open(13, false).await;
+    candidate.pulse().await.unwrap();
+    sql("select game.promote(10,13); update game.deployments set draining_since=now()-interval '2 minutes' where slot=10 or front=10").unwrap();
+    assert_eq!(
+        sql("select count(*) from game.deployments where hold_until is not null").unwrap(),
+        "0"
+    );
+    assert!(!front.pulse().await.unwrap());
+    assert_eq!(
+        sql("select phase from game.deployments where slot=12").unwrap(),
+        "draining"
+    );
+    assert_eq!(before, wire(&seat).await);
+    sql("select game.promote(13,10)").unwrap();
+    assert_eq!(
+        sql("select phase from game.deployments where slot=12").unwrap(),
+        "helper"
+    );
+    seat.concede(seat.read().await.unwrap().unwrap().revision)
+        .await
+        .unwrap();
+    // The front cached this game before it finished.
+    assert!(peer.read().await.unwrap().unwrap().finished());
+    let hint = |s: &Seat| {
+        affinity::prefer(s.client.post(&s.endpoint), &s.endpoint, s.code())
+            .build()
+            .unwrap()
+            .headers()
+            .contains_key("fly-prefer-instance-id")
+    };
+    assert!(!hint(&seat));
+    assert!(!hint(&peer));
+    peer.status().await.unwrap();
+    assert!(!hint(&peer));
+    let keep = enter("fixture-2", None).await.unwrap();
+    assert!(!helper.pulse().await.unwrap());
+    let lost = seat.rematch(Some("fixture-0")).await.unwrap();
+    assert!(seat.rematch(Some("fixture-1")).await.is_err());
+    let a = seat.rematch(Some("fixture-0")).await.unwrap();
+    assert_eq!(lost.code(), a.code());
+    assert!(hint(&keep));
+    keep.leave_lobby().await.unwrap();
+    assert!(!hint(&keep));
+    let lost = peer.rematch(Some("fixture-1")).await.unwrap();
+    let b = peer.rematch(Some("fixture-1")).await.unwrap();
+    assert_eq!(lost.code(), b.code());
+    assert_eq!(a.code(), b.code());
+    assert!(helper.rooms.lock().await.contains_key(a.code()));
+    a.leave_lobby().await.unwrap();
+
+    // A request can land on the very helper that will ultimately own it.
+    proxy.start_on_helper.store(true, Ordering::Relaxed);
+    let occupied = enter("fixture-0", None).await.unwrap();
+    let bounced = enter("fixture-1", None).await.unwrap();
+    assert!(helper.rooms.lock().await.contains_key(bounced.code()));
+    bounced.leave_lobby().await.unwrap();
+    let program = Seat::enter_room(
+        &addr,
+        game,
+        deck(),
+        None,
+        None,
+        Some("fixture-2"),
+        RoomOptions {
+            has_program_seat: true,
+            requested_program: Some("sample-4".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(front.rooms.lock().await.contains_key(program.code()));
+    assert_eq!(
+        Seat::program_invites(&addr, "fixture-3")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    occupied.leave_lobby().await.unwrap();
+    proxy.start_on_helper.store(false, Ordering::Relaxed);
+    // An absent head holds one vacancy, not a whole helper. A made-up
+    // replay failure cannot enter the line or cool an unrelated machine.
+    program.status().await.unwrap();
+    let (client, url) = connection(&addr).unwrap();
+    let bad = client
+        .post(url)
+        .bearer_auth("fixture-0")
+        .header("Content-Type", "application/json")
+        .header("fly-replay-failed", "instance=00000000000012")
+        .body(
+            serde_json::to_vec(&Request::Rematch {
+                key: seat.admission.key.clone(),
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), FULL);
+    assert_eq!(front.line.lock().unwrap().ahead("nobody", front.now()), 0);
+    sql("select game.hold(10,true)").unwrap();
+    assert_eq!(enter("fixture-2", None).await.err().unwrap(), QUEUED);
+    assert_eq!(enter("fixture-1", None).await.err().unwrap(), QUEUED);
+    sql("select game.hold(10,false)").unwrap();
+    helper.pulse().await.unwrap();
+    let second = enter("fixture-1", None).await.unwrap();
+    assert!(helper.rooms.lock().await.contains_key(second.code()));
+    second.leave_lobby().await.unwrap();
+    enter("fixture-2", None)
+        .await
+        .unwrap()
+        .leave_lobby()
+        .await
+        .unwrap();
+
+    // Fill two helpers between pulses. Confirm each key before requesting
+    // another lobby from that account.
+    let low = open(11, false).await;
+    let (l, lt) = listen(&low, 0).await;
+    start(11, l);
+    assert!(!low.pulse().await.unwrap());
+    assert!(!helper.pulse().await.unwrap());
+    let mut lobbies = Vec::new();
+    for who in ["fixture-0", "fixture-1"] {
+        for _ in 0..3 {
+            let lobby = enter(who, None).await.unwrap();
+            lobby.status().await.unwrap();
+            lobbies.push(lobby);
+        }
+    }
+    for (i, lobby) in lobbies.iter().enumerate() {
+        let expected = if i < 3 { &low } else { &helper };
+        assert!(expected.rooms.lock().await.contains_key(lobby.code()));
+    }
+    assert_eq!(enter("fixture-2", None).await.err().unwrap(), QUEUED);
+    for lobby in lobbies {
+        lobby.leave_lobby().await.unwrap();
+    }
+    lt.abort();
+    let _ = lt.await;
+    drop(low);
+    sql("update game.deployments set accepting=false,asleep=true,retry_at=now()+interval '55 seconds' where slot=11").unwrap();
+
+    // Enable the shared session directory for a fresh pair of writers.
+    let game = game.clone();
+    at.abort();
+    ht.abort();
+    let _ = tokio::join!(at, ht);
+    drop((front, helper, candidate));
+    tokio::task::yield_now().await;
+    let front = open(10, true).await;
+    let helper = open(12, true).await;
+    let (a, _at) = listen(&front, 0).await;
+    let (h, _ht) = listen(&helper, 0).await;
+    start(10, a);
+    start(12, h);
+    helper.pulse().await.unwrap();
+    let deck = || {
+        Deck::Registered(
+            game.decks
+                .iter()
+                .find(|d| d.format.as_deref() == room_format(&game))
+                .unwrap()
+                .id
+                .clone(),
+        )
+    };
+    let session = |who, code| Seat::enter_session(&addr, &game, deck(), code, None, Some(who));
+    // Cancel the HTTP call before the proxy delivers it to the helper.
+    let (dispatched, started) = oneshot::channel();
+    let (wake, asleep) = oneshot::channel();
+    let (created, result) = oneshot::channel();
+    *proxy.delay.lock().unwrap() = Some(Delayed {
+        dispatched,
+        wake: asleep,
+        created,
+    });
+    tokio::select! {
+        _=session("fixture-0",None)=>panic!("caller returned before commit"),
+        sent=started=>sent.unwrap(),
+    }
+    wake.send(()).unwrap();
+    let orphan = result.await.unwrap().key.code;
+    assert!(helper.rooms.lock().await.contains_key(&orphan));
+    let other = session("fixture-1", None).await.unwrap();
+    assert_ne!(other.code(), orphan);
+    other.leave_lobby().await.unwrap();
+    let recovered = session("fixture-0", None).await.unwrap();
+    assert_eq!(recovered.code(), orphan);
+    let s = Seat::enter_session(
+        &addr,
+        &game,
+        deck(),
+        None,
+        Some("New_name".into()),
+        Some("fixture-0"),
+    )
+    .await
+    .unwrap();
+    assert_ne!(s.code(), orphan);
+    assert_eq!(sql("select count(*) from game.matches where slot=12 and session_id is not null and abandoned_at is null").unwrap(),"1");
+    s.session_read(&addr).await.unwrap();
+    assert!(
+        session("fixture-0", None)
+            .await
+            .err()
+            .unwrap()
+            .contains("open session")
+    );
+    let t = session("fixture-1", Some(s.code().into())).await.unwrap();
+    assert!(helper.rooms.lock().await.contains_key(s.code()));
+    let g = s.status().await.unwrap().generation;
+    s.ready(g).await.unwrap();
+    t.ready(g).await.unwrap();
+    s.concede(0).await.unwrap();
+    let setup = s.session_read(&addr).await.unwrap().setup;
+    s.session_act(
+        &addr,
+        SessionAction::Offer {
+            setup: setup.clone(),
+            deck: deck(),
+            program_deck: None,
+            share_record: false,
+        },
+        Some("fixture-0"),
+    )
+    .await
+    .unwrap();
+    let offer = t.session_read(&addr).await.unwrap().offer.unwrap();
+    t.session_act(
+        &addr,
+        SessionAction::Accept {
+            offer: offer.id,
+            deck: deck(),
+        },
+        Some("fixture-1"),
+    )
+    .await
+    .unwrap();
+    let next = s.session_read(&addr).await.unwrap().next.unwrap();
+    let s = s
+        .session_next(&addr, &next, setup.manifest, Some("fixture-0"))
+        .await
+        .unwrap();
+    assert!(s.status().await.unwrap().started);
+    assert!(helper.rooms.lock().await.contains_key(&next));
+    s.concede(0).await.unwrap();
+    let mut idle = helper.clone();
+    idle.release.as_mut().unwrap().sleep = Duration::ZERO;
+    assert!(idle.pulse().await.unwrap());
+    assert_eq!(
+        sql("select asleep and not accepting from game.deployments where slot=12").unwrap(),
+        "t"
+    );
+    assert_eq!(sql("select count(*) from game.summaries where match_id in (select id from game.matches where slot=12)").unwrap(),"3");
+}

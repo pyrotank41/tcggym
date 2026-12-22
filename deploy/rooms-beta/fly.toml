@@ -18,7 +18,11 @@ primary_region = "ord"
   TCGGYM_ROOM_PACKS = "/srv/rules/beta"
   # Only rooms in beta formats (stable formats stay on tcggym-rooms).
   TCGGYM_ROOM_FORMATS = "beta"
-  TCGGYM_MAX_ROOMS = "200"
+  # rollout.sh creates the front and this many stopped helpers.
+  TCGGYM_HELPERS = "0"
+  TCGGYM_FRONT_ROOMS = "130"
+  TCGGYM_HELPER_IDLE_SECONDS = "600"
+  TCGGYM_MAX_ROOMS = "130"
   TCGGYM_MAX_CONNECTIONS = "256"
   # A shared CPU may be busy 6.25% of the time and saves up the rest (500 seconds at most).
   # New games wait in the queue before the games in progress would use up what is saved.
@@ -47,4 +51,4 @@ primary_region = "ord"
 
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "1024mb"
+  memory = "256mb"

@@ -91,17 +91,23 @@ impl Server {
             return forbidden();
         }
         let code = code.to_owned();
-        let response = match server::create_response_with_body(&request, || Full::new(Bytes::new()))
+        let mut response = match server::create_response_with_body(&request, || Full::new(Bytes::new()))
         {
             Ok(r) => r,
             Err(_) => return forbidden(),
         };
         let envelope = serde_json::to_vec(&serde_json::json!({ "code": code })).unwrap();
-        match self.destination(&envelope).await {
+        match self
+            .destination(&envelope, request.headers().contains_key("fly-replay-src"))
+            .await
+        {
             Ok(Some(machine)) => {
+                let Ok(replay) = rollout::forward(request.headers(), machine) else {
+                    return forbidden();
+                };
                 return Response::builder()
                     .status(Status::TEMPORARY_REDIRECT)
-                    .header("fly-replay", format!("instance={machine}"))
+                    .header("fly-replay", replay)
                     .header("Cache-Control", "no-store")
                     .body(Full::new(Bytes::new()))
                     .unwrap();
@@ -113,6 +119,11 @@ impl Server {
                     .unwrap();
             }
             Ok(None) => {}
+        }
+        if let Some(release) = &self.release {
+            response
+                .headers_mut()
+                .insert(OWNER_HEADER, release.machine.parse().unwrap());
         }
         let Ok(stream_permit) = self.push_slots.clone().try_acquire_owned() else {
             return Response::builder()
@@ -160,11 +171,15 @@ impl Server {
             return None;
         }
         let (mut changes, _place) = {
-            let rooms = self.rooms.lock().await;
+            let mut rooms = self.rooms.lock().await;
             let room = rooms
-                .get(&key.code)
+                .get_mut(&key.code)
                 .filter(|room| !room.ended() && !room.expired(self.now()))?;
             let seat = room.seat(&key).ok()?;
+            if room.meta.pending[seat].is_some() {
+                let _turn = room.turn.clone().try_lock_owned().ok()?;
+                self.confirm(&key.code, room, seat).await.ok()?;
+            }
             let place = room.listeners[seat].clone().try_acquire_owned().ok()?;
             (room.updates.subscribe(), place)
         };

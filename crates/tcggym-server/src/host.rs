@@ -333,6 +333,8 @@ struct SavedMessage {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Meta {
+    #[serde(default, skip_serializing_if = "no_pending")]
+    pending: [Option<[u8; 32]>; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     program_deck: Option<Deck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,6 +378,10 @@ struct Meta {
     timeout: Option<Timeout>,
 }
 
+fn no_pending(pending: &[Option<[u8; 32]>; 2]) -> bool {
+    pending == &[None, None]
+}
+
 impl Meta {
     fn match_game(&self, base: &Arc<Game>) -> Result<Arc<Game>> {
         let decks = self.members.each_ref().map(|m| m.as_ref().map(|m| &m.deck));
@@ -413,6 +419,7 @@ impl Room {
         now: u64,
     ) -> Result<Self> {
         let meta = Meta {
+            pending: Default::default(),
             rewind: false,
             rewind_limit: Some(0),
             session_id: None,
@@ -796,6 +803,7 @@ impl Room {
             let missed = usize::from(self.meta.ready[0]);
             self.meta.invite = Some(code()?);
             self.meta.members[missed] = None;
+            self.meta.pending[missed] = None;
             // A rotated code still reserves the program seat, but never
             // re-advertises an admitted request or a previous person's ID.
             if missed == 0 {
@@ -1925,6 +1933,22 @@ impl Server {
         owner: Option<String>,
         program_id: Option<String>,
     ) -> Result<Vec<u8>> {
+        self.handle_routed(
+            request,
+            owner,
+            program_id,
+            &mut rollout::Delivery::default(),
+        )
+        .await
+    }
+
+    async fn handle_routed(
+        &self,
+        request: Request,
+        owner: Option<String>,
+        program_id: Option<String>,
+        delivery: &mut rollout::Delivery,
+    ) -> Result<Vec<u8>> {
         if let Gate::Local { invite } = &self.gate {
             match &request {
                 Request::Enter {
@@ -2059,6 +2083,18 @@ impl Server {
                 .archive(self, request, &owner)
                 .await;
         }
+        let retry = if self.release.is_some()
+            && owner.is_some()
+            && matches!(
+                request,
+                Request::Enter { code: None, .. }
+                    | Request::SessionEnter { code: None, .. }
+                    | Request::Rematch { .. }
+            ) {
+            Some(digest(json(&request)?))
+        } else {
+            None
+        };
         let (request, joining) = match request {
             Request::EditSession {
                 key,
@@ -2118,17 +2154,20 @@ impl Server {
                 )
             }
             // A registered app can inspect installed versions before publishing.
-            Request::SessionCatalog { .. } => return self.session_request(request, owner, None).await,
+            Request::SessionCatalog { .. } => {
+                return self.session_request(request, owner, None, delivery).await;
+            }
             Request::SessionAct { .. }
             | Request::SessionRead { .. }
             | Request::SessionClaim { .. } => {
                 if program_id.is_some() {
                     return Err(Status::FORBIDDEN);
                 }
-                return self.session_request(request, owner, None).await;
+                return self.session_request(request, owner, None, delivery).await;
             }
             other => (other, None),
         };
+        let rematch = matches!(request, Request::Rematch { .. });
         let _turns = self.turns(&request).await?;
         let mut rooms = self.rooms.lock().await;
         let now = self.now();
@@ -2384,7 +2423,7 @@ impl Server {
                     }
                     (id.clone(), room.clone(), seat, member)
                 } else {
-                    let id = code()?;
+                    let id = delivery.reserved.clone().map_or_else(code, Ok)?;
                     if rooms.contains_key(&id) {
                         return Err(FULL);
                     }
@@ -2419,6 +2458,15 @@ impl Server {
                     return Err(Status::CONFLICT);
                 }
                 let id = old.meta.rematch_code.clone();
+                if let Some(account) = owner.as_deref()
+                    && rooms
+                        .get(&id)
+                        .is_some_and(|r| r.meta.pending[seat].is_some())
+                {
+                    return self
+                        .reissue(&id, rooms.get_mut(&id).unwrap(), seat, account)
+                        .await;
+                }
                 let room = match rooms.get(&id) {
                     Some(room)
                         if room.meta.manifest == old.meta.manifest
@@ -2452,9 +2500,13 @@ impl Server {
                 let id = key.code.clone();
                 let room = rooms
                     .get_mut(&id)
-                    .filter(|r| !r.expired(now))
+                    // A helper can sleep for days. For a finished game,
+                    // refresh_seats already checked the real finish time.
+                    .filter(|r| (self.release.is_some() && r.ended()) || !r.expired(now))
                     .ok_or(Status::NOT_FOUND)?;
                 let viewer = room.seat(key)?;
+                self.confirm(&id, room, viewer).await?;
+                delivery.finished = room.ended();
                 if matches!(other, Request::RewindAct { .. })
                     && room.meta.members[viewer].as_ref().unwrap().owner != owner
                 {
@@ -2530,6 +2582,7 @@ impl Server {
                 if body.len() > RESPONSE_LIMIT {
                     return Err(FULL);
                 }
+                delivery.finished = next.ended();
                 // Publish only after the commit. The turn keeps this room
                 // unchanged meanwhile, while other rooms read and commit.
                 if !read {
@@ -2548,32 +2601,6 @@ impl Server {
                 return Ok(body);
             }
         };
-        if !rooms.contains_key(&id) {
-            // Only waiting and unfinished rooms hold a slot. Finished rooms
-            // stay in memory briefly for replies; expired lobbies are
-            // already abandoned and are removed at the next tick.
-            let active = rooms
-                .values()
-                .filter(|r| !r.ended() && !r.expired(now))
-                .count();
-            let strained = self.strained.load(std::sync::atomic::Ordering::Relaxed);
-            let free = if self.hosted && (strained || capacity::pressure()) {
-                0
-            } else {
-                self.max_rooms.saturating_sub(active)
-            };
-            if self.hosted {
-                // Only a new room reaches this point, never a join.
-                limits::open_rooms(&rooms, &member, now)?;
-                self.line.lock().map_err(|_| FULL)?.offer(
-                    member.owner.as_deref().ok_or(Status::UNAUTHORIZED)?,
-                    now,
-                    free,
-                )?;
-            } else if free == 0 {
-                return Err(FULL);
-            }
-        }
         if let Some((name, timer, program_deck)) = joining {
             if let Some(deck) = program_deck {
                 record::match_game(
@@ -2611,6 +2638,31 @@ impl Server {
         let token = token()?;
         member.digest = digest(&token);
         room.join(seat, member, now)?;
+        let member = room.meta.members[seat].as_ref().unwrap();
+        if !rematch
+            && let (Some(hash), Some(account)) = (retry, member.owner.as_deref())
+            && let Some(body) = self.recover_create(&mut rooms, account, hash).await?
+        {
+            return Ok(body);
+        }
+        if !rooms.contains_key(&id) {
+            if self.hosted {
+                limits::open_rooms(&rooms, member, now)?;
+            }
+            self.place(
+                &rooms,
+                member.owner.as_deref(),
+                room.meta.program_seat.is_some(),
+                rematch.then_some(id.as_str()),
+                !rematch,
+                delivery,
+            )
+            .await?;
+        }
+        if !rematch {
+            room.meta.pending = Default::default();
+        }
+        room.meta.pending[seat] = retry;
         if target.is_some() {
             room.meta.target = target;
         }
@@ -2626,7 +2678,7 @@ impl Server {
     async fn receive(
         &self,
         req: hyper::Request<Incoming>,
-        target: &mut Option<String>,
+        route: &mut rollout::Delivery,
     ) -> Result<Vec<u8>> {
         if self.hosted && req.method() == hyper::Method::GET && req.uri() == "/healthz" {
             if self
@@ -2678,11 +2730,38 @@ impl Server {
                 return Err(Status::PAYLOAD_TOO_LARGE);
             }
         }
-        if let Some(machine) = self.destination(&bytes).await? {
-            *target = Some(machine);
+        let failed = head.headers.contains_key("fly-replay-failed");
+        let ticket = rollout::field(&head.headers, "fly-replay-src", "state")
+            .and_then(|v| v.strip_prefix("room-"))
+            .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            .filter(|_| self.release.as_ref().is_some_and(|r| r.helper));
+        if ticket.is_none()
+            && !failed
+            && let Some(machine) = self
+                .destination(&bytes, head.headers.contains_key("fly-replay-src"))
+                .await?
+        {
+            route.replay = Some(rollout::forward(&head.headers, machine)?);
             return Err(Status::TEMPORARY_REDIRECT);
         }
         let request = serde_json::from_slice(&bytes).map_err(|_| Status::BAD_REQUEST)?;
+        if (ticket.is_some() || failed)
+            && !matches!(
+                request,
+                Request::Enter {
+                    code: None,
+                    program: None,
+                    ..
+                } | Request::SessionEnter { code: None, .. }
+                    | Request::SessionAct {
+                        change: SessionAction::Accept { .. },
+                        ..
+                    }
+                    | Request::Rematch { .. }
+            )
+        {
+            return Err(FULL);
+        }
         // Reserve space for active seats. Do not queue more admissions or
         // replay reconstruction work behind a full set of pending writes.
         if self.hosted
@@ -2779,15 +2858,60 @@ impl Server {
             .clone()
             .try_acquire_owned()
             .map_err(|_| alerts::busy(alerts::Kind::Connections))?;
-        let ordered = head.headers.get(FINAL_ZONES_HEADER).is_some_and(|h| h == "1");
+        let ordered = head
+            .headers
+            .get(FINAL_ZONES_HEADER)
+            .is_some_and(|h| h == "1");
         let ack = head.headers.get(wire::HEADER).is_some_and(|h| h == "1");
-        let body = tokio::spawn(async move {
+        if failed {
+            let person = owner.as_deref().ok_or(Status::UNAUTHORIZED)?;
+            let machine =
+                rollout::field(&head.headers, "fly-replay-failed", "instance").ok_or(FULL)?;
+            let key = rollout::field(&head.headers, "fly-replay-failed", "state")
+                .and_then(|s| s.strip_prefix("room-"));
+            let store = self.store.as_ref().ok_or(FULL)?;
+            let lost: bool = store
+                .db
+                .query_one(
+                    &store.records.sql("select game.failed($1,$2,$3)"),
+                    &[&machine, &person, &key],
+                )
+                .await
+                .map_err(|_| FULL)?
+                .get(0);
+            if !lost {
+                return Err(FULL);
+            }
+            self.line.lock().map_err(|_| FULL)?.offer(person, self.now(), 0)?;
+            return Err(Status::TOO_EARLY);
+        }
+        let reservation = if let Some(key) = ticket {
+            let account = owner.clone().ok_or(Status::UNAUTHORIZED)?;
+            let room = code()?;
+            self.ticket(key, &account, Some(&room)).await?;
+            Some((key.to_owned(), account, room))
+        } else {
+            None
+        };
+        let (result, delivery) = tokio::spawn(async move {
             let _permit = permit;
-            let response = server.handle_as(request, owner, program);
-            ACK_ONLY.scope(ack, ORDERED_REVIEW.scope(ordered, response)).await
+            let mut delivery = rollout::Delivery {
+                reserved: reservation.as_ref().map(|(_, _, room)| room.clone()),
+                ..Default::default()
+            };
+            let response = server.handle_routed(request, owner, program, &mut delivery);
+            let result = ACK_ONLY
+                .scope(ack, ORDERED_REVIEW.scope(ordered, response))
+                .await;
+            if let Some((key, account, _)) = reservation {
+                let _ = server.ticket(&key, &account, None).await;
+            }
+            (result, delivery)
         })
         .await
-        .map_err(|_| FULL)??;
+        .map_err(|_| FULL)?;
+        *route = delivery;
+        let body = result?;
         if body.len() > RESPONSE_LIMIT {
             return Err(FULL);
         }
@@ -2817,7 +2941,19 @@ impl Server {
         self.push_shutdown.send_replace(false);
         let _push_shutdown = push::PushShutdownGuard(self.push_shutdown.clone());
         let slots = Arc::new(Semaphore::new(self.connections));
+        // Never accept the waking request until recovery and readiness
+        // are recorded, including clearing the helper's sleep flag.
         let mut last_pulse = None;
+        if self.release.is_some() {
+            if self
+                .pulse()
+                .await
+                .map_err(|_| std::io::Error::other("Release heartbeat failed."))?
+            {
+                return Ok(());
+            }
+            last_pulse = Some(Instant::now());
+        }
         let mut retiring: Option<Instant> = None;
         let mut report = Instant::now();
         let mut cpu = alerts::Cpu::default();
@@ -2848,7 +2984,7 @@ impl Server {
                         let _all = self.in_flight.acquire_many(self.connections as u32).await;
                         return Ok(());
                     }
-                    if self.sessions && sweep.elapsed()>=Duration::from_secs(10) {
+                    if self.sessions && !self.release.as_ref().is_some_and(|r|r.helper) && sweep.elapsed()>=Duration::from_secs(10) {
                         self.expire_sessions().await.map_err(|_| std::io::Error::other("Session expiry failed."))?;
                         sweep=Instant::now();
                     }
@@ -2889,15 +3025,23 @@ impl Server {
                 let service = service_fn(|request| async {
                     // A commit finishes in its own task even if this reply
                     // times out, and a retry finds its receipt.
-                    let mut target = None;
-                    if request.method() == hyper::Method::GET && request.uri() == "/rooms/v2/events" {
-                        let response = tokio::time::timeout(REQUEST_TIME, server.websocket_upgrade(request)).await
-                            .unwrap_or_else(|_| Response::builder().status(FULL).body(Full::new(Bytes::new())).unwrap());
+                    let mut route = rollout::Delivery::default();
+                    if request.method() == hyper::Method::GET && request.uri() == "/rooms/v2/events"
+                    {
+                        let response =
+                            tokio::time::timeout(REQUEST_TIME, server.websocket_upgrade(request))
+                                .await
+                                .unwrap_or_else(|_| {
+                                    Response::builder()
+                                        .status(FULL)
+                                        .body(Full::new(Bytes::new()))
+                                        .unwrap()
+                                });
                         return Ok::<_, Infallible>(response);
                     }
                     let (status, body) = match tokio::time::timeout(
                         REQUEST_TIME,
-                        server.receive(request, &mut target),
+                        server.receive(request, &mut route),
                     )
                     .await
                     {
@@ -2905,10 +3049,10 @@ impl Server {
                         Ok(Err(status)) => (status, vec![]),
                         Err(_) => (FULL, vec![]),
                     };
-                    if let Some(machine) = target {
+                    if let Some(machine) = route.replay {
                         return Ok(Response::builder()
                             .status(Status::TEMPORARY_REDIRECT)
-                            .header("fly-replay", format!("instance={machine}"))
+                            .header("fly-replay", machine)
                             .header("Cache-Control", "no-store")
                             .body(Full::new(Bytes::new()))
                             .unwrap());
@@ -2918,8 +3062,15 @@ impl Server {
                         counters.requests += 1;
                         counters.rejected += usize::from(!status.is_success());
                     }
+                    let mut response = Response::builder();
+                    if status.is_success()
+                        && !route.finished
+                        && let Some(release) = &server.release
+                    {
+                        response = response.header(OWNER_HEADER, &release.machine);
+                    }
                     Ok::<_, Infallible>(
-                        Response::builder()
+                        response
                             .status(status)
                             .header("Content-Type", "application/json")
                             .header("Cache-Control", "no-store")

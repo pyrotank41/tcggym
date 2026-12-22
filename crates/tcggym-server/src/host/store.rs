@@ -162,15 +162,18 @@ impl Server {
         )
         .await?;
         let mut lock = records.lock();
-        if let Some(release) = &self.release {
-            db.query_one(
-                &records.sql(
-                    "select set_config('tcggym.slot',slot::text,false) from game.deployments
-                where slot=$1 and machine=$2 and phase<>'retired'",
-                ),
-                &[&release.slot, &release.machine],
-            )
-            .await?;
+        if let Some(release) = &mut self.release {
+            // A retired helper can be auto-started by the proxy. Its
+            // first pulse exits cleanly before accepting any requests.
+            let identity = records.sql(
+                "select set_config('tcggym.slot',slot::text,false), front is not null
+                 from game.deployments where slot=$1 and machine=$2
+                 and (phase<>'retired' or front is not null)",
+            );
+            release.helper = db
+                .query_one(&identity, &[&release.slot, &release.machine])
+                .await?
+                .get(1);
             lock += 2 * release.slot;
         }
         let r = db

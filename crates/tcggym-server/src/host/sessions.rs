@@ -12,6 +12,8 @@ pub(super) fn write_error(e: Box<dyn std::error::Error + Send + Sync>) -> Status
         .and_then(|e| e.code())
         .map(|c| c.code())
     {
+        Some("P0429") => Status::TOO_MANY_REQUESTS,
+        Some("40001") => Status::TOO_EARLY,
         Some("P0423") => Status::LOCKED,
         Some("P0409") => Status::CONFLICT,
         _ => Status::INTERNAL_SERVER_ERROR,
@@ -236,6 +238,7 @@ impl Server {
             request,
             Some(account),
             Some((program, member.program.ok_or(Status::FORBIDDEN)?)),
+            &mut rollout::Delivery::default(),
         )
         .await
     }
@@ -275,7 +278,7 @@ impl Server {
                 .values()
                 .filter(|r| !r.ended() && !r.expired(now))
                 .count();
-            if self.hosted && capacity::pressure() || count >= self.max_rooms {
+            if self.vacancies(count) == 0 || self.release.as_ref().is_some_and(|r| r.helper) {
                 return Err(FULL);
             }
             code()?
@@ -378,6 +381,7 @@ impl Server {
         request: Request,
         owner: Option<String>,
         program: Option<(String, Program)>,
+        delivery: &mut rollout::Delivery,
     ) -> Result<Vec<u8>> {
         if !self.sessions {
             return Err(Status::BAD_REQUEST);
@@ -443,8 +447,15 @@ impl Server {
         let offer: Option<SessionOffer> = raw.clone().map(decode).transpose()?;
         let idle_ms: i64 = row.get("idle_ms");
         let expired = phase == "between" && idle_ms <= 0;
-        let present = program_id.is_some() || self.contact(&key.code, seat)?;
+        let present = delivery.reserved.is_some() || program_id.is_some() || self.contact(&key.code, seat)?;
         if matches!(request, Request::SessionRead { .. }) {
+            if phase == "waiting" && self.release.is_some() && key.code == current
+                && let Some(room) = self.rooms.lock().await.get_mut(&current)
+                && room.meta.pending[seat].is_some()
+            {
+                let _turn = room.turn.clone().try_lock_owned().map_err(|_| Status::CONFLICT)?;
+                self.confirm(&current, room, room.seat(key)?).await?;
+            }
             if expired {
                 self.expire_sessions().await?;
             }
@@ -647,26 +658,16 @@ impl Server {
                 let requested: Option<Deck> = requested.map(decode).transpose()?;
                 let mut rooms = self.rooms.lock().await;
                 let now = self.now();
-                let active = rooms
-                    .values()
-                    .filter(|r| !r.ended() && !r.expired(now))
-                    .count();
-                let free = if self.hosted && capacity::pressure() {
-                    0
+                // The front checked both players were present before
+                // reserving a helper. The offer itself is consumed in SQL.
+                let account = if program.is_some() {
+                    players[0].as_deref()
                 } else {
-                    self.max_rooms.saturating_sub(active)
+                    owner.as_deref()
                 };
-                self.line.lock().map_err(|_| FULL)?.offer(
-                    if program.is_some() {
-                        players[0].as_deref()
-                    } else {
-                        owner.as_deref()
-                    }
-                    .ok_or(Status::UNAUTHORIZED)?,
-                    now,
-                    free,
-                )?;
-                let next = code()?;
+                self.place(&rooms, account, program.is_some(), None, false, delivery)
+                    .await?;
+                let next = delivery.reserved.clone().map_or_else(code, Ok)?;
                 if rooms.contains_key(&next) {
                     return Err(FULL);
                 }

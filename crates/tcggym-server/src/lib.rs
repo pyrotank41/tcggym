@@ -7,6 +7,7 @@ use std::{
 };
 use tcggym_engine::{Choice, Game, Observation, Rng};
 
+mod affinity;
 pub mod download;
 mod session;
 pub use session::*;
@@ -26,6 +27,7 @@ pub const HOSTED_ADDRESS: &str = "https://tcggym-rooms.fly.dev";
 /// Rooms in a beta (test) format of the beta rules run on their own referee. Stable formats always use
 /// [`HOSTED_ADDRESS`], even for a player with beta rules turned on.
 pub const BETA_ADDRESS: &str = "https://tcggym-rooms-beta.fly.dev";
+const OWNER_HEADER: &str = "x-tcggym-owner";
 const PATH: &str = "/rooms/v2";
 const PROTOCOL: u8 = 2;
 const FINAL_ZONES_HEADER: &str = "x-tcggym-final-zones";
@@ -1258,6 +1260,9 @@ impl Seat {
         {
             return Err(BAD.into());
         }
+        if pos.finished() {
+            affinity::forget(&self.endpoint, self.code());
+        }
         Ok(pos)
     }
 
@@ -1349,7 +1354,7 @@ impl Seat {
         } else {
             post
         };
-        match send(post, request).await {
+        match send(&self.endpoint, post, request).await {
             Ok(Reply::Full(position)) => return Ok((self.check(*position)?, None)),
             Ok(Reply::Revision(r)) if live && revision.checked_add(1) == Some(r) => {
                 #[cfg(feature = "host")]
@@ -1456,11 +1461,12 @@ async fn with_access<T: serde::de::DeserializeOwned>(
     if let Some(token) = access {
         post = post.bearer_auth(token);
     }
-    send(post, request).await
+    send(url, post, request).await
 }
 
 async fn send<T: serde::de::DeserializeOwned>(
-    post: reqwest::RequestBuilder,
+    url: &str,
+    mut post: reqwest::RequestBuilder,
     request: Request,
 ) -> Result<T, String> {
     let session_entry = matches!(
@@ -1476,6 +1482,9 @@ async fn send<T: serde::de::DeserializeOwned>(
     if body.len() > limit {
         return Err("Room request too large.".into());
     }
+    if let Some(code) = affinity::seat(&request) {
+        post = affinity::prefer(post, url, code);
+    }
     let mut response = post
         .header("Content-Type", "application/json")
         .header(FINAL_ZONES_HEADER, "1")
@@ -1484,6 +1493,11 @@ async fn send<T: serde::de::DeserializeOwned>(
         .await
         .map_err(|_| OFFLINE)?;
     if !response.status().is_success() {
+        if matches!(response.status().as_u16(), 403 | 404)
+            && let Some(code) = affinity::seat(&request)
+        {
+            affinity::forget(url, code);
+        }
         return Err(match response.status().as_u16() {
             400 if matches!(request, Request::RoomPreview { .. }) => NO_PREVIEW,
             400 if matches!(request, Request::Enter { rewind: true, .. }) => {
@@ -1514,6 +1528,7 @@ async fn send<T: serde::de::DeserializeOwned>(
         }
         bytes.extend_from_slice(&chunk);
     }
+    affinity::received(response.headers(), url, &request, &bytes);
     serde_json::from_slice(&bytes).map_err(|_| BAD.into())
 }
 

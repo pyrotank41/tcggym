@@ -284,3 +284,24 @@ In a separate 100-game 0.3.7 simulation, the probe verified the dedicated backen
 With the revised referee, all 200 streams stayed open. The client reported zero read failures. During the pause, a separate probe made 286 successful pairs of position and status requests for one seat. Its revision stayed at 8 while elapsed time advanced 59.9 seconds. At most 169 non-stream HTTP connections were sampled at the relay during the pause, below the 512-slot limit. No move was acknowledged while stopped.
 
 Two seconds after resuming, all 100 games had advanced once, from 477 total commands to 577. The first fresh successful move reply arrived 3.29 seconds after resumption. Median / p95 relay move times were 13 / 32 ms before the pause (179 replies), 13 / 49 ms in seconds 1–5 after (28), and 11 / 37 ms in seconds 5–15 (167). This excludes player think time. The load client reported 100 timed-out moves, 554 busy replies and 11 stale attempts. The 100 pending commits succeeded after their clients timed out. The final 1,330 commands covered every one of the 1,230 successful replies by game, seat, command ID and decision revision. Every command corresponded to an observed request. No decision occurred twice and each game's command count and highest revision matched its stored revision. This test exercised live seats during a backend stop. It did not simulate loss of the writer connection or concurrent lobby creation during the outage.
+
+## Hosted fleet, 22 December 2026
+
+One front and eight helpers, each shared-cpu-1x with 256 MB in Chicago, behind Fly's proxy. Clients ran on two performance machines in the same region. A temporary Postgres in Virginia added about 21 ms to each write. `room_seats` played a decision every six or eight seconds on average, a little faster than recorded games between two people. All helpers started asleep.
+
+| Run | Commit | Games | Move p50 / p95 | Memory per 130 games | Result |
+| --- | --- | ---: | ---: | ---: | --- |
+| 0.3.7 behavior | `41b104e` | 990 | 29 / 70 ms | 48–70 MB | Steady until the database ran out of CPU credit after eight minutes |
+| Compact | `ab52245` | about 480 | n/a | 141 MB | Machines ran out of memory |
+| Compact | `ac53bcf` | 1,000 | 28–66 / 74 ms | 50–61 MB | 171,245 moves in 25 minutes, zero errors |
+| Mixed, more players than places | `6049b07` | 996 | 65 / 1,900 ms | 45–73 MB | Three database deadlocks. One helper restarted and recovered |
+| Mixed, more players than places | `5844b48` | about 1,000 | 65 / 85 ms | 43–71 MB | No deadlocks or restarts. Three failed clock reads |
+
+In the mixed runs 800 games used the 0.3.7 behavior and 200 the compact stream. Compact players saw 27 / 31 ms because their moves skip the front. In the last run another 300 games waited in line and asked every five seconds, about four times as often as the desktop.
+
+- **Processor time.** At this pace 130 games use roughly the 6.25% a shared CPU always grants. Machines stop taking new games before that allowance runs out, so nine machines sustain about 1,000 games. The front spent more than it earned while passing requests for 800 older clients, so it now keeps 50 games instead of 90.
+- **Traffic.** A machine with 130 compact games sent about 130 KB/s in total.
+- **Database.** Each move took about 1.7 ms of execution. The whole fleet used about 0.3 of a core at 130 moves per second.
+- **Failures.** A killed helper served its 130 games again after nine seconds. After the database was frozen for 45 seconds, all 800 games resumed within seconds.
+
+These runs did not cover sign-in with real accounts, full-length downloads or a paid pooler.

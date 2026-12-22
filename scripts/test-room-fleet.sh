@@ -108,7 +108,7 @@ for channel in main beta; do
   grep -q 'HELD until' "$tmp/queries"
   if [[ "$channel" == main ]]; then
     grep -q 'front=10,asleep=true where slot=18' "$tmp/queries"
-    jq -e '.config.env.TCGGYM_FRONT_ROOMS=="90"' "$tmp/referee-10.json" >/dev/null
+    jq -e '.config.env.TCGGYM_FRONT_ROOMS=="50"' "$tmp/referee-10.json" >/dev/null
   fi
   if run discard 1; then exit 1; fi
   run discard 10

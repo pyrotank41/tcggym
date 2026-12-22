@@ -341,14 +341,22 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
     busy.release.as_mut().unwrap().share = 0;
     let full = busy.release.as_ref().unwrap().full.clone();
     *full.lock().unwrap() = Some((Instant::now(), 0));
-    let place = async || {
+    let place = async |who| {
         let (rooms, mut to) = (HashMap::new(), rollout::Delivery::default());
-        busy.place(&rooms, Some("line"), false, None, true, &mut to)
+        busy.place(&rooms, Some(who), false, None, true, &mut to)
             .await
     };
-    assert_eq!(place().await, Err(Status::TOO_EARLY));
+    assert_eq!(place("line").await, Err(Status::TOO_EARLY));
     *full.lock().unwrap() = None;
-    assert_eq!(place().await, Err(Status::TEMPORARY_REDIRECT));
+    assert_eq!(place("line").await, Err(Status::TEMPORARY_REDIRECT));
+    // A second try with a live ticket is refused, but others still get in.
+    assert_eq!(place("line").await, Err(Status::TOO_EARLY));
+    assert!(full.lock().unwrap().is_none());
+    assert_eq!(place("next").await, Err(Status::TEMPORARY_REDIRECT));
+    // Someone already sent to a helper is never answered from memory.
+    sql("delete from game.reservations").unwrap();
+    *full.lock().unwrap() = Some((Instant::now(), 0));
+    assert_eq!(place("line").await, Err(Status::TEMPORARY_REDIRECT));
     drop(busy);
     sql("delete from game.reservations; update game.deployments set retry_at=null,
          heartbeat=null,accepting=false,asleep=true where slot=11")

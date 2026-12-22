@@ -13,7 +13,7 @@ primary_region = "ord"
   TCGGYM_DATABASE_CA_FILE = "/etc/tcggym-ca.crt"
   # rollout.sh creates the front and this many stopped helpers.
   TCGGYM_HELPERS = "8"
-  TCGGYM_FRONT_ROOMS = "90"
+  TCGGYM_FRONT_ROOMS = "50"
   TCGGYM_HELPER_IDLE_SECONDS = "600"
   TCGGYM_MAX_ROOMS = "130"
   TCGGYM_MAX_CONNECTIONS = "512"

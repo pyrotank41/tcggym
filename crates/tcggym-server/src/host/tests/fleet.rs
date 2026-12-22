@@ -211,6 +211,7 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
         }
         let mut helper = open(12, false).await;
         helper.release.as_mut().unwrap().sleep = Duration::ZERO;
+        assert!(helper.woke_empty().await);
         let task = tokio::spawn(helper.clone().listen(listener));
         (helper, task)
     };
@@ -279,6 +280,8 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
     drop(helper);
     tokio::task::yield_now().await;
     let helper = open(12, false).await;
+    assert!(!helper.woke_empty().await);
+    assert!(!front.woke_empty().await);
     let (h, ht) = listen(&helper, 0).await;
     start(12, h);
     assert_eq!(before, wire(&seat).await);

@@ -25,7 +25,7 @@ Set these as Fly secrets with the owner's protected setup process:
 - Optional `TCGGYM_ALERT_FROM`: defaults to `TCGgym rooms <alerts@mail.tcggym.org>`.
 - Optional `TCGGYM_ALERT_DISCORD_WEBHOOK`: a `https://discord.com/api/webhooks/…` URL. Works alongside or instead of email.
 
-Without them the referee logs `alerts off` once and sends nothing. Look for `alerts on via email` in the logs after deploy, and expect one “Referee started” email per deploy. Fly's proxy can refuse connections before they reach the referee; watch Fly's own metrics for that case.
+Without them the referee logs `alerts off` once and sends nothing. Look for `alerts on via email` in the logs after deploy, and expect one “Referee started” email per deploy. Helpers report a start only when they come back with games. Fly's proxy can refuse connections before they reach the referee; watch Fly's own metrics for that case.
 
 ## Build and deploy
 

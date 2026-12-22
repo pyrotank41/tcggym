@@ -317,7 +317,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind((bind, port)).await?;
     println!("TCGgym rooms on {}", listener.local_addr()?);
     if hosted {
-        alerts::start();
+        alerts::start(!server.woke_empty().await);
     }
     if let Err(error) = server.serve(listener).await {
         if hosted {

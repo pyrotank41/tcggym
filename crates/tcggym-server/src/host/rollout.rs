@@ -111,6 +111,11 @@ impl Server {
         Ok(Some(machine))
     }
 
+    /// Helpers wake and sleep all day. That is only news with games aboard.
+    pub async fn woke_empty(&self) -> bool {
+        self.release.as_ref().is_some_and(|r| r.helper) && self.rooms.lock().await.is_empty()
+    }
+
     pub(super) async fn pulse(&self) -> Result<bool> {
         let Some(release) = &self.release else {
             return Ok(false);

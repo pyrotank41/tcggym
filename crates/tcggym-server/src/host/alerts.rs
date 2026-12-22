@@ -638,9 +638,9 @@ impl Cpu {
     }
 }
 
-/// Start the background monitor and report the start. Without a configured
-/// sink it logs once and does nothing else.
-pub fn start() {
+/// Start the background monitor and optionally report the start. Without a
+/// configured sink it logs once and does nothing else.
+pub fn start(report: bool) {
     install_panic_hook();
     let sinks = sinks_from_env();
     if sinks.is_empty() {
@@ -658,7 +658,9 @@ pub fn start() {
             .join(", ")
     );
     let origin = Arc::new(Origin::from_env());
-    dispatch(&sinks, &origin, Notice::Lifecycle { what: "started" });
+    if report {
+        dispatch(&sinks, &origin, Notice::Lifecycle { what: "started" });
+    }
     tokio::spawn(async move {
         let mut monitor = Monitor::new(Policy::default());
         let mut cpu = Cpu::default();

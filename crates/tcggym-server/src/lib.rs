@@ -29,9 +29,8 @@ pub const BETA_ADDRESS: &str = "https://tcggym-rooms-beta.fly.dev";
 const PATH: &str = "/rooms/v2";
 const PROTOCOL: u8 = 2;
 const FINAL_ZONES_HEADER: &str = "x-tcggym-final-zones";
-/// A stream opened with this set to 1 repeats only the clock between changes.
 #[cfg(feature = "host")]
-const CLOCK_HEADER: &str = "x-tcggym-clock";
+mod wire;
 
 // Older v2 clients reject unknown Position fields. HTTP requests opt in
 // independently, including when the two seats use different releases.
@@ -730,7 +729,7 @@ struct Admission {
 
 /// Opponent's original list and final zones. Each copy appears once,
 /// sorted by catalog ID without handles or positions in the deal.
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PostGameReveal {
     pub deck: Vec<String>,
@@ -738,7 +737,7 @@ pub struct PostGameReveal {
     pub life: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Position {
     /// Index in this seat's filtered stream, never the server's move count.
@@ -1306,34 +1305,74 @@ impl Seat {
     }
 
     async fn play(&self, revision: u64, decision: Decision) -> Result<Position, String> {
+        Ok(self.send_play(revision, decision, false).await?.0)
+    }
+
+    /// A live board can get both the move and its clock from one stream
+    /// message. Older referees and recovery reads still return a position.
+    #[cfg(feature = "host")]
+    pub async fn play_live(
+        &self,
+        revision: u64,
+        decision: Decision,
+    ) -> Result<(Position, Option<RoomStatus>), String> {
+        self.send_play(revision, decision, self.events.get().is_some())
+            .await
+    }
+
+    async fn send_play(
+        &self,
+        revision: u64,
+        decision: Decision,
+        live: bool,
+    ) -> Result<(Position, Option<RoomStatus>), String> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Reply {
+            Revision(u64),
+            Full(Box<Position>),
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let key = self.admission.key.clone();
-        let command = Command {
-            id,
-            revision,
-            decision,
-        };
-        let result = call(
-            &self.client,
-            &self.endpoint,
-            Request::Play {
-                key: key.clone(),
-                command,
+        let request = Request::Play {
+            key: key.clone(),
+            command: Command {
+                id,
+                revision,
+                decision,
             },
-        )
-        .await;
-        match result {
-            Ok(position) => self.check(position),
-            Err(error) if error != OFFLINE => Err(error),
-            Err(error) => {
-                // A lost acknowledgement is not permission to replay a gesture.
-                // Only this command's own receipt can confirm it landed.
-                match call(&self.client, &self.endpoint, Request::Receipt { key, id }).await {
-                    Ok(position) => self.check(position),
-                    Err(_) => Err(error),
+        };
+        let post = self.client.post(&self.endpoint);
+        #[cfg(feature = "host")]
+        let post = if live {
+            post.header(wire::HEADER, "1")
+        } else {
+            post
+        };
+        match send(post, request).await {
+            Ok(Reply::Full(position)) => return Ok((self.check(*position)?, None)),
+            Ok(Reply::Revision(r)) if live && revision.checked_add(1) == Some(r) => {
+                #[cfg(feature = "host")]
+                if let Some(events) = self.events.get()
+                    && let Ok(Some(update)) =
+                        tokio::time::timeout(Duration::from_millis(750), events.next(Some(r))).await
+                    && let Some(update) = self.validate_update(events, update)
+                    && let Some(position) = update.position
+                    && position.revision == r
+                {
+                    return Ok((position, Some(update.status)));
                 }
             }
+            Ok(_) => return Err(BAD.into()),
+            Err(error) if error != OFFLINE => return Err(error),
+            Err(_) => {}
         }
+        // A lost acknowledgement or coalesced push is not permission to
+        // replay a gesture. Only this command's receipt confirms it landed.
+        let position = call(&self.client, &self.endpoint, Request::Receipt { key, id })
+            .await
+            .map_err(|_| OFFLINE)?;
+        Ok((self.check(position)?, None))
     }
 
     pub async fn choose(&self, revision: u64, choice: Choice) -> Result<Position, String> {
@@ -1413,6 +1452,17 @@ async fn with_access<T: serde::de::DeserializeOwned>(
     request: Request,
     access: Option<&str>,
 ) -> Result<T, String> {
+    let mut post = client.post(url);
+    if let Some(token) = access {
+        post = post.bearer_auth(token);
+    }
+    send(post, request).await
+}
+
+async fn send<T: serde::de::DeserializeOwned>(
+    post: reqwest::RequestBuilder,
+    request: Request,
+) -> Result<T, String> {
     let session_entry = matches!(
         request,
         Request::SessionEnter { .. } | Request::SessionCatalog { .. }
@@ -1425,10 +1475,6 @@ async fn with_access<T: serde::de::DeserializeOwned>(
     };
     if body.len() > limit {
         return Err("Room request too large.".into());
-    }
-    let mut post = client.post(url);
-    if let Some(token) = access {
-        post = post.bearer_auth(token);
     }
     let mut response = post
         .header("Content-Type", "application/json")

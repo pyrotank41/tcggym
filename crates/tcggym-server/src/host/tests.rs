@@ -236,7 +236,7 @@ async fn a_quiet_stream_repeats_the_clock_for_old_and_new_clients() {
         let mut request = format!("ws://{addr}/rooms/v2/events")
             .into_client_request()
             .unwrap();
-        for (name, value) in [("x-tcggym-room", seat.code()), (CLOCK_HEADER, header)] {
+        for (name, value) in [("x-tcggym-room", seat.code()), (wire::HEADER, header)] {
             request.headers_mut().insert(name, value.parse().unwrap());
         }
         let (mut socket, _) = client_async(request, TcpStream::connect(&addr).await.unwrap())
@@ -244,21 +244,40 @@ async fn a_quiet_stream_repeats_the_clock_for_old_and_new_clients() {
             .unwrap();
         let key = serde_json::to_string(&seat.admission.key).unwrap();
         socket.send(Message::Text(key.into())).await.unwrap();
-        let mut texts = Vec::new();
-        while texts.len() < 3 {
+        let mut frames = Vec::new();
+        while frames.len() < 3 {
             let next = timeout(Duration::from_millis(2300), socket.next()).await;
-            if let Message::Text(text) = next.unwrap().unwrap().unwrap() {
-                texts.push(text);
+            let message = next.unwrap().unwrap().unwrap();
+            if !message.is_ping() {
+                frames.push(message);
             }
         }
-        let full = |t: &str| serde_json::from_str::<crate::events::SeatUpdate>(t).unwrap();
-        let first = full(&texts[0]);
-        for text in &texts[1..] {
+        let full = |m: &Message| {
+            serde_json::from_str::<crate::events::SeatUpdate>(m.to_text().unwrap()).unwrap()
+        };
+        let first = if header == "1" {
+            let Message::Binary(data) = &frames[0] else {
+                panic!("expected a compressed view")
+            };
+            let change: wire::Change<Position> =
+                serde_json::from_slice(&wire::Codec::default().decode(data).unwrap()).unwrap();
+            assert_eq!((change.seq, change.from), (0, 0));
+            crate::events::SeatUpdate {
+                position: change.position,
+                status: change.status,
+            }
+        } else {
+            full(&frames[0])
+        };
+        for (i, message) in frames.iter().enumerate().skip(1) {
             let clock = if header == "1" {
-                assert!(text.len() < 400, "{text}");
-                serde_json::from_str::<ClockBeat>(text).unwrap().clock
+                let text = message.to_text().unwrap();
+                assert!(text.len() < 400);
+                let beat: wire::Beat = serde_json::from_str(text).unwrap();
+                assert_eq!(beat.seq, i as u64);
+                beat.beat.clock
             } else {
-                let again = full(text);
+                let again = full(message);
                 assert_eq!(again.position, first.position);
                 assert_eq!(again.status.match_log, first.status.match_log);
                 again.status.clock
@@ -269,7 +288,7 @@ async fn a_quiet_stream_repeats_the_clock_for_old_and_new_clients() {
                 room.meta.clock.view.elapsed_ms + server.now() - room.meta.clock.now()
             };
             let ago = now - clock.elapsed_ms;
-            assert!(ago < 300 || text == &texts[1] && ago > 1500, "{ago}");
+            assert!(ago < 300 || i == 1 && ago > 1500, "{ago}");
             assert!(clock.elapsed_ms > first.status.clock.elapsed_ms);
         }
         // A seat may reconnect before its dropped streams are noticed, not more.
@@ -5574,6 +5593,139 @@ mod rewind_tests {
             r.meta.clock.contact(seat, now, Some(0));
         }
         r.advance(now).unwrap();
+    }
+
+    #[tokio::test]
+    async fn changes_require_the_next_sequence_and_log_offset() {
+        use crate::events::View;
+        use tokio_tungstenite::tungstenite::Message;
+        let (server, [seat, _], _) = practice().await;
+        let room = &server.rooms.lock().await[seat.code()];
+        let status = room.status(0);
+        let position = room.streams[0].frames.last().unwrap().as_ref();
+        let n = status.match_log.as_ref().unwrap().len();
+        assert!(n > 0);
+        let change = |seq, from| {
+            let mut status = status.clone();
+            if seq != 0 {
+                status.match_log = Some(Vec::new());
+            }
+            let body = wire::Change {
+                seq,
+                from,
+                position: Some(position),
+                status,
+            };
+            let bytes = serde_json::to_vec(&body).unwrap();
+            Message::Binary(wire::Codec::default().encode(&bytes).unwrap().into())
+        };
+        let complete = change(0, 0);
+        for bad in [
+            change(0, 0),
+            change(2, n),
+            change(1, n - 1),
+            change(1, n + 1),
+        ] {
+            let mut view = View::default();
+            assert_eq!(view.apply(complete.clone()).unwrap().status, status);
+            assert!(view.apply(bad).is_none());
+        }
+        let mut view = View::default();
+        assert!(view.apply(change(1, n)).is_none());
+        assert_eq!(view.apply(complete).unwrap().status, status);
+        assert_eq!(view.apply(change(1, n)).unwrap().status, status);
+        let beat = |seq| {
+            let beat = wire::Beat {
+                seq,
+                beat: room.beat(0),
+            };
+            Message::Text(serde_json::to_string(&beat).unwrap().into())
+        };
+        assert!(view.apply(beat(2)).is_some());
+        assert!(view.apply(beat(2)).is_none());
+
+        // An old referee ignores the header and repeats complete text updates.
+        let full = Message::Text(
+            serde_json::json!({ "position": position, "status": status })
+                .to_string()
+                .into(),
+        );
+        let mut old = View::default();
+        for _ in 0..2 {
+            let update = old.apply(full.clone()).unwrap();
+            assert_eq!(update.position.as_ref(), Some(position));
+            assert_eq!(update.status, status);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missed_final_push_uses_the_original_move_receipt() {
+        let (server, [seat, _], _) = practice().await;
+        let pos = seat.read().await.unwrap().unwrap();
+        // Subscribe lazily. A stream opened after the result cannot see the push.
+        let _events = seat.events();
+        let (finished, status) = seat.play_live(pos.revision, Decision::Concede).await.unwrap();
+        assert!(status.is_none());
+        assert_eq!(finished.revision, pos.revision + 1);
+        assert_eq!(finished, seat.read().await.unwrap().unwrap());
+        let room = &server.rooms.lock().await[seat.code()];
+        assert_eq!(room.streams[0].frames.last().unwrap().as_ref(), &finished);
+    }
+
+    #[tokio::test]
+    async fn live_views_match_the_room_through_rewind_reconnect_finish_and_rematch() {
+        let (server, [mut a, b], _) = practice().await;
+        async fn check(server: &Server, seat: &Seat) {
+            let events = seat.events();
+            let update = seat
+                .validate_update(&events, events.wait().await.unwrap())
+                .unwrap();
+            let room = &server.rooms.lock().await[seat.code()];
+            assert_eq!(
+                update.position.as_ref(),
+                room.streams[seat.number()].frames.last().map(Arc::as_ref)
+            );
+            assert_eq!(update.status, room.status(seat.number()));
+        }
+        check(&server, &a).await;
+        check(&server, &b).await;
+        let op = ask(&server.rooms.lock().await[a.code()]);
+        a.rewind(op, None).await.unwrap();
+        check(&server, &a).await;
+        check(&server, &b).await;
+        let op = allow(&server.rooms.lock().await[a.code()]);
+        b.rewind(op, None).await.unwrap();
+        check(&server, &a).await;
+        check(&server, &b).await;
+
+        let old = a.events();
+        a.replace_session().await.unwrap();
+        check(&server, &a).await;
+        let position = a.read().await.unwrap().unwrap();
+        let events = a.events();
+        // The desktop may already be waiting when the move is submitted.
+        let (pushed, reply) = tokio::join!(
+            events.wait(),
+            a.play_live(position.revision, Decision::Concede)
+        );
+        let pushed = pushed.unwrap();
+        assert!(a.validate_update(&old, pushed.clone()).is_none());
+        let (finished, status) = reply.unwrap();
+        assert!(finished.finished());
+        assert_eq!(pushed.position.as_ref(), Some(&finished));
+        assert_eq!(status.as_ref(), Some(&pushed.status));
+        assert_eq!(a.status().await.unwrap(), pushed.status);
+        assert_eq!(a.read().await.unwrap(), Some(finished));
+        check(&server, &b).await;
+
+        let a = a.rematch(None).await.unwrap();
+        let b = b.rematch(None).await.unwrap();
+        let g = a.status().await.unwrap().generation;
+        a.ready(g).await.unwrap();
+        b.ready(g).await.unwrap();
+        check(&server, &a).await;
+        check(&server, &b).await;
+        assert!(a.status().await.unwrap().match_log.unwrap().is_empty());
     }
 
     #[tokio::test]

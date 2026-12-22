@@ -44,6 +44,7 @@ const SEAT_LIFETIME_MS: u64 = 3_600_000;
 /// Positions kept in memory for each seat: the live one, and the one before
 /// for a move being retried. Older ones come back from the durable log.
 const HOT_FRAMES: usize = 2;
+tokio::task_local! { static ACK_ONLY: bool; }
 const INVALID: Status = Status::UNPROCESSABLE_ENTITY;
 const FULL: Status = Status::SERVICE_UNAVAILABLE;
 /// An idle reused connection closes after this. Fly's proxy keeps idle
@@ -258,6 +259,9 @@ impl Stream {
                 format!("Turn {} · {whose} {} phase.", view.turn, view.phase),
             );
         }
+        // A compact subscriber writes the new frame directly. Do not keep
+        // a previous HTTP read alive after it leaves the recent frames.
+        self.wire = None;
         self.refs = references;
         let final_zones = (finished && meta.post_game_reveal && meta.program_seat.is_none())
             .then(|| record::review_zones(state)).flatten();
@@ -1090,6 +1094,9 @@ impl Room {
             }
             Request::Play { command, .. } => {
                 let reply = self.play(viewer, command, now, None)?;
+                if ACK_ONLY.try_with(|ack| *ack).unwrap_or(false) {
+                    return json(&reply.revision);
+                }
                 // Usually the newest position, which the seat's stream sends too.
                 let stream = &mut self.streams[viewer];
                 if stream.frames.last().is_some_and(|p| Arc::ptr_eq(p, &reply))
@@ -2773,9 +2780,11 @@ impl Server {
             .try_acquire_owned()
             .map_err(|_| alerts::busy(alerts::Kind::Connections))?;
         let ordered = head.headers.get(FINAL_ZONES_HEADER).is_some_and(|h| h == "1");
+        let ack = head.headers.get(wire::HEADER).is_some_and(|h| h == "1");
         let body = tokio::spawn(async move {
             let _permit = permit;
-            ORDERED_REVIEW.scope(ordered, server.handle_as(request, owner, program)).await
+            let response = server.handle_as(request, owner, program);
+            ACK_ONLY.scope(ack, ORDERED_REVIEW.scope(ordered, response)).await
         })
         .await
         .map_err(|_| FULL)??;

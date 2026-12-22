@@ -10,13 +10,14 @@ publish = false
 hosted-game = ["host", "tcggym-app/hosted-game"]
 default = ["host"]
 desktop-tls = ["dep:rustls"]
-host = ["desktop-tls", "dep:futures-util", "dep:tokio-tungstenite", "dep:tcggym-accounts", "dep:tokio-postgres", "dep:postgres-native-tls", "dep:native-tls", "dep:tcggym-app", "tcggym-app/cards", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:getrandom", "dep:tokio"]
+host = ["desktop-tls", "dep:flate2", "dep:futures-util", "dep:tokio-tungstenite", "dep:tcggym-accounts", "dep:tokio-postgres", "dep:postgres-native-tls", "dep:native-tls", "dep:tcggym-app", "tcggym-app/cards", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:getrandom", "dep:tokio"]
 
 [[bin]]
 name = "tcggym-server"
 required-features = ["host"]
 
 [dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"], optional = true }
 futures-util = { version = "0.3", features = ["sink"], optional = true }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
 tcggym-accounts = { path = "../tcggym-accounts", optional = true }

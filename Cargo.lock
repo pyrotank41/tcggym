@@ -4805,6 +4805,7 @@ dependencies = [
 name = "tcggym-server"
 version = "0.3.7"
 dependencies = [
+ "flate2",
  "futures-util",
  "getrandom 0.4.3",
  "http-body-util",

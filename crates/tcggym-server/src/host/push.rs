@@ -20,6 +20,38 @@ fn frame(position: Option<&RawValue>, status: &str) -> String {
     format!("{{\"position\":{position},\"status\":{status}}}")
 }
 
+// Each subscription starts with a complete view. Sequence numbers count
+// only messages this seat sees, including the fixed clock beats.
+struct Cursor {
+    seq: Option<u64>,
+    codec: wire::Codec,
+    last: Option<(Option<u64>, usize, RoomStatus)>,
+}
+
+impl Cursor {
+    // Clock drift is not an event. Even a private action that consumes
+    // time must leave the other seat's stream completely silent.
+    fn unchanged(&mut self, revision: Option<u64>, lines: usize, status: &RoomStatus) -> bool {
+        let Some((r, n, old)) = &mut self.last else {
+            return false;
+        };
+        if *r != revision || *n != lines {
+            return false;
+        }
+        old.clock.elapsed_ms = status.clock.elapsed_ms;
+        old.clock.spent_ms = status.clock.spent_ms;
+        old.clock.grace_ms = status.clock.grace_ms;
+        old.time_budget_ms = status.time_budget_ms;
+        if let (Some(a), Some(b)) = (&mut old.take_back, &status.take_back) {
+            a.cooldown_ms = b.cooldown_ms;
+            if let (Some(a), Some(b)) = (&mut a.pending, &b.pending) {
+                a.left_ms = b.left_ms;
+            }
+        }
+        old == status
+    }
+}
+
 pub(super) struct PushShutdownGuard(pub(super) watch::Sender<bool>);
 impl Drop for PushShutdownGuard {
     fn drop(&mut self) {
@@ -88,9 +120,9 @@ impl Server {
                 .body(Full::new(Bytes::new()))
                 .unwrap();
         };
-        let clock_only = request
+        let compact = request
             .headers()
-            .get(CLOCK_HEADER)
+            .get(wire::HEADER)
             .is_some_and(|h| h == "1");
         let config = WebSocketConfig::default()
             .read_buffer_size(1024)
@@ -108,18 +140,13 @@ impl Server {
                     Some(config),
                 )
                 .await;
-                let _ = server.stream_seat(ws, code, clock_only).await;
+                let _ = server.stream_seat(ws, code, compact).await;
             }
         });
         response
     }
 
-    async fn stream_seat(
-        &self,
-        mut ws: Socket,
-        header_code: String,
-        clock_only: bool,
-    ) -> Option<()> {
+    async fn stream_seat(&self, mut ws: Socket, header_code: String, compact: bool) -> Option<()> {
         let first = timeout(REQUEST_TIME, ws.next()).await.ok()??.ok()?;
         let Message::Text(text) = first else {
             return None;
@@ -141,8 +168,12 @@ impl Server {
             let place = room.listeners[seat].clone().try_acquire_owned().ok()?;
             (room.updates.subscribe(), place)
         };
-        let mut visible = None;
-        self.push_view(&key, &mut ws, &mut visible).await?;
+        let mut cursor = Cursor {
+            seq: compact.then_some(0),
+            codec: wire::Codec::default(),
+            last: None,
+        };
+        self.push_view(&key, &mut ws, &mut cursor).await?;
         let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + BEAT, BEAT);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut pending_ping: Option<(u64, tokio::time::Instant)> = None;
@@ -151,7 +182,7 @@ impl Server {
                 changed = shutdown.changed() => { if changed.is_err() || *shutdown.borrow() { return None; } }
                 event = changes.changed() => {
                     event.ok()?;
-                    self.push_view(&key, &mut ws, &mut visible).await?;
+                    self.push_view(&key, &mut ws, &mut cursor).await?;
                 }
                 incoming = ws.next() => {
                     match incoming?.ok()? {
@@ -181,7 +212,7 @@ impl Server {
                     }
                     // Sent on a fixed beat whatever happens in the game, like
                     // the read it replaces, so it says nothing about the other seat.
-                    self.push_beat(&key, &mut ws, clock_only).await?;
+                    self.push_beat(&key, &mut ws, &mut cursor).await?;
                 }
             }
         }
@@ -200,7 +231,7 @@ impl Server {
         Some(room.heard(seat, self.now()))
     }
 
-    async fn push_beat(&self, key: &Key, ws: &mut Socket, clock_only: bool) -> Option<()> {
+    async fn push_beat(&self, key: &Key, ws: &mut Socket, cursor: &mut Cursor) -> Option<()> {
         let body = {
             let mut rooms = self.rooms.lock().await;
             let room = rooms.get_mut(&key.code)?;
@@ -210,11 +241,16 @@ impl Server {
                 drop(rooms);
                 return timeout(REQUEST_TIME, ws.flush()).await.ok()?.ok();
             }
-            let position = room.streams[seat].latest().ok()?;
             room.at(self.now(), |room| {
-                if clock_only {
-                    serde_json::to_string(&room.beat(seat)).ok()
+                if let Some(seq) = &mut cursor.seq {
+                    let body = wire::Beat {
+                        seq: *seq,
+                        beat: room.beat(seat),
+                    };
+                    *seq += 1;
+                    serde_json::to_string(&body).ok()
                 } else {
+                    let position = room.streams[seat].latest().ok()?;
                     let status = room.brief(seat);
                     let status = room.full(seat, &status).ok()?;
                     Some(frame(position.as_deref(), &status))
@@ -230,60 +266,49 @@ impl Server {
             .ok()
     }
 
-    async fn push_view(
-        &self,
-        key: &Key,
-        ws: &mut Socket,
-        last: &mut Option<(Option<u64>, usize, RoomStatus)>,
-    ) -> Option<()> {
-        // Read only the committed room under the publication lock. Selection,
-        // authentication and subscription never use a client-provided seat number.
-        let (position, status, lines, body, ended) = {
+    async fn push_view(&self, key: &Key, ws: &mut Socket, cursor: &mut Cursor) -> Option<()> {
+        // Only compare committed, authenticated views. The other seat's
+        // revisions and the private engine step never enter this cursor.
+        let (message, ended) = {
             let mut rooms = self.rooms.lock().await;
             let now = self.now();
             let room = rooms.get_mut(&key.code).filter(|r| !r.expired(now))?;
             let seat = room.seat(key).ok()?;
             let revision = room.streams[seat].frames.last().map(|p| p.revision);
-            let status = room.brief(seat);
+            let mut status = room.brief(seat);
             let lines = room.streams[seat].lines.len();
-            let body = room.full(seat, &status).ok()?;
-            (
-                room.streams[seat].latest().ok()?.map(|p| (revision, p)),
-                status,
-                lines,
-                body,
-                room.ended(),
-            )
-        };
-        // Clock drift is not an event. Even a private action that consumes
-        // time must leave the other seat's stream completely silent.
-        let revision = position.as_ref().and_then(|p| p.0);
-        let mut visible = status;
-        visible.clock.elapsed_ms = 0;
-        visible.clock.spent_ms = [0; 2];
-        visible.clock.grace_ms = [0; 2];
-        visible.time_budget_ms = None;
-        if let Some(view) = &mut visible.take_back {
-            view.cooldown_ms = 0;
-            if let Some(p) = &mut view.pending {
-                p.left_ms = 0;
+            if cursor.unchanged(revision, lines, &status) {
+                return Some(());
             }
-        }
-        if last
-            .as_ref()
-            .is_some_and(|(p, n, old)| *p == revision && *n == lines && *old == visible)
-        {
-            return Some(());
-        }
-        *last = Some((revision, lines, visible));
-        let body = frame(position.as_ref().map(|p| p.1.as_ref()), &body);
-        if body.len() > RESPONSE_LIMIT {
-            return None;
-        }
-        timeout(REQUEST_TIME, ws.send(Message::Text(body.into())))
-            .await
-            .ok()?
-            .ok()?;
+            let message = if let Some(seq) = &mut cursor.seq {
+                let from = cursor.last.as_ref().map_or(0, |(_, n, _)| *n);
+                if status.started {
+                    let added = room.streams[seat].lines.get(from..)?;
+                    status.match_log = Some(added.iter().map(|line| line.1.clone()).collect());
+                }
+                let change = wire::Change {
+                    seq: *seq,
+                    from,
+                    position: room.streams[seat].frames.last().map(Arc::as_ref),
+                    status,
+                };
+                let bytes = serde_json::to_vec(&change).ok()?;
+                status = change.status;
+                status.match_log = None;
+                *seq += 1;
+                Message::Binary(cursor.codec.encode(&bytes)?.into())
+            } else {
+                let position = room.streams[seat].latest().ok()?;
+                let body = frame(position.as_deref(), &room.full(seat, &status).ok()?);
+                if body.len() > RESPONSE_LIMIT {
+                    return None;
+                }
+                Message::Text(body.into())
+            };
+            cursor.last = Some((revision, lines, status));
+            (message, room.ended())
+        };
+        timeout(REQUEST_TIME, ws.send(message)).await.ok()?.ok()?;
         (!ended).then_some(())
     }
 }

@@ -1,6 +1,6 @@
 //! One lazy, read-only change stream per native seat. The existing HTTP client
 //! owns TLS, endpoint validation, proxy policy and the redirect prohibition.
-use super::{CLOCK_HEADER, ClockBeat, Key, Position, RESPONSE_LIMIT, RoomStatus, Seat};
+use super::{Key, Position, RESPONSE_LIMIT, RoomStatus, Seat, wire};
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::{
@@ -10,7 +10,7 @@ use tokio::{
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
-        Message, Utf8Bytes,
+        Message,
         handshake::{client::generate_key, derive_accept_key},
         protocol::{Role, WebSocketConfig},
     },
@@ -18,20 +18,82 @@ use tokio_tungstenite::{
 
 struct Socket {
     stream: WebSocketStream<reqwest::Upgraded>,
-    /// The last full update as received. The referee then repeats only the clock.
-    last: Option<Utf8Bytes>,
+    view: View,
 }
 const HEARTBEAT: Duration = Duration::from_millis(2300);
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeatUpdate {
     pub status: RoomStatus,
     pub position: Option<Position>,
 }
 
+#[derive(Default)]
+pub(super) struct View {
+    seq: u64,
+    codec: wire::Codec,
+    last: Option<SeatUpdate>,
+    log_bytes: usize,
+}
+
+impl View {
+    pub(super) fn apply(&mut self, message: Message) -> Option<SeatUpdate> {
+        match message {
+            // Older referees ignore the upgrade header and send full JSON.
+            Message::Text(text) if self.seq == 0 => return serde_json::from_str(&text).ok(),
+            Message::Text(text) => {
+                let wire::Beat { seq, beat } = serde_json::from_str(&text).ok()?;
+                if seq != self.seq {
+                    return None;
+                }
+                beat.apply(&mut self.last.as_mut()?.status);
+            }
+            Message::Binary(data) => {
+                let bytes = self.codec.decode(&data)?;
+                let wire::Change {
+                    seq,
+                    from,
+                    position,
+                    mut status,
+                } = serde_json::from_slice::<wire::Change<Position>>(&bytes).ok()?;
+                if seq != self.seq
+                    || bytes.len() + self.log_bytes > RESPONSE_LIMIT
+                    || status.started != position.is_some()
+                    || status.started != status.match_log.is_some()
+                {
+                    return None;
+                }
+                let mut lines = self
+                    .last
+                    .as_mut()
+                    .and_then(|v| v.status.match_log.take())
+                    .unwrap_or_default();
+                if from != lines.len() {
+                    return None;
+                }
+                if let Some(added) = &mut status.match_log {
+                    self.log_bytes += serde_json::to_vec(&added).ok()?.len() - 2
+                        + usize::from(from != 0 && !added.is_empty());
+                    lines.append(added);
+                    *added = lines;
+                }
+                self.last = Some(SeatUpdate { status, position });
+            }
+            _ => return None,
+        }
+        self.seq = self.seq.checked_add(1)?;
+        self.last.clone()
+    }
+}
+
+struct Wait {
+    revision: Option<u64>,
+    reply: oneshot::Sender<Option<SeatUpdate>>,
+}
+
 #[derive(Clone)]
-pub struct RoomEvents(mpsc::Sender<oneshot::Sender<Option<SeatUpdate>>>);
+pub struct RoomEvents(mpsc::Sender<Wait>);
 
 impl Seat {
     /// Clone under the room registry lock, then release the lock before waiting.
@@ -53,8 +115,12 @@ impl Seat {
 
 impl RoomEvents {
     pub async fn wait(&self) -> Option<SeatUpdate> {
-        let (tx, rx) = oneshot::channel();
-        self.0.try_send(tx).ok()?;
+        self.next(None).await
+    }
+
+    pub(super) async fn next(&self, revision: Option<u64>) -> Option<SeatUpdate> {
+        let (reply, rx) = oneshot::channel();
+        self.0.try_send(Wait { revision, reply }).ok()?;
         rx.await.ok()?
     }
 }
@@ -87,7 +153,7 @@ async fn subscribe(client: &reqwest::Client, url: &str, key: &Key) -> Option<(So
         .header("sec-websocket-version", "13")
         .header("sec-websocket-key", &nonce)
         .header("x-tcggym-room", &key.code)
-        .header(CLOCK_HEADER, "1")
+        .header(wire::HEADER, "1")
         .send()
         .await
         .ok()?;
@@ -121,32 +187,37 @@ async fn subscribe(client: &reqwest::Client, url: &str, key: &Key) -> Option<(So
         Some(config),
     )
     .await;
-    let mut stream = Socket { stream, last: None };
+    let mut stream = Socket {
+        stream,
+        view: View::default(),
+    };
     stream
         .stream
         .send(Message::Text(serde_json::to_string(key).ok()?.into()))
         .await
         .ok()?;
-    let first = receive(&mut stream).await?;
+    let first = receive(&mut stream, None).await?;
     Some((stream, first))
 }
 
-async fn receive(socket: &mut Socket) -> Option<SeatUpdate> {
+// A wait already in progress can consume a move before its HTTP reply
+// arrives. In that case return the exact same view to the move caller.
+async fn receive(socket: &mut Socket, revision: Option<u64>) -> Option<SeatUpdate> {
+    if let Some(want) = revision
+        && let Some(last) = &socket.view.last
+        && last.position.as_ref().is_some_and(|p| p.revision >= want)
+    {
+        return Some(last.clone());
+    }
     loop {
-        match socket.stream.next().await {
-            Some(Ok(Message::Text(text))) => {
-                if let Ok(beat) = serde_json::from_str::<ClockBeat>(&text) {
-                    let mut update: SeatUpdate = serde_json::from_str(socket.last.as_ref()?).ok()?;
-                    beat.apply(&mut update.status);
-                    return Some(update);
-                }
-                let update = serde_json::from_str(&text).ok()?;
-                socket.last = Some(text);
-                return Some(update);
-            }
-            // tungstenite queues the pong on read and flushes on the next read.
-            Some(Ok(Message::Ping(_))) => continue,
-            _ => return None,
+        let message = socket.stream.next().await?.ok()?;
+        // tungstenite queues the pong on read and flushes on the next read.
+        if message.is_ping() {
+            continue;
+        }
+        let update = socket.view.apply(message)?;
+        if revision.is_none_or(|r| update.position.as_ref().is_some_and(|p| p.revision >= r)) {
+            return Some(update);
         }
     }
 }
@@ -155,7 +226,7 @@ async fn listen(
     client: reqwest::Client,
     url: String,
     key: Key,
-    mut requests: mpsc::Receiver<oneshot::Sender<Option<SeatUpdate>>>,
+    mut requests: mpsc::Receiver<Wait>,
 ) {
     let mut socket = None;
     let mut retry = Instant::now();
@@ -172,12 +243,14 @@ async fn listen(
         } else {
             requests.recv().await
         };
-        let Some(reply) = request else { return };
+        let Some(Wait { revision, reply }) = request else {
+            return;
+        };
         if reply.is_closed() {
             continue;
         }
         let update = if let Some(stream) = &mut socket {
-            match timeout(HEARTBEAT, receive(stream)).await {
+            match timeout(HEARTBEAT, receive(stream, revision)).await {
                 Ok(Some(update)) => Some(update),
                 Ok(None) => {
                     socket = None;

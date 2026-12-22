@@ -18,6 +18,68 @@ fn return_unused_memory() {
     }
 }
 
+type StorageError = Box<dyn std::error::Error + Send + Sync>;
+
+// The listener stays closed until the database and the recovered rooms are ready.
+// Give a previous writer one second to disconnect, but never take over its lock.
+async fn open_storage<T>(
+    hosted: bool,
+    mut open: impl AsyncFnMut() -> Result<T, StorageError>,
+) -> Result<T, StorageError> {
+    if !hosted {
+        return open().await;
+    }
+    tokio::time::timeout(Duration::from_secs(300), async {
+        let mut delay = 1;
+        loop {
+            match open().await {
+                Err(e) if delay == 1 || e.is::<tokio_postgres::Error>() => {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    delay = (delay * 2).min(10);
+                }
+                result => return result,
+            }
+        }
+    })
+    .await?
+}
+
+#[tokio::test(start_paused = true)]
+async fn storage_startup_waits_for_postgres_but_stops_on_configuration_errors() {
+    let start = tokio::time::Instant::now();
+    let unavailable = || -> StorageError {
+        "bad port"
+            .parse::<tokio_postgres::Config>()
+            .unwrap_err()
+            .into()
+    };
+    open_storage(true, async || {
+        if start.elapsed().as_secs() < 180 {
+            return Err(unavailable());
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(start.elapsed().as_secs(), 185);
+    let start = tokio::time::Instant::now();
+    assert!(
+        open_storage(true, async || Err::<(), _>(unavailable()))
+            .await
+            .is_err()
+    );
+    assert_eq!(start.elapsed().as_secs(), 300);
+    let start = tokio::time::Instant::now();
+    assert!(
+        open_storage(true, async || Err::<(), _>(
+            "wrong mode or held lock".into()
+        ))
+        .await
+        .is_err()
+    );
+    assert_eq!(start.elapsed().as_secs(), 1);
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -163,7 +225,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if records == Records::Beta {
             println!("beta game records: kept apart from the main records and statistics");
         }
-        match server.postgres_records(&url, ca.as_deref(), records).await {
+        match open_storage(hosted, async || {
+            server
+                .clone()
+                .postgres_records(&url, ca.as_deref(), records)
+                .await
+        })
+        .await
+        {
             Ok(server) => server,
             Err(_) => {
                 if hosted {

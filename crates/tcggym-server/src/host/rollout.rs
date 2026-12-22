@@ -111,7 +111,22 @@ impl Server {
         let store = self.store.as_ref().ok_or(FULL)?;
         // The same lock covers admission through publication. A late create
         // can never slip between the empty check and dropping readiness.
-        let rooms = self.rooms.lock().await;
+        let mut rooms = self.rooms.lock().await;
+        // A successful join elsewhere can close an unused invitation here.
+        // The write guard already rejects changes to an abandoned row.
+        let pending: Vec<_> = rooms
+            .iter()
+            .filter(|(_, r)| r.meta.pending[0].is_some() && r.meta.invite.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !pending.is_empty() {
+            let sql = store
+                .records
+                .sql("select id from game.matches where id=any($1) and abandoned_at is not null");
+            for row in store.db.query(&sql, &[&pending]).await.map_err(|_| FULL)? {
+                rooms.remove(row.get::<_, &str>(0));
+            }
+        }
         let n = rooms.values().filter(|r| !r.ended()).count();
         let idle = if release.helper && n == 0 {
             release
@@ -270,7 +285,12 @@ impl Server {
         }
     }
 
-    pub(super) async fn ticket(&self, key: &str, account: &str, room: Option<&str>) -> Result<()> {
+    pub(super) async fn ticket(
+        &self,
+        key: &str,
+        account: Option<&str>,
+        room: Option<&str>,
+    ) -> Result<()> {
         let store = self.store.as_ref().ok_or(FULL)?;
         let ok: bool = store
             .db

@@ -269,6 +269,8 @@ For a new room between people, the creator may set `"post_game_reveal":false` in
 
 The reply is `{"seat":1,"key":{"code":"…","token":"…"}}`. Keep the token private in the native process. For a local connection, display only the code portion for comparison. The examples below abbreviate it as KEY. No operation accepts a viewer number.
 
+For a signed-in person, a second identical create before the first key is used and before anyone joins counts as a retry. It returns the same room with a new key and invalidates the first key. Use the key right away, for example with `status`. Changing the setup or joining a friend by code closes that unused invitation. Once you use the key or someone joins, the room is protected. Registered programs can create separate identical rooms without replacing earlier keys.
+
 1. Send `{"action":"status","key":KEY}`. Check the returned manifest against your own. The response includes `generation`, `joined`, `ready`, `programs` (two program_name/level objects or nulls), `started`, `clock` and `time_budget_ms`. A budget is the time until the next clock boundary for the current decision maker. Null means untimed, waiting or no decision due. Poll about once a second while waiting.
 2. When both seats are present, send `{"action":"ready","key":KEY,"generation":N,"manifest":MANIFEST}` with the reviewed values. Any change requires another confirmation. The reply has the same shape as status. Keep polling until started.
 3. Read `{"action":"read","key":KEY}`. Before the deal the response is null. During play it is a Position. Renew the heartbeat with status or read while thinking. Reconnect with read. A deliberate device handoff uses `{"action":"replace","key":KEY}` and returns a new key, immediately invalidating the old one.

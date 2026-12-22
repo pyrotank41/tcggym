@@ -50,6 +50,20 @@ $$;
 create or replace function @ns.destination(code text) returns text language sql stable security definer
 set search_path=pg_catalog as $$ select machine from @ns.route(code) $$;
 
+-- A join can arrive on another slot or channel. UPDATE rechecks the row
+-- after any concurrent key use or opponent admission. The existing abandon
+-- trigger releases the claim in the same transaction as the new membership.
+create function @ns.release_unused(person text) returns void
+language sql set search_path=pg_catalog as $$
+  update @ns.matches set abandoned_at=now()
+    where player0=person and player1 is null and started_at is null
+      and finished_at is null and abandoned_at is null
+      and convert_from(setup,'UTF8')::jsonb->>'invite'=id
+      and convert_from(setup,'UTF8')::jsonb #>> '{pending,0}' is not null
+      and convert_from(setup,'UTF8')::jsonb #>> '{members,0,program_id}' is null
+$$;
+revoke all on function @ns.release_unused(text) from public,anon,authenticated,service_role,@login;
+
 -- Serialize membership changes, including joins, with a transaction lock
 -- per person. Ordinary moves never need it. Session claims remain stricter.
 create function @ns.check_members() returns trigger language plpgsql security definer
@@ -66,6 +80,10 @@ begin
         (p is distinct from old.player0 and p is distinct from old.player1))
       and not exists(select from @ns.programs where account_id=p) order by p loop
     perform pg_advisory_xact_lock(874310902,hashtext(who));
+    if tg_op='UPDATE' and old.started_at is null and convert_from(old.setup,'UTF8')::jsonb->>'invite' is not null then
+      perform game.release_unused(who);
+      perform game_beta.release_unused(who);
+    end if;
     if (select count(*) from game.matches where finished_at is null and abandoned_at is null
         and who in (player0,player1)) +
        (select count(*) from game_beta.matches where finished_at is null and abandoned_at is null
@@ -201,7 +219,7 @@ begin
       (exists(select from @ns.matches m where m.id=pair and m.slot=d.slot
           and m.finished_at is null and m.abandoned_at is null)
        or exists(select from @ns.reservations r where r.pairing=pair and r.slot=d.slot));
-  elsif creating then
+  elsif creating and not exists(select from @ns.programs where account_id=person) then
     -- A slow wake may have outlived the caller. Route to the owner even
     -- when it is full. Only that owner can reissue an unused seat.
     select m.slot into chosen from @ns.matches m join @ns.deployments d using(slot)
@@ -263,7 +281,9 @@ create function @ns.ticket(key text, person text, room text) returns boolean
 language plpgsql security definer set search_path=pg_catalog as $$
 begin
   if room is null then
-    delete from @ns.reservations where ticket=key and slot=@ns.writer_slot() and account=person;
+    -- Before sign-in only the addressed helper may drop an unused ticket.
+    delete from @ns.reservations where ticket=key and slot=@ns.writer_slot()
+      and (account=person or (person is null and not claimed));
   else
     update @ns.reservations set claimed=true,pairing=coalesce(pairing,room) where ticket=key and slot=@ns.writer_slot()
       and account=person and not claimed and expires>now();

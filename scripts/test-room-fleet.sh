@@ -17,6 +17,7 @@ case "${!#}" in
   "select slot from "*) echo 1;;
   *"select machine"*"phase in"*) echo 00000000000010;;
   "select machine"*) echo 00000000000001;;
+  "select fleet"*) if [[ -f $fixture/legacy ]]; then echo f; else echo t; fi;;
   "select count"*) echo 0;;
 
 esac
@@ -27,19 +28,29 @@ set -eu
 case "$1 $2" in
   "machine list") jq -s . "$fixture"/*.json;;
   "machine create")
-    image=$3
+    image=$3 restart= start= stop=; shift 3
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --name) name=$2;;
+        -a) [[ $2 == tcggym-rooms* ]];;
+        -r) region=$2;;
+        --restart) restart=$2;;
+        --autostart=*) start=${1#*=}; shift; continue;;
+        --autostop=off) stop=false; shift; continue;;
         --vm-size) [[ "$2" == shared-cpu-1x ]];;
         --vm-memory) [[ "$2" == 256 ]];;
         --machine-config) config=$2;;
+        *) exit 2;;
       esac
-      shift
+      shift 2
     done
     [[ ! -e "$fixture/$name.json" ]]
     jq --arg image "$image" --arg name "$name" --arg id "$(printf '%014d' "${name#referee-}")" \
-      '{name:$name,id:$id,state:"created",region:"ord",config:(.+{image:$image,guest:{cpus:1,cpu_kind:"shared",memory_mb:256}})}' "$config" > "$fixture/$name.json"
+      --arg region "$region" --arg restart "$restart" --arg start "$start" --arg stop "$stop" \
+      'if $restart!="" then .restart={policy:$restart,max_retries:3} else . end
+       | if $start!="" then .services[].autostart=($start=="true") else . end
+       | if $stop!="" then .services[].autostop=false else . end
+       | {name:$name,id:$id,state:"created",region:$region,config:(.+{image:$image,guest:{cpus:1,cpu_kind:"shared",memory_mb:256}})}' "$config" > "$fixture/$name.json"
     if [[ -f "$fixture/interrupt" && $name == referee-10 ]]; then exit 1; fi;;
   "machine stop") echo "$5" >> "$fixture/stopped";;
   "machine destroy") rm "$fixture/referee-${5#000000000000}.json";;
@@ -73,7 +84,15 @@ for channel in main beta; do
   run stage 10 "$image"
   run stage 10 "$image"
   [[ $(grep -c 'prepare_release(10)' "$tmp/queries") == 1 ]]
+  touch "$tmp/legacy"
+  if run hold 2>"$tmp/reason"; then exit 1; fi
+  grep -q -- '--force' "$tmp/reason"
+  if grep -q 'hold(1,true)' "$tmp/queries"; then exit 1; fi
+  run hold --force
+  run resume
+  rm "$tmp/legacy"
   run hold
+  [[ $(grep -c 'hold(1,true)' "$tmp/queries") == 2 ]]
   run resume
   run status >/dev/null
   run promote 10 1
@@ -81,6 +100,7 @@ for channel in main beta; do
     length==$count+1 and .[0].state=="started" and .[0].config.services[0].autostart==false
     and all(.[];.config.env.TCGGYM_SESSIONS=="1" and .config.env.TCGGYM_MAX_ROOMS=="130")
     and all(.[];.config.services[0].autostart==false and .config.services[0].autostop==false)
+    and all(.[];.config.restart=={policy:"on-failure",max_retries:10})
     and all(.[1:][];.state=="created")' "$tmp"/referee-*.json >/dev/null
   grep -q 'promote(1,10)' "$tmp/queries"
   grep -q 'hold(1,true)' "$tmp/queries"

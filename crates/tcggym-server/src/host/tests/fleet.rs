@@ -458,8 +458,8 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
     tokio::task::yield_now().await;
     let front = open(10, true).await;
     let helper = open(12, true).await;
-    let (a, _at) = listen(&front, 0).await;
-    let (h, _ht) = listen(&helper, 0).await;
+    let (a, front_task) = listen(&front, 0).await;
+    let (h, helper_task) = listen(&helper, 0).await;
     start(10, a);
     start(12, h);
     helper.pulse().await.unwrap();
@@ -474,6 +474,63 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
         )
     };
     let session = |who, code| Seat::enter_session(&addr, &game, deck(), code, None, Some(who));
+    // Free the front for a friend. The previous named invitation used its key.
+    program.cancel_invite().await.unwrap();
+    let friend = session("fixture-1", None).await.unwrap();
+    let lost = session("fixture-0", None).await.unwrap();
+    assert!(front.rooms.lock().await.contains_key(friend.code()));
+    assert!(helper.rooms.lock().await.contains_key(lost.code()));
+    let joined = session("fixture-0", Some(friend.code().into()))
+        .await
+        .unwrap();
+    assert_eq!(joined.code(), friend.code());
+    helper.pulse().await.unwrap();
+    assert!(!helper.rooms.lock().await.contains_key(lost.code()));
+    assert!(lost.status().await.is_err());
+    let another = session("fixture-2", None).await.unwrap();
+    // The creator never used the key, but already has an opponent.
+    assert!(
+        session("fixture-1", Some(another.code().into()))
+            .await
+            .err()
+            .unwrap()
+            .contains("open session")
+    );
+    assert_eq!(friend.status().await.unwrap().joined, [true, true]);
+    friend.leave_lobby().await.unwrap();
+    another.status().await.unwrap();
+    let friend = session("fixture-1", None).await.unwrap();
+    assert!(
+        session("fixture-2", Some(friend.code().into()))
+            .await
+            .err()
+            .unwrap()
+            .contains("open session")
+    );
+    another.leave_lobby().await.unwrap();
+    friend.leave_lobby().await.unwrap();
+
+    // Registered programs may open independent, identical invitations.
+    let create = || {
+        Seat::enter_room(
+            &addr,
+            &game,
+            deck(),
+            None,
+            Some(Program {
+                program_name: "example".into(),
+                level: "one".into(),
+            }),
+            Some("fixture-3"),
+            RoomOptions::default(),
+        )
+    };
+    let first = create().await.unwrap();
+    let second = create().await.unwrap();
+    assert_ne!(first.code(), second.code());
+    first.status().await.unwrap();
+    second.status().await.unwrap();
+
     // Cancel the HTTP call before the proxy delivers it to the helper.
     let (dispatched, started) = oneshot::channel();
     let (wake, asleep) = oneshot::channel();
@@ -561,4 +618,105 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
         "t"
     );
     assert_eq!(sql("select count(*) from game.summaries where match_id in (select id from game.matches where slot=12)").unwrap(),"3");
+
+    front_task.abort();
+    helper_task.abort();
+    let _ = tokio::join!(front_task, helper_task);
+    drop((helper, idle));
+    tokio::task::yield_now().await;
+    cold_burst(front, &game, deck(), sql).await;
+}
+
+async fn cold_burst(
+    mut front: Server,
+    game: &Game,
+    deck: Deck,
+    sql: impl Fn(&str) -> std::result::Result<String, String>,
+) {
+    let people = sql("insert into auth.users(id) select md5('burst-'||n)::uuid from generate_series(1,201) n;
+        select public_id from public.accounts where user_id in (select md5('burst-'||n)::uuid from generate_series(1,201) n)").unwrap();
+    let hosted = |mut server: Server| {
+        server.gate = Gate::Fixture(people.lines().map(str::to_owned).collect());
+        server.hosted = true;
+        server.limits(70, 512, 160)
+    };
+    front.release.as_mut().unwrap().share = 0;
+    let front = hosted(front);
+    sql("select game.prepare_release(14);
+         update game.deployments set machine=lpad(slot::text,14,'0'),phase='helper',front=10,
+         asleep=true,heartbeat=null,retry_at=null where slot in (11,12,14)")
+    .unwrap();
+    let mut helpers = HashMap::new();
+    for slot in [11, 12, 14] {
+        helpers.insert(format!("{slot:014}"), hosted(open(slot, true).await));
+    }
+    // Exercise the real request handler without 600 loopback connections.
+    let body = Bytes::from(
+        json(&Request::Enter {
+            rewind: false,
+            rewind_limit: None,
+            app_version: None,
+            requested_program: None,
+            has_program_seat: false,
+            post_game_reveal: None,
+            manifest: Manifest::new(game),
+            deck,
+            program: None,
+            code: None,
+        })
+        .unwrap(),
+    );
+    let request = |i| {
+        hyper::Request::post(PATH)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer fixture-{i}"))
+            .body(Full::new(body.clone()))
+            .unwrap()
+    };
+    let dispatch = async |i| {
+        let mut route = rollout::Delivery::default();
+        match front.receive(request(i), &mut route).await {
+            Err(Status::TEMPORARY_REDIRECT) => Ok(route.replay.unwrap()),
+            other => Err(other.unwrap_err()),
+        }
+    };
+    let deliver = async |(i, replay): (usize, String)| {
+        let mut req = request(i);
+        req.headers_mut()
+            .insert("fly-replay-src", replay.parse().unwrap());
+        let dest = rollout::field(req.headers(), "fly-replay-src", "instance").unwrap();
+        helpers[dest]
+            .receive(req, &mut rollout::Delivery::default())
+            .await
+    };
+    use futures_util::future::join_all;
+    let tickets = join_all((0..200).map(|i| dispatch(i))).await;
+    assert_eq!(
+        sql("select count(distinct slot) from game.reservations").unwrap(),
+        "3"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for helper in helpers.values() {
+        helper.pulse().await.unwrap();
+    }
+    let burst = tickets
+        .into_iter()
+        .enumerate()
+        .map(|(i, ticket)| deliver((i, ticket.unwrap())));
+    for reply in join_all(burst).await {
+        serde_json::from_slice::<Admission>(&reply.unwrap()).unwrap();
+    }
+    assert_eq!(sql("select count(*) from game.matches where slot in (11,12,14) and abandoned_at is null and finished_at is null").unwrap(), "200");
+    let ticket = dispatch(200).await.unwrap();
+    let held: Vec<_> = helpers
+        .values()
+        .map(|s| s.auth_slots.try_acquire_many(24).unwrap())
+        .collect();
+    assert_eq!(deliver((200, ticket)).await, Err(Status::TOO_EARLY));
+    assert_eq!(sql("select count(*) from game.reservations").unwrap(), "0");
+    drop(held);
+    let held = front.auth_slots.try_acquire_many(24).unwrap();
+    assert_eq!(dispatch(200).await, Err(Status::TOO_EARLY));
+    drop(held);
+    deliver((200, dispatch(200).await.unwrap())).await.unwrap();
 }

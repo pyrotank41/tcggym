@@ -2085,6 +2085,7 @@ impl Server {
         }
         let retry = if self.release.is_some()
             && owner.is_some()
+            && (program_id.is_none() || matches!(request, Request::Rematch { .. }))
             && matches!(
                 request,
                 Request::Enter { code: None, .. }
@@ -2675,11 +2676,15 @@ impl Server {
         })
     }
 
-    async fn receive(
+    async fn receive<B>(
         &self,
-        req: hyper::Request<Incoming>,
+        req: hyper::Request<B>,
         route: &mut rollout::Delivery,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Vec<u8>>
+    where
+        B: hyper::body::Body<Data = Bytes>,
+        B::Error: std::error::Error + Send + Sync + 'static,
+    {
         if self.hosted && req.method() == hyper::Method::GET && req.uri() == "/healthz" {
             if self
                 .release
@@ -2745,23 +2750,22 @@ impl Server {
             return Err(Status::TEMPORARY_REDIRECT);
         }
         let request = serde_json::from_slice(&bytes).map_err(|_| Status::BAD_REQUEST)?;
-        if (ticket.is_some() || failed)
-            && !matches!(
-                request,
-                Request::Enter {
-                    code: None,
-                    program: None,
-                    ..
-                } | Request::SessionEnter { code: None, .. }
-                    | Request::SessionAct {
-                        change: SessionAction::Accept { .. },
-                        ..
-                    }
-                    | Request::Rematch { .. }
-            )
-        {
+        let admission = matches!(
+            request,
+            Request::Enter { code: None, program: None, .. }
+                | Request::SessionEnter { code: None, .. }
+                | Request::SessionAct { change: SessionAction::Accept { .. }, .. }
+                | Request::Rematch { .. }
+        );
+        if (ticket.is_some() || failed) && !admission {
             return Err(FULL);
         }
+        let refuse = async || {
+            if let Some(key) = ticket {
+                let _ = self.ticket(key, None, None).await;
+            }
+            if admission { Status::TOO_EARLY } else { alerts::busy(alerts::Kind::Connections) }
+        };
         // Reserve space for active seats. Do not queue more admissions or
         // replay reconstruction work behind a full set of pending writes.
         if self.hosted
@@ -2783,7 +2787,7 @@ impl Server {
             )
             && self.in_flight.available_permits() < self.connections / 4
         {
-            return Err(alerts::busy(alerts::Kind::Connections));
+            return Err(refuse().await);
         }
         let (owner, program) = if matches!(
             request,
@@ -2823,7 +2827,14 @@ impl Server {
                         .ok_or(Status::UNAUTHORIZED)
                 })
                 .transpose()?;
-            let _permit = if self.hosted {
+            // A waking helper receives the whole burst together. Keep the
+            // wait short enough for the client to hear a retry response.
+            let _permit = if self.hosted && admission {
+                match tokio::time::timeout(Duration::from_millis(750), self.auth_slots.acquire()).await {
+                    Ok(Ok(permit)) => Some(permit),
+                    _ => return Err(refuse().await),
+                }
+            } else if self.hosted {
                 Some(
                     self.auth_slots
                         .try_acquire()
@@ -2853,11 +2864,9 @@ impl Server {
         // A timed-out socket must not cancel an in-flight commit between
         // the database acknowledgement and publishing its in-memory state.
         let server = self.clone();
-        let permit = self
-            .in_flight
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| alerts::busy(alerts::Kind::Connections))?;
+        let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
+            return Err(refuse().await);
+        };
         let ordered = head
             .headers
             .get(FINAL_ZONES_HEADER)
@@ -2888,7 +2897,7 @@ impl Server {
         let reservation = if let Some(key) = ticket {
             let account = owner.clone().ok_or(Status::UNAUTHORIZED)?;
             let room = code()?;
-            self.ticket(key, &account, Some(&room)).await?;
+            self.ticket(key, Some(&account), Some(&room)).await?;
             Some((key.to_owned(), account, room))
         } else {
             None
@@ -2904,7 +2913,7 @@ impl Server {
                 .scope(ack, ORDERED_REVIEW.scope(ordered, response))
                 .await;
             if let Some((key, account, _)) = reservation {
-                let _ = server.ticket(&key, &account, None).await;
+                let _ = server.ticket(&key, Some(&account), None).await;
             }
             (result, delivery)
         })

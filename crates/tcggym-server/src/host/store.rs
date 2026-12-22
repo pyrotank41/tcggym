@@ -95,7 +95,7 @@ const ARCHIVE_IDLE: Duration = Duration::from_secs(30);
 struct CachedReplay {
     last_read: Instant,
     code: String,
-    room: Room,
+    room: Arc<Room>,
     // One file at a time. Never reuse the other recipient's bytes.
     file: Option<((usize, bool), String)>,
 }
@@ -526,8 +526,7 @@ impl Store {
 
         // Reuse the same validated reconstruction as crash recovery. Produce a
         // new allowlisted payload, never the database row or a live session.
-        let room = self.rebuild(server, &row).await.map_err(|_| FULL)?;
-        let body = room.record_bytes()?;
+        let body = self.finished(server, &row).await?.room.record_bytes()?;
         // Recheck current credentials and commit the audit before returning
         // any bytes, even for a previously logged request.
         self.log_release(server, code, owner, hash).await?;
@@ -689,7 +688,24 @@ impl Store {
     }
 
     async fn rebuild(&self, server: &Server, row: &Row) -> DbResult<Room> {
-        let id: &str = row.get("id");
+        let rows = if row.get::<_, Option<i64>>("seed").is_some() {
+            let id: &str = row.get("id");
+            self.db.query(
+                &self.records.sql("select revision,seat,command_id,decision_revision,decision,fingerprint,reply_frame,elapsed_ms
+                 from game.commands where match_id=$1 and revision <= $2 order by revision"),
+                &[&id,&row.get::<_, i32>("revision")],
+            ).await?
+        } else {
+            Vec::new()
+        };
+        if row.get::<_, Option<&str>>("finished").is_some() {
+            let (server, row) = (server.clone(), row.clone());
+            return tokio::task::spawn_blocking(move || Self::reconstruct(&server, &row, rows)).await?;
+        }
+        Self::reconstruct(server, row, rows)
+    }
+
+    fn reconstruct(server: &Server, row: &Row, rows: Vec<Row>) -> DbResult<Room> {
         let mut saved: Meta = serde_json::from_slice(row.get("setup"))?;
         for (i, m) in saved.members.iter_mut().enumerate() {
             if let Some(member) = m {
@@ -727,11 +743,6 @@ impl Store {
             room.meta.conceded_by = None;
             room.meta.timeout = None;
             room.deal(seed as u64).map_err(|_| "Invalid deal.")?;
-            let rows = self.db.query(
-                &self.records.sql("select revision,seat,command_id,decision_revision,decision,fingerprint,reply_frame,elapsed_ms
-                 from game.commands where match_id=$1 and revision <= $2 order by revision"),
-                &[&id,&(saved.private_revision as i32)],
-            ).await?;
             for event in rows {
                 let revision = event.get::<_, i32>(0) as u64;
                 let seat = event.get::<_, i16>(1) as usize;
@@ -819,7 +830,7 @@ impl Store {
             *cache = Some(CachedReplay {
                 last_read: Instant::now(),
                 code: code.into(),
-                room,
+                room: Arc::new(room),
                 file: None,
             });
         }
@@ -879,6 +890,25 @@ impl Store {
         self.rebuild(server, &row).await.map_err(|_| FULL)
     }
 
+    // Both records and downloads need the same validated command log.
+    // Callers check membership and current credentials before every lookup.
+    async fn finished(&self, server: &Server, row: &Row) -> Result<tokio::sync::MappedMutexGuard<'_, CachedReplay>> {
+        let code: &str = row.get("id");
+        let mut cache = self.cache.lock().await;
+        if cache.as_ref().is_none_or(|entry| entry.code != code) {
+            *cache = None;
+            *cache = Some(CachedReplay {
+                last_read: Instant::now(),
+                code: code.into(),
+                room: Arc::new(self.rebuild(server, row).await.map_err(|_| FULL)?),
+                file: None,
+            });
+        }
+        let mut entry = tokio::sync::MutexGuard::map(cache, |c| c.as_mut().unwrap());
+        entry.last_read = Instant::now();
+        Ok(entry)
+    }
+
     pub async fn archive(&self, server: &Server, request: Request, owner: &str) -> Result<Vec<u8>> {
         match request {
             Request::History { before } => {
@@ -928,19 +958,7 @@ impl Store {
                     .map_err(|_| FULL)?
                     .ok_or(Status::NOT_FOUND)?;
                 let viewer = usize::from(row.get::<_, Option<&str>>("player1") == Some(owner));
-                let mut cache = self.cache.lock().await;
-                if cache.as_ref().is_none_or(|entry| entry.code != *code) {
-                    // Free the previous room before allocating the replacement.
-                    *cache = None;
-                    *cache = Some(CachedReplay {
-                        last_read: Instant::now(),
-                        code: code.clone(),
-                        room: self.rebuild(server, &row).await.map_err(|_| FULL)?,
-                        file: None,
-                    });
-                }
-                let entry = cache.as_mut().unwrap();
-                entry.last_read = Instant::now();
+                let mut entry = self.finished(server, &row).await?;
                 if let Request::Download { offset, .. } = request {
                     let room = &entry.room;
                     let both = room.meta.program_seat == Some(1 - viewer)
@@ -952,8 +970,15 @@ impl Store {
                         });
                     let key = (viewer, ordered_review());
                     if entry.file.as_ref().is_none_or(|(cached, _)| *cached != key) {
-                        entry.file =
-                            Some((key, room.download(viewer, row.get("finished"), both)?));
+                        // Keep one encoder per cache and preserve the caller's
+                        // protocol version across the thread boundary.
+                        let room = room.clone();
+                        let finished = row.get("finished");
+                        entry.file = None;
+                        let file = tokio::task::spawn_blocking(move || {
+                            ORDERED_REVIEW.sync_scope(key.1, || room.download(viewer, finished, both))
+                        }).await.map_err(|_| FULL)??;
+                        entry.file = Some((key, file));
                     }
                     if both {
                         self.log_release(server, code, owner, None).await?;

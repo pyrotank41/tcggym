@@ -29,7 +29,13 @@ case "${2:-}" in
     exit;;
   hold|resume)
     pause=false
-    if [[ $2 == hold ]]; then pause=true; fi
+    if [[ $2 == hold ]]; then
+      pause=true
+      if [[ ${3:-} != --force ]]; then
+        [[ $(sql "select fleet from $schema.deployments where slot=$active") == t ]] ||
+          refuse "Pre-fleet front returns 500 for new rooms during a hold. Use hold --force to proceed."
+      fi
+    fi
     sql "select $schema.hold($active,$pause)"
     exit;;
   stage|promote|discard) n=${3:?Expected candidate slot}; [[ "$n" =~ ^[1-9][0-9]{0,7}$ ]] || refuse "Invalid slot";;
@@ -102,8 +108,9 @@ if [[ "$2" == stage ]]; then
     jq --arg slot "$slot" '.env.TCGGYM_RELEASE_SLOT=$slot | .services[0].autostart=false' <<<"$config" > "$tmp/config.json"
     found=$(lookup "$slot")
     if [[ "$found" == '[]' && -z "$registered" ]]; then
+      # flyctl replaces the whole restart block if --restart is set.
       fly machine create "$image" --name "referee-$slot" -a "$app" -r ord --vm-size "$size" \
-        --vm-memory "$mem" --machine-config "$tmp/config.json" --restart on-failure --autostart=false --autostop=off
+        --vm-memory "$mem" --machine-config "$tmp/config.json"
       found=$(lookup "$slot")
     fi
     machine=$(jq -er --arg image "$image" --slurpfile want "$tmp/config.json" \

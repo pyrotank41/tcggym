@@ -2829,16 +2829,30 @@ async fn only_the_selected_program_can_pull_the_finished_record() {
             .unwrap();
             (person, program)
         } else {
-            let person = Seat::enter_with_program(&addr, game, example_list(), None, Some(human))
-                .await
-                .unwrap();
-            let program = Seat::enter_as(
+            let options = |has_program_seat| RoomOptions {
+                rewind: ending == "normal",
+                has_program_seat,
+                ..Default::default()
+            };
+            let person = Seat::enter_room(
                 &addr,
                 game,
-                "test-green".into(),
+                example_list(),
+                None,
+                None,
+                Some(human),
+                options(true),
+            )
+            .await
+            .unwrap();
+            let program = Seat::enter_room(
+                &addr,
+                game,
+                Deck::Registered("test-green".into()),
                 Some(person.code().into()),
                 Some(label()),
                 Some(program_access),
+                options(false),
             )
             .await
             .unwrap();
@@ -3039,8 +3053,23 @@ async fn only_the_selected_program_can_pull_the_finished_record() {
         }
         let replay = full.rebuild_with(&server.catalogs[0].game).unwrap();
         assert_eq!(replay.state(replay.steps()).unwrap().replay(), expected);
+        if ending == "normal" {
+            // Time a cold reconstruction separately from transport. Debug
+            // replay on a loaded test host can exceed one client request.
+            server.store.as_ref().unwrap().release_idle_archive(Instant::now() + Duration::from_secs(60));
+            let start = Instant::now();
+            let first = server.handle(
+                Request::Download { code: id.clone(), offset: 0 },
+                Some(players()[0].clone()),
+            );
+            tokio::time::timeout(Duration::from_secs(20), first).await.unwrap().unwrap();
+            eprintln!("Cold download with rewind ({} steps): {:?}", replay.steps(), start.elapsed());
+        }
+        // Fetch and validate every chunk with the unchanged client timeout.
+        let start = Instant::now();
         let downloaded = download::fetch(&addr, human, &id).await.unwrap();
         if ending == "normal" {
+            eprintln!("Full download transfer and validation ({} bytes): {:?}", downloaded.len(), start.elapsed());
             save_download_fixture("both", &downloaded);
         }
         let file = download::Replay::open(&downloaded).unwrap();

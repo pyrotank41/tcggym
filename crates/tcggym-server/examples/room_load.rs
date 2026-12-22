@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tcggym_engine::{Game, Rng};
-use tcggym_server::{BUSY, HOSTED_ADDRESS, Seat, download, host::Server};
+use tcggym_server::{BUSY, Deck, HOSTED_ADDRESS, Seat, download, host::Server};
 use tokio::{task::JoinSet, time::sleep};
 
 type Pair = [Seat; 2];
@@ -47,12 +47,23 @@ where
     }
 }
 
+/// The players bring their own lists, as most do. The referee prepares a deck for every such seat.
+fn list(game: &Game, deck: &str) -> Deck {
+    let mut counts = BTreeMap::new();
+    for &card in &game.decks[game.deck_index(deck).expect("test deck")].cards {
+        *counts.entry(game.cards[card].id.clone()).or_insert(0) += 1;
+    }
+    Deck::List {
+        cards: counts.into_iter().collect(),
+    }
+}
+
 async fn open(game: &Game, access: &Access, retries: &mut usize) -> Result<Pair, String> {
     let a = patient(retries, || {
-        Seat::enter_as(
+        Seat::enter_deck(
             address(),
             game,
-            "test-red".into(),
+            list(game, "test-red"),
             None,
             None,
             bearer(access, 0),
@@ -68,10 +79,10 @@ async fn open(game: &Game, access: &Access, retries: &mut usize) -> Result<Pair,
         return Err("Game version mismatch".into());
     }
     let b = patient(retries, || {
-        Seat::enter_as(
+        Seat::enter_deck(
             address(),
             game,
-            "test-green".into(),
+            list(game, "test-green"),
             Some(code.clone()),
             None,
             bearer(access, 1),

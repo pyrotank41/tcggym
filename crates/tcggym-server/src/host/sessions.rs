@@ -306,7 +306,6 @@ impl Server {
         };
         let mut updated = Room::new(
             cat.game.clone(),
-            cat.files.clone(),
             setup.manifest,
             Some(id.clone()),
             None,
@@ -594,8 +593,7 @@ impl Server {
                     return Err(INVALID);
                 }
                 let requested = program_deck.as_ref().map(|d| value!(d));
-                record::match_game(&cat.game, &cat.files, &choice.manifest, decks)
-                    .map_err(|_| INVALID)?;
+                record::match_game(&cat.game, &choice.manifest, decks).map_err(|_| INVALID)?;
                 let offer_id = code()?;
                 let nonce = token()?;
                 let mut data = value!(SessionOffer {
@@ -674,7 +672,6 @@ impl Server {
                 }
                 let mut room = Room::new(
                     cat.game.clone(),
-                    cat.files.clone(),
                     offer.setup.manifest,
                     None,
                     program.as_ref().map(|_| 1),

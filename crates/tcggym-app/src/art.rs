@@ -65,7 +65,7 @@ impl App {
         let src = g.art_source.clone().ok_or("this pack has no card art source")?;
         let mut seen = std::collections::BTreeSet::new();
         let (mut items, mut invalid) = (Vec::new(), Vec::new());
-        for c in &g.cards {
+        for c in g.cards.iter() {
             if !seen.insert(c.id.clone()) {
                 continue;
             }

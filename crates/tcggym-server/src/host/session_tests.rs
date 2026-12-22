@@ -492,7 +492,6 @@ fn named_sessions_cannot_start_without_the_matching_record_grant() {
     let cat = server.catalog(&manifest).unwrap();
     let mut room = Room::new(
         cat.game.clone(),
-        cat.files.clone(),
         manifest.clone(),
         None,
         Some(1),

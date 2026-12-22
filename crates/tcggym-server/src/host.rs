@@ -29,7 +29,7 @@ use std::{
     time::Instant,
 };
 pub use store::Records;
-use tcggym_engine::{Game, State};
+use tcggym_engine::{Game, Loader, State};
 use tokio::{
     net::TcpListener,
     sync::{Mutex as AsyncMutex, Semaphore, watch},
@@ -333,19 +333,16 @@ struct Meta {
     timeout: Option<Timeout>,
 }
 
-type PackFiles = Arc<Vec<(String, String)>>;
-
 impl Meta {
-    fn match_game(&self, base: &Arc<Game>, files: &PackFiles) -> Result<Arc<Game>> {
+    fn match_game(&self, base: &Arc<Game>) -> Result<Arc<Game>> {
         let decks = self.members.each_ref().map(|m| m.as_ref().map(|m| &m.deck));
-        record::match_game(base, files, &self.manifest, decks).map_err(|_| INVALID)
+        record::match_game(base, &self.manifest, decks).map_err(|_| INVALID)
     }
 }
 
 #[derive(Clone)]
 struct Room {
     points: Vec<rewind::Point>,
-    files: PackFiles,
     game: Arc<Game>,
     meta: Meta,
     state: Option<State>,
@@ -359,7 +356,6 @@ struct Room {
 impl Room {
     fn new(
         game: Arc<Game>,
-        files: PackFiles,
         manifest: Manifest,
         invite: Option<String>,
         program_seat: Option<usize>,
@@ -404,7 +400,6 @@ impl Room {
         Ok(Self {
             points: Vec::new(),
             game,
-            files,
             meta,
             state: None,
             streams: Default::default(),
@@ -513,7 +508,7 @@ impl Room {
             return Err(Status::CONFLICT);
         }
         m.members[seat] = Some(member);
-        m.match_game(&self.game, &self.files)?;
+        m.match_game(&self.game)?;
         if m.members.iter().all(Option::is_some) {
             m.invite = None;
         }
@@ -602,7 +597,7 @@ impl Room {
             self.meta.take_backs = Some(rewind::Journal::new());
         }
         let m = &self.meta;
-        let game = m.match_game(&self.game, &self.files)?;
+        let game = m.match_game(&self.game)?;
         if m.members.iter().any(Option::is_none) {
             return Err(INVALID);
         }
@@ -1050,7 +1045,7 @@ impl Room {
                     return Err(Status::CONFLICT);
                 }
                 self.meta.members[viewer].as_mut().unwrap().deck = deck;
-                self.meta.match_game(&self.game, &self.files)?;
+                self.meta.match_game(&self.game)?;
                 self.meta.clock = Clock::new(timer, now);
                 self.reset(now);
                 json(&self.status(viewer))
@@ -1215,7 +1210,6 @@ impl Budget {
 
 struct Catalog {
     game: Arc<Game>,
-    files: PackFiles,
     original: bool,
 }
 
@@ -1278,6 +1272,14 @@ pub fn with_cards(
     rules: Vec<Vec<(String, String)>>,
     cards: &[tcggym_app::cards::Cards],
 ) -> std::result::Result<Vec<Vec<(String, String)>>, String> {
+    combine(&mut Loader::default(), rules, cards)
+}
+
+fn combine(
+    loader: &mut Loader,
+    rules: Vec<Vec<(String, String)>>,
+    cards: &[tcggym_app::cards::Cards],
+) -> std::result::Result<Vec<Vec<(String, String)>>, String> {
     let version = |files: &[(String, String)]| {
         files
             .iter()
@@ -1308,7 +1310,7 @@ pub fn with_cards(
     };
     for files in &all {
         if version(files).contains('+') {
-            known.insert(identity(Game::load(files).map_err(|e| e.to_string())?));
+            known.insert(identity(loader.load(files).map_err(|e| e.to_string())?));
         }
     }
     let mut combined = Vec::new();
@@ -1316,7 +1318,7 @@ pub fn with_cards(
         for release in cards {
             // Like the desktop: a combination below `min_rules` or one that doesn't load is skipped, not fatal.
             match release.combine(files) {
-                Ok(Some(candidate)) => match Game::load(&candidate) {
+                Ok(Some(candidate)) => match loader.load(&candidate) {
                     Ok(game) => {
                         if known.insert(identity(game)) {
                             combined.push(candidate);
@@ -1371,11 +1373,13 @@ impl Server {
         };
         // The beta server hosts only beta formats (TCGGYM_ROOM_FORMATS=beta), which also keeps its memory small.
         let beta_only = std::env::var("TCGGYM_ROOM_FORMATS").as_deref() == Ok("beta");
-        Self::from_catalogs_where(with_cards(versions, &cards)?, beta_only)
+        let mut loader = Loader::default();
+        let versions = combine(&mut loader, versions, &cards)?;
+        drop(cards);
+        Self::install(&mut loader, versions, beta_only)
     }
 
     /// Inputs come from the host's trusted installation, never the seat API.
-    /// Keep the bytes and their compiled game together for the referee's lifetime.
     pub fn from_catalogs(
         versions: impl IntoIterator<Item = Vec<(String, String)>>,
     ) -> std::result::Result<Self, String> {
@@ -1384,6 +1388,15 @@ impl Server {
 
     /// Keep only the selected channel, including when the default format is a variant.
     pub fn from_catalogs_where(
+        versions: impl IntoIterator<Item = Vec<(String, String)>>,
+        beta_only: bool,
+    ) -> std::result::Result<Self, String> {
+        Self::install(&mut Loader::default(), versions, beta_only)
+    }
+
+    // Versions and formats of a game are mostly the same cards. One loader for all of them keeps each card once.
+    fn install(
+        loader: &mut Loader,
         versions: impl IntoIterator<Item = Vec<(String, String)>>,
         beta_only: bool,
     ) -> std::result::Result<Self, String> {
@@ -1401,7 +1414,7 @@ impl Server {
             if files.windows(2).any(|pair| pair[0].0 == pair[1].0) {
                 return Err("Duplicate file in game release.".into());
             }
-            let game = Game::load(&files).map_err(|e| e.to_string())?;
+            let game = loader.load(&files).map_err(|e| e.to_string())?;
             if !game.supports_online_rooms() {
                 // An extra operator folder must not disable an installed, ready game.
                 eprintln!("Skipping {}. {UNSUPPORTED_GAME}", game.manifest.pack_id);
@@ -1422,21 +1435,18 @@ impl Server {
                 })
                 .map(|f| f.id.clone())
                 .collect();
-            let files = Arc::new(files);
             if keep(&game) {
                 catalogs.push(Catalog {
                     game: Arc::new(game),
-                    files: files.clone(),
                     original: true,
                 });
             }
             for id in formats {
-                let variant = for_format(&files, Some(&id))?;
-                let game = Game::load(&variant).map_err(|e| e.to_string())?;
+                let variant = record::for_format_with(loader, &files, Some(&id))?;
+                let game = loader.load(&variant).map_err(|e| e.to_string())?;
                 if keep(&game) {
                     catalogs.push(Catalog {
                         game: Arc::new(game),
-                        files: Arc::new(variant),
                         original: false,
                     });
                 }
@@ -1483,6 +1493,11 @@ impl Server {
 
     fn catalog(&self, required: &Manifest) -> Option<&Catalog> {
         self.catalogs.iter().find(|c| required.matches(&c.game))
+    }
+
+    /// Every installed game, one per card list and format.
+    pub fn games(&self) -> impl Iterator<Item = &Arc<Game>> {
+        self.catalogs.iter().map(|c| &c.game)
     }
 
     pub fn matching_game(&self, required: &Manifest) -> Option<Arc<Game>> {
@@ -1683,9 +1698,7 @@ impl Server {
                 // Never deserialize a stranger's replay just because a
                 // caller knows a room code.
                 let mut room = store.for_key(self, key, now).await?;
-                if self.hosted {
-                    room.compact();
-                }
+                room.compact();
                 rooms.insert(key.code.clone(), room);
             }
             ids.push(key.code.clone());
@@ -2206,7 +2219,6 @@ impl Server {
                         id.clone(),
                         Room::new(
                             catalog.game.clone(),
-                            catalog.files.clone(),
                             manifest,
                             Some(id),
                             if member.program.is_some() {
@@ -2244,7 +2256,6 @@ impl Server {
                     Some(_) => return Err(Status::CONFLICT),
                     None => Room::new(
                         old.game.clone(),
-                        old.files.clone(),
                         old.meta.manifest.clone(),
                         None,
                         old.meta.program_seat,
@@ -2276,9 +2287,7 @@ impl Server {
                 {
                     return Err(Status::FORBIDDEN);
                 }
-                if self.hosted
-                    && let Some(frame) = room.old_reply(viewer, &other)?
-                {
+                if let Some(frame) = room.old_reply(viewer, &other)? {
                     let ended = room.ended();
                     drop(rooms);
                     return self
@@ -2348,7 +2357,7 @@ impl Server {
                     rooms = self.rooms.lock().await;
                 }
                 // Older replies come from the durable log. Without records, the room keeps them all.
-                if self.hosted && self.store.is_some() {
+                if self.store.is_some() {
                     next.compact();
                 }
                 let current = rooms.get_mut(&id).ok_or(FULL)?;
@@ -2386,7 +2395,6 @@ impl Server {
             if let Some(deck) = program_deck {
                 record::match_game(
                     &room.game,
-                    &room.files,
                     &room.meta.manifest,
                     [Some(&member.deck), Some(&deck)],
                 )

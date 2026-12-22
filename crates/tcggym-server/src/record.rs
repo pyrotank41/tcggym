@@ -2,7 +2,7 @@
 //! invitation state, or serialized server session.
 use super::*;
 use std::sync::Arc;
-use tcggym_engine::State;
+use tcggym_engine::{Loader, State};
 
 pub(crate) const CUSTOM_IDS: [&str; 2] = ["room-seat-0", "room-seat-1"];
 
@@ -99,7 +99,11 @@ impl PostGameReveal {
         let mut life = zones.life.clone();
         hand.sort_unstable();
         life.sort_unstable();
-        Self { deck: zones.deck_list.clone(), hand, life }
+        Self {
+            deck: zones.deck_list.clone(),
+            hand,
+            life,
+        }
     }
 }
 
@@ -168,9 +172,18 @@ pub fn for_format(
     files: &[(String, String)],
     format: Option<&str>,
 ) -> Result<Vec<(String, String)>, String> {
+    for_format_with(&mut Loader::default(), files, format)
+}
+
+/// `for_format` for a caller that loads several versions of a game.
+pub(crate) fn for_format_with(
+    loader: &mut Loader,
+    files: &[(String, String)],
+    format: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
     let mut files = files.to_vec();
     let Some(id) = format else { return Ok(files) };
-    let base = Game::load(&files).map_err(|e| e.to_string())?;
+    let base = loader.load(&files).map_err(|e| e.to_string())?;
     if base.ruleset.deck_rules.default_format.as_deref() == Some(id)
         && base.decks.iter().all(|d| d.format.as_deref() == Some(id))
     {
@@ -193,7 +206,7 @@ pub fn for_format(
     }
     // A previously registered recipe can become illegal in the new list.
     // Keep the other valid recipes. Never suppress a catalog or rule error.
-    while let Err(e) = Game::load(&files) {
+    while let Err(e) = loader.load(&files) {
         let Some(i) = files
             .iter()
             .position(|(p, _)| p.starts_with("decks/") && p == &e.file)
@@ -221,7 +234,6 @@ pub(crate) fn recipe_file(
 // Use the same recipe loader for admission, recovery and the recipient.
 pub(crate) fn match_game(
     base: &Arc<Game>,
-    files: &[(String, String)],
     manifest: &Manifest,
     decks: [Option<&Deck>; 2],
 ) -> Result<Arc<Game>, String> {
@@ -247,9 +259,9 @@ pub(crate) fn match_game(
     if additions.is_empty() {
         return Ok(base.clone());
     }
-    let mut overlay = files.to_vec();
-    overlay.extend(additions);
-    Game::load(&overlay).map(Arc::new).map_err(|_| BAD.into())
+    base.with_decks(&additions)
+        .map(Arc::new)
+        .map_err(|_| BAD.into())
 }
 
 pub(crate) fn deck_ids(decks: [&Deck; 2]) -> [&str; 2] {
@@ -273,21 +285,20 @@ impl PostGameRecord {
     }
 
     pub fn rebuild(&self, files: &[(String, String)]) -> Result<RecordReplay, String> {
-        let prepared = for_format(files, self.manifest.format_id())?;
-        let files = prepared.as_slice();
-        let base = Arc::new(Game::load(files).map_err(|_| BAD)?);
+        let mut loader = Loader::default();
+        let files = for_format_with(&mut loader, files, self.manifest.format_id())?;
+        self.rebuild_with(&Arc::new(loader.load(&files).map_err(|_| BAD)?))
+    }
+
+    /// `rebuild` with the installed game of this record's version and format.
+    pub fn rebuild_with(&self, base: &Arc<Game>) -> Result<RecordReplay, String> {
         if !matches!(self.version, 1 | 2)
-            || !self.manifest.matches(&base)
+            || !self.manifest.matches(base)
             || (self.version == 2) != (self.result["rewind_enabled"] == true)
         {
             return Err(BAD.into());
         }
-        let game = match_game(
-            &base,
-            files,
-            &self.manifest,
-            self.decks.each_ref().map(Some),
-        )?;
+        let game = match_game(base, &self.manifest, self.decks.each_ref().map(Some))?;
         let ids = deck_ids(self.decks.each_ref());
         for (i, id) in ids.iter().enumerate() {
             let deck = &game.decks[game.deck_index(id).ok_or(BAD)?];

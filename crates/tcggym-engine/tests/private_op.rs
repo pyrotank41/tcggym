@@ -197,7 +197,7 @@ fn five_hundred_random_two_deck_games_finish_and_pass_every_check() {
     let mut never: Vec<String> = Vec::new();
     let mut effect_gaps: Vec<String> = Vec::new();
     let mut by_card: BTreeMap<String, usize> = BTreeMap::new();
-    for c in &g.cards {
+    for c in g.cards.iter() {
         if !c.needs.is_empty() {
             continue;
         }

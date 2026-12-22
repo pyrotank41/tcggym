@@ -39,7 +39,6 @@ impl LocalRoom {
         let mut server = Server::from_catalogs_where([files], beta_format(&selected))?;
         let catalog = server.catalog(&Manifest::new(&selected)).ok_or(MISMATCH)?;
         let game = catalog.game.clone();
-        let files = catalog.files.clone();
         let manifest = Manifest::new(&game);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -54,7 +53,6 @@ impl LocalRoom {
         };
         let mut room = Room::new(
             game,
-            files,
             manifest.clone(),
             Some(invite.clone()),
             Some(1),

@@ -1228,7 +1228,7 @@ impl State {
                     if game.cards[def].effects.get(*effect).and_then(|e| e.once) != Some(OnceScope::Name) {
                         return Err(bad("a used ability is not a once-per-name ability".into()));
                     }
-                    Used::Name(game.cards[def].name_group, *effect)
+                    Used::Name(game.name_groups[def], *effect)
                 }
             };
             if used.contains(&u) {

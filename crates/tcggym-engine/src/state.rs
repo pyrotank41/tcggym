@@ -182,7 +182,7 @@ impl CardInst {
         self.base_sets.clear();
     }
     /// The base value of a stat: the printed one, or the highest one an effect set (rules 4-9-2, 4-9-2-1).
-    pub(crate) fn base(&self, cards: &[CardDef], stat: usize) -> i64 {
+    pub(crate) fn base(&self, cards: &[Arc<CardDef>], stat: usize) -> i64 {
         self.base_sets.iter().filter(|set| set.stat == stat && !set.fixed).map(|set| set.value).max().unwrap_or(cards[self.def].stats[stat])
     }
 
@@ -723,7 +723,7 @@ pub struct State {
 
 /// The value of a stat on a card before continuous effects: base, temporary bonuses and the bonus of
 /// each attached card (which may count only on its owner's turn), not yet clamped to the stat's minimum.
-pub(crate) fn core_stat_unclamped(rs: &Ruleset, cards: &[CardDef], inst: &CardInst, stat: usize, owner_turn: bool) -> i64 {
+pub(crate) fn core_stat_unclamped(rs: &Ruleset, cards: &[Arc<CardDef>], inst: &CardInst, stat: usize, owner_turn: bool) -> i64 {
     if let Some(value) = inst.fixed_value(stat) {
         return value;
     }
@@ -745,7 +745,7 @@ pub(crate) fn core_stat_unclamped(rs: &Ruleset, cards: &[CardDef], inst: &CardIn
 
 /// The value of a stat on a card that cannot be affected by continuous effects (a card in hand, or the
 /// inputs of a continuous effect's own filter): base, bonuses and attachments, clamped to the minimum.
-pub(crate) fn stat_of(rs: &Ruleset, cards: &[CardDef], inst: &CardInst, stat: usize, owner_turn: bool) -> i64 {
+pub(crate) fn stat_of(rs: &Ruleset, cards: &[Arc<CardDef>], inst: &CardInst, stat: usize, owner_turn: bool) -> i64 {
     core_stat_unclamped(rs, cards, inst, stat, owner_turn).max(rs.stat_mins[stat])
 }
 
@@ -3327,7 +3327,7 @@ impl State {
         match d.effects[effect].once {
             None => false,
             Some(OnceScope::Card) => self.used.contains(&Used::Card(handle, effect)),
-            Some(OnceScope::Name) => self.used.contains(&Used::Name(d.name_group, effect)),
+            Some(OnceScope::Name) => self.used.contains(&Used::Name(self.game.0.name_groups[def], effect)),
         }
     }
 
@@ -3341,7 +3341,7 @@ impl State {
         match d.effects[effect].once {
             None => {}
             Some(OnceScope::Card) => self.used.push(Used::Card(handle, effect)),
-            Some(OnceScope::Name) => self.used.push(Used::Name(d.name_group, effect)),
+            Some(OnceScope::Name) => self.used.push(Used::Name(self.game.0.name_groups[def], effect)),
         }
     }
 

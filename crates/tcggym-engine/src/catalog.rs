@@ -2,6 +2,7 @@
 //! indices here, so the running game never looks up strings.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visibility {
@@ -452,7 +453,7 @@ impl Filter {
         self.matches_def_with(&game.cards, &game.ruleset, def)
     }
     /// `matches_def` given the cards and the ruleset (while a pack loads).
-    pub fn matches_def_with(&self, cards: &[CardDef], rs: &Ruleset, def: usize) -> bool {
+    pub fn matches_def_with(&self, cards: &[Arc<CardDef>], rs: &Ruleset, def: usize) -> bool {
         let c = &cards[def];
         self.kind_ok(c.kind)
             && self.stats.iter().all(|&(s, op, val)| op.test(c.stats[s].max(rs.stat_mins[s]), val))
@@ -1800,8 +1801,6 @@ pub struct CardDef {
     pub continuous: Vec<Continuous>,
     /// Keyword flags (indices into `Ruleset::flags`).
     pub flags: Vec<usize>,
-    /// Index of the first card with the same name (cards that share a name share once-per-name limits).
-    pub name_group: usize,
     /// Names the card is also treated as having (in every zone): name filters test them too.
     pub alt_names: Vec<String>,
     /// The card's own text lifts the copy limit: a deck may hold any number of it (rules 5-1-2-3, 5-1-2-4, 1-3-1).
@@ -1915,8 +1914,12 @@ pub struct Game {
     /// and the family owns the rules; see `crate::family`).
     pub family: Option<crate::family::FamilySetup>,
     pub ruleset: Ruleset,
-    pub cards: Vec<CardDef>,
-    pub card_index: BTreeMap<String, usize>,
+    /// Shared between games loaded together (`Loader`) and with the games made from this one (`with_decks`).
+    pub cards: Arc<Vec<Arc<CardDef>>>,
+    pub card_index: Arc<BTreeMap<String, usize>>,
+    /// For each card, the index of the first card with the same name (cards that share a name share once-per-name limits).
+    pub name_groups: Arc<Vec<usize>>,
+    pub(crate) source: Arc<crate::pack::Source>,
     pub decks: Vec<Deck>,
     /// Format files (`formats/<id>.json`).
     pub formats: Vec<FormatDef>,
@@ -1983,7 +1986,7 @@ impl Game {
         self.family.as_ref().map(|f| f.name())
     }
     pub fn card(&self, id: &str) -> Option<&CardDef> {
-        self.card_index.get(id).map(|&i| &self.cards[i])
+        self.card_index.get(id).map(|&i| &*self.cards[i])
     }
     pub(crate) fn deck_formats(&self, decks: &[String]) -> Vec<Option<String>> {
         decks.iter().map(|id| self.deck_index(id).and_then(|i| self.decks[i].format.clone())).collect()

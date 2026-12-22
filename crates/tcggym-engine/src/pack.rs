@@ -8,7 +8,8 @@ use crate::catalog::*;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const RULESET_FILE: &str = "ruleset/ruleset.json";
@@ -5838,7 +5839,6 @@ fn compile_card(file: &str, raw: RawCard, rs: &Ruleset) -> Result<CardDef, PackE
         effects,
         continuous,
         flags,
-        name_group: 0,
         alt_names: raw.also_names,
         any_copies: raw.any_copies,
         rules,
@@ -5857,6 +5857,10 @@ impl Game {
     /// Load a pack from in-memory files: `(path, contents)` with `/` separators, relative
     /// to the pack root. The core does no file access; the caller reads the files.
     pub fn load(files: &[(String, String)]) -> Result<Game, PackError> {
+        Game::load_shared(files, None)
+    }
+
+    fn load_shared(files: &[(String, String)], mut shared: Option<&mut Loader>) -> Result<Game, PackError> {
         let mut sorted: Vec<&(String, String)> = files
             .iter()
             .filter(|(p, _)| {
@@ -5868,16 +5872,15 @@ impl Game {
             })
             .collect();
         sorted.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for (p, c) in &sorted {
-            fnv1a(&mut hash, p.as_bytes());
-            fnv1a(&mut hash, &[0]);
-            if p == MANIFEST_FILE {
-                fnv1a(&mut hash, manifest_for_hash(c).as_bytes());
-            } else {
-                fnv1a(&mut hash, c.as_bytes());
-            }
-            fnv1a(&mut hash, &[0]);
+        // `cards/` sorts first, so the hash of the cards alone is a prefix of the pack hash.
+        let after_cards = sorted.partition_point(|(p, _)| p.starts_with("cards/"));
+        let mut cards_hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for (p, c) in &sorted[..after_cards] {
+            hash_file(&mut cards_hash, p, c);
+        }
+        let mut hash = cards_hash;
+        for (p, c) in &sorted[after_cards..] {
+            hash_file(&mut hash, p, c);
         }
         let get = |path: &str| sorted.iter().find(|(p, _)| p == path).map(|(_, c)| c.as_str());
         let manifest_text = get(MANIFEST_FILE).ok_or_else(|| PackError::new(MANIFEST_FILE, "", "file is missing"))?;
@@ -5923,11 +5926,18 @@ impl Game {
                 format!("manifest says `{}` but the ruleset file is `{}`", rm.ruleset_version, ruleset.version),
             ));
         }
-        let mut cards: Vec<CardDef> = Vec::new();
+        let ruleset_key = shared.as_mut().map(|l| l.ruleset(ruleset_text));
+        let mut cards: Vec<Arc<CardDef>> = Vec::with_capacity(after_cards);
         let mut card_index = BTreeMap::new();
-        for (p, c) in sorted.iter().filter(|(p, _)| p.starts_with("cards/")) {
-            let raw: RawCard = parse_file(p, c)?;
-            let card = compile_card(p, raw, &ruleset)?;
+        for (p, c) in &sorted[..after_cards] {
+            let compile = || {
+                let raw: RawCard = parse_file(p, c)?;
+                compile_card(p, raw, &ruleset).map(compact)
+            };
+            let card = match (shared.as_mut(), ruleset_key) {
+                (Some(l), Some(key)) => l.card(key, p, c, compile)?,
+                _ => compile()?,
+            };
             if card_index.insert(card.id.clone(), cards.len()).is_some() {
                 return Err(PackError::new(p, "id", format!("duplicate card id `{}`", card.id)));
             }
@@ -5948,10 +5958,8 @@ impl Game {
                 ));
             }
         }
-        for i in 0..cards.len() {
-            let first = cards.iter().position(|c| c.name == cards[i].name).unwrap_or(i);
-            cards[i].name_group = first;
-        }
+        let mut first_of_name = HashMap::new();
+        let mut name_groups: Vec<usize> = cards.iter().enumerate().map(|(i, c)| *first_of_name.entry(c.name.as_str()).or_insert(i)).collect();
         // Format files: dated ban and restriction lists, kept apart from the ruleset.
         let mut formats: Vec<FormatDef> = Vec::new();
         // The resource variants the formats define (card index, definition), so a repeated definition is shared.
@@ -6064,7 +6072,7 @@ impl Game {
                     Some(_) => return Err(PackError::new(p, format!("{f}.id"), format!("`{}` is already a card (or a different variant)", v.id))),
                     None => {
                         let ci = cards.len();
-                        cards.push(CardDef {
+                        let card = CardDef {
                             preview: false,
                             block: None,
                             id: v.id.clone(),
@@ -6079,7 +6087,6 @@ impl Game {
                             effects: Vec::new(),
                             continuous: Vec::new(),
                             flags: Vec::new(),
-                            name_group: ci,
                             alt_names: Vec::new(),
                             any_copies: false,
                             rules: CardRules::default(),
@@ -6089,7 +6096,12 @@ impl Game {
                             attach_bonus: v.attach_bonus,
                             resource_first: v.first,
                             supplied_by: Some(raw.id.clone()),
+                        };
+                        cards.push(match (shared.as_mut(), ruleset_key) {
+                            (Some(l), Some(key)) => l.variant(key, card),
+                            _ => compact(card),
                         });
+                        name_groups.push(ci);
                         card_index.insert(v.id.clone(), ci);
                         variant_specs.push((ci, v.clone()));
                         ci
@@ -6127,202 +6139,8 @@ impl Game {
         }
         let mut decks: Vec<Deck> = Vec::new();
         for (p, c) in sorted.iter().filter(|(p, _)| p.starts_with("decks/")) {
-            let raw: RawDeck = parse_file(p, c)?;
-            let stem = p.rsplit('/').next().unwrap_or(p).trim_end_matches(".json");
-            if stem != raw.id {
-                return Err(PackError::new(p, "id", format!("file name must match the deck id (`{}`)", raw.id)));
-            }
-            if decks.iter().any(|d| d.id == raw.id) {
-                return Err(PackError::new(p, "id", "duplicate deck id"));
-            }
-            // Count copies per card with a map and check limits before expanding anything,
-            // so a huge `count` cannot ask for memory.
-            let mut counts: BTreeMap<usize, u64> = BTreeMap::new();
-            let mut size: u64 = 0;
-            // A leader's exact kind counts move the deck size bounds by the difference from the ruleset's limits for those kinds.
-            let (mut min_size, mut max_size) = (ruleset.deck_rules.min_size as i64, ruleset.deck_rules.max_size as i64);
-            let primary_unit_def = raw.cards.iter().filter_map(|e| card_index.get(&e.id).copied()).find(|&ci| ruleset.roles.primary_unit.is_some() && ruleset.kinds[cards[ci].kind].start_zone == ruleset.roles.primary_unit);
-            if let Some(ld) = primary_unit_def {
-                for &(k, want) in &cards[ld].rules.kind_counts {
-                    if let Some(l) = ruleset.deck_rules.kind_limits.iter().find(|l| l.kind == k) {
-                        min_size += want as i64 - l.min as i64;
-                        max_size += want as i64 - l.max as i64;
-                    }
-                }
-            }
-            let (min_size, max_size) = (min_size.max(0) as u64, max_size.max(0) as u64);
-            for (i, entry) in raw.cards.iter().enumerate() {
-                let Some(&ci) = card_index.get(&entry.id) else {
-                    return Err(PackError::new(p, format!("cards[{i}].id"), format!("unknown card `{}`", entry.id)));
-                };
-                if let Some(fid) = &cards[ci].supplied_by {
-                    return Err(PackError::new(p, format!("cards[{i}].id"), format!("`{}` is added by the format `{fid}`; list plain {} cards instead", entry.id, ruleset.kinds[cards[ci].kind].name)));
-                }
-                // a card whose text lifts the limit (rule 5-1-2-4) is bound only by the deck size
-                let copy_limit = if cards[ci].any_copies { MAX_DECK_COPIES } else { ruleset.deck_rules.copies_of(cards[ci].kind) };
-                if entry.count == 0 || entry.count > copy_limit {
-                    return Err(PackError::new(p, format!("cards[{i}].count"), format!("copies must be 1..={copy_limit}")));
-                }
-                if !cards[ci].needs.is_empty() {
-                    return Err(PackError::new(
-                        p,
-                        format!("cards[{i}].id"),
-                        format!(
-                            "card `{}` needs a building block the engine lacks and cannot be in a deck (missing: {}). If you meant a block the engine has, check the spelling against docs/FORMAT_V0.md",
-                            entry.id,
-                            cards[ci].needs.join(", ")
-                        ),
-                    ));
-                }
-                // The same card may appear in two entries: check total copies too.
-                let n = counts.entry(ci).or_insert(0);
-                *n += entry.count as u64;
-                if *n > copy_limit as u64 {
-                    return Err(PackError::new(p, format!("cards[{i}].count"), format!("more than {copy_limit} copies of `{}`", cards[ci].id)));
-                }
-                size += entry.count as u64;
-                if size > max_size {
-                    return Err(PackError::new(p, "cards", format!("deck has more than {max_size} cards; this ruleset (and its primary unit's rules) needs {min_size} to {max_size}")));
-                }
-            }
-            // Banned cards (the ruleset's list, then the deck's format).
-            for (i, entry) in raw.cards.iter().enumerate() {
-                if ruleset.deck_rules.banned.contains(&entry.id) {
-                    return Err(PackError::new(p, format!("cards[{i}].id"), format!("card `{}` is banned by the ruleset", entry.id)));
-                }
-            }
-            let resolved_format = raw.format.clone().or_else(|| ruleset.deck_rules.default_format.clone());
-            if let Some(fid) = &resolved_format {
-                let Some(fmt) = formats.iter().find(|f| &f.id == fid) else {
-                    return Err(PackError::new(p, "format", format!("unknown format `{fid}` (there is no formats/{fid}.json)")));
-                };
-                for [first, second] in &fmt.banned_pairs {
-                    if [first, second].iter().all(|id| card_index.get(*id).is_some_and(|i| counts.contains_key(i))) {
-                        return Err(PackError::new(p, "cards", format!("cards `{first}` and `{second}` cannot be in the same deck in format `{}` (version {})", fmt.id, fmt.version)));
-                    }
-                }
-                for (i, entry) in raw.cards.iter().enumerate() {
-                    if fmt.banned.contains(&entry.id) {
-                        return Err(PackError::new(p, format!("cards[{i}].id"), format!("card `{}` is banned in format `{}` (version {})", entry.id, fmt.id, fmt.version)));
-                    }
-                    // A restriction counts the way copies count: by name when the ruleset counts copies by name
-                    // (every printing with the restricted card's name shares it), by card number otherwise.
-                    let by_name = ruleset.deck_rules.copies_by_name;
-                    let ci = card_index[&entry.id];
-                    if let Some(reason) = fmt.block_error(&cards[ci]) {
-                        return Err(PackError::new(p, format!("cards[{i}].id"), reason));
-                    }
-                    for (rid, max) in &fmt.restricted {
-                        let Some(&restricted_index) = card_index.get(rid) else { continue };
-                        let same = |other: &str| if by_name { cards[card_index[other]].name == cards[restricted_index].name } else { other == rid };
-                        if !same(&entry.id) {
-                            continue;
-                        }
-                        let have: u64 = raw.cards.iter().filter(|e| same(&e.id)).map(|e| e.count as u64).sum();
-                        if have > *max as u64 {
-                            let what = if by_name { format!("card `{rid}` (and every printing named `{}`)", cards[ci].name) } else { format!("card `{rid}`") };
-                            return Err(PackError::new(p, format!("cards[{i}].count"), format!("{what} is restricted to {max} in format `{}` (version {})", fmt.id, fmt.version)));
-                        }
-                    }
-                }
-            }
-            // Copy limits by card name: printings with the same name share the limit.
-            if ruleset.deck_rules.copies_by_name {
-                let mut by_name: BTreeMap<&str, u64> = BTreeMap::new();
-                for (ci, n) in &counts {
-                    if cards[*ci].any_copies {
-                        continue;
-                    }
-                    let limit = ruleset.deck_rules.copies_of(cards[*ci].kind) as u64;
-                    let have = by_name.entry(cards[*ci].name.as_str()).or_insert(0);
-                    *have += *n;
-                    if *have > limit {
-                        return Err(PackError::new(p, "cards", format!("more than {limit} copies of the name `{}` (copy limits count by name in this ruleset)", cards[*ci].name)));
-                    }
-                }
-            }
-            // Colours must match the leader's.
-            if ruleset.deck_rules.colors_match_primary_unit {
-                let primary_unit_zone = ruleset.roles.primary_unit;
-                let primary_unit = counts.keys().find(|ci| ruleset.kinds[cards[**ci].kind].start_zone.is_some() && ruleset.kinds[cards[**ci].kind].start_zone == primary_unit_zone);
-                if let Some(&lci) = primary_unit {
-                    let lcolors = &cards[lci].colors;
-                    for (ci, _) in &counts {
-                        let cc = &cards[*ci].colors;
-                        if *ci != lci && !cc.is_empty() && !cc.iter().any(|c| lcolors.contains(c)) {
-                            return Err(PackError::new(
-                                p,
-                                "cards",
-                                format!("card `{}` has colours {:?}, none of which is a colour of the leader `{}` ({:?})", cards[*ci].id, cc, cards[lci].id, lcolors),
-                            ));
-                        }
-                    }
-                }
-            }
-            // The leader's own deck rules (rules 5-1-2, 1-3-1): which library cards may be in the deck, and exact kind counts.
-            let primary_unit_zone = ruleset.roles.primary_unit;
-            let lrules = counts.keys().find(|ci| primary_unit_zone.is_some() && ruleset.kinds[cards[**ci].kind].start_zone == primary_unit_zone).map(|&lci| &cards[lci].rules);
-            if let Some(lr) = lrules.filter(|r| !r.is_empty()) {
-                for (ci, _) in &counts {
-                    let sz = ruleset.kinds[cards[*ci].kind].start_zone;
-                    if sz.is_some() && sz != Some(ruleset.roles.library) {
-                        continue;
-                    }
-                    let only_ok = lr.deck_only.as_ref().is_none_or(|f| f.matches_def_with(&cards, &ruleset, *ci));
-                    let not_ok = !lr.deck_not.iter().any(|f| f.matches_def_with(&cards, &ruleset, *ci));
-                    if !only_ok || !not_ok {
-                        return Err(PackError::new(p, "cards", format!("card `{}` may not be in a deck whose primary unit's rules exclude it", cards[*ci].id)));
-                    }
-                }
-                for &(k, want) in &lr.kind_counts {
-                    let have: u64 = counts.iter().filter(|(ci, _)| cards[**ci].kind == k).map(|(_, c)| *c).sum();
-                    if have != want as u64 {
-                        return Err(PackError::new(p, "cards", format!("deck has {have} cards of kind `{}`; its primary unit's rules need exactly {want}", ruleset.kinds[k].name)));
-                    }
-                }
-            }
-            for l in &ruleset.deck_rules.kind_limits {
-                if lrules.is_some_and(|r| r.kind_counts.iter().any(|(k, _)| *k == l.kind)) {
-                    continue;
-                }
-                let have: u64 = counts.iter().filter(|(ci, _)| cards[**ci].kind == l.kind).map(|(_, c)| *c).sum();
-                if have < l.min as u64 || have > l.max as u64 {
-                    return Err(PackError::new(
-                        p,
-                        "cards",
-                        format!("deck has {have} cards of kind `{}`; this ruleset needs {} to {}", ruleset.kinds[l.kind].name, l.min, l.max),
-                    ));
-                }
-            }
-            if size < min_size {
-                return Err(PackError::new(p, "cards", format!("deck has {size} cards; this ruleset (and its primary unit's rules) needs {min_size} to {max_size}")));
-            }
-            let mut list = Vec::with_capacity(size as usize);
-            for entry in &raw.cards {
-                let ci = card_index[&entry.id];
-                for _ in 0..entry.count {
-                    list.push(ci);
-                }
-            }
-            // A format's resource variants take the place of plain resource cards, first in the deck list (the resource deck is
-            // dealt from the top, in list order).
-            if let Some(fmt) = resolved_format.as_ref().and_then(|fid| formats.iter().find(|f| &f.id == fid)) {
-                for v in &fmt.resource_variants {
-                    let mut swapped = 0;
-                    list.retain(|&ci| {
-                        if swapped < v.copies && cards[ci].kind == v.kind && cards[ci].supplied_by.is_none() {
-                            swapped += 1;
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    for _ in 0..swapped {
-                        list.insert(0, v.card);
-                    }
-                }
-            }
-            decks.push(Deck { id: raw.id, name: raw.name, cards: list, format: resolved_format });
+            let deck = compile_deck(p, c, &decks, &cards, &card_index, &ruleset, &formats)?;
+            decks.push(deck);
         }
         let any_continuous = cards.iter().any(|c| !c.continuous.is_empty());
         let any_continuous_flag = cards.iter().any(|c| c.continuous.iter().any(|k| k.flag.is_some()));
@@ -6361,6 +6179,11 @@ impl Game {
             }
             None => None,
         };
+        let table = CardTable { cards: Arc::new(cards), index: Arc::new(card_index), name_groups: Arc::new(name_groups) };
+        let table = match shared {
+            Some(l) => l.table(table),
+            None => table,
+        };
         Ok(Game {
             family: None,
             layout,
@@ -6391,14 +6214,224 @@ impl Game {
                 title: rm.title,
                 unofficial: rm.unofficial,
             },
+            source: Arc::new(Source::new(cards_hash, &sorted[after_cards..])),
             ruleset,
-            cards,
-            card_index,
+            cards: table.cards,
+            card_index: table.index,
+            name_groups: table.name_groups,
             decks,
             formats,
             pack_hash: format!("{hash:016x}"),
         })
     }
+}
+
+/// Check a deck file against the pack's cards, ruleset and formats.
+fn compile_deck(
+    p: &str,
+    c: &str,
+    decks: &[Deck],
+    cards: &[Arc<CardDef>],
+    card_index: &BTreeMap<String, usize>,
+    ruleset: &Ruleset,
+    formats: &[FormatDef],
+) -> Result<Deck, PackError> {
+    let raw: RawDeck = parse_file(p, c)?;
+    let stem = p.rsplit('/').next().unwrap_or(p).trim_end_matches(".json");
+    if stem != raw.id {
+        return Err(PackError::new(p, "id", format!("file name must match the deck id (`{}`)", raw.id)));
+    }
+    if decks.iter().any(|d| d.id == raw.id) {
+        return Err(PackError::new(p, "id", "duplicate deck id"));
+    }
+    // Count copies per card with a map and check limits before expanding anything,
+    // so a huge `count` cannot ask for memory.
+    let mut counts: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut size: u64 = 0;
+    // A leader's exact kind counts move the deck size bounds by the difference from the ruleset's limits for those kinds.
+    let (mut min_size, mut max_size) = (ruleset.deck_rules.min_size as i64, ruleset.deck_rules.max_size as i64);
+    let primary_unit_def = raw.cards.iter().filter_map(|e| card_index.get(&e.id).copied()).find(|&ci| ruleset.roles.primary_unit.is_some() && ruleset.kinds[cards[ci].kind].start_zone == ruleset.roles.primary_unit);
+    if let Some(ld) = primary_unit_def {
+        for &(k, want) in &cards[ld].rules.kind_counts {
+            if let Some(l) = ruleset.deck_rules.kind_limits.iter().find(|l| l.kind == k) {
+                min_size += want as i64 - l.min as i64;
+                max_size += want as i64 - l.max as i64;
+            }
+        }
+    }
+    let (min_size, max_size) = (min_size.max(0) as u64, max_size.max(0) as u64);
+    for (i, entry) in raw.cards.iter().enumerate() {
+        let Some(&ci) = card_index.get(&entry.id) else {
+            return Err(PackError::new(p, format!("cards[{i}].id"), format!("unknown card `{}`", entry.id)));
+        };
+        if let Some(fid) = &cards[ci].supplied_by {
+            return Err(PackError::new(p, format!("cards[{i}].id"), format!("`{}` is added by the format `{fid}`; list plain {} cards instead", entry.id, ruleset.kinds[cards[ci].kind].name)));
+        }
+        // a card whose text lifts the limit (rule 5-1-2-4) is bound only by the deck size
+        let copy_limit = if cards[ci].any_copies { MAX_DECK_COPIES } else { ruleset.deck_rules.copies_of(cards[ci].kind) };
+        if entry.count == 0 || entry.count > copy_limit {
+            return Err(PackError::new(p, format!("cards[{i}].count"), format!("copies must be 1..={copy_limit}")));
+        }
+        if !cards[ci].needs.is_empty() {
+            return Err(PackError::new(
+                p,
+                format!("cards[{i}].id"),
+                format!(
+                    "card `{}` needs a building block the engine lacks and cannot be in a deck (missing: {}). If you meant a block the engine has, check the spelling against docs/FORMAT_V0.md",
+                    entry.id,
+                    cards[ci].needs.join(", ")
+                ),
+            ));
+        }
+        // The same card may appear in two entries: check total copies too.
+        let n = counts.entry(ci).or_insert(0);
+        *n += entry.count as u64;
+        if *n > copy_limit as u64 {
+            return Err(PackError::new(p, format!("cards[{i}].count"), format!("more than {copy_limit} copies of `{}`", cards[ci].id)));
+        }
+        size += entry.count as u64;
+        if size > max_size {
+            return Err(PackError::new(p, "cards", format!("deck has more than {max_size} cards; this ruleset (and its primary unit's rules) needs {min_size} to {max_size}")));
+        }
+    }
+    // Banned cards (the ruleset's list, then the deck's format).
+    for (i, entry) in raw.cards.iter().enumerate() {
+        if ruleset.deck_rules.banned.contains(&entry.id) {
+            return Err(PackError::new(p, format!("cards[{i}].id"), format!("card `{}` is banned by the ruleset", entry.id)));
+        }
+    }
+    let resolved_format = raw.format.clone().or_else(|| ruleset.deck_rules.default_format.clone());
+    if let Some(fid) = &resolved_format {
+        let Some(fmt) = formats.iter().find(|f| &f.id == fid) else {
+            return Err(PackError::new(p, "format", format!("unknown format `{fid}` (there is no formats/{fid}.json)")));
+        };
+        for [first, second] in &fmt.banned_pairs {
+            if [first, second].iter().all(|id| card_index.get(*id).is_some_and(|i| counts.contains_key(i))) {
+                return Err(PackError::new(p, "cards", format!("cards `{first}` and `{second}` cannot be in the same deck in format `{}` (version {})", fmt.id, fmt.version)));
+            }
+        }
+        for (i, entry) in raw.cards.iter().enumerate() {
+            if fmt.banned.contains(&entry.id) {
+                return Err(PackError::new(p, format!("cards[{i}].id"), format!("card `{}` is banned in format `{}` (version {})", entry.id, fmt.id, fmt.version)));
+            }
+            // A restriction counts the way copies count: by name when the ruleset counts copies by name
+            // (every printing with the restricted card's name shares it), by card number otherwise.
+            let by_name = ruleset.deck_rules.copies_by_name;
+            let ci = card_index[&entry.id];
+            if let Some(reason) = fmt.block_error(&cards[ci]) {
+                return Err(PackError::new(p, format!("cards[{i}].id"), reason));
+            }
+            for (rid, max) in &fmt.restricted {
+                let Some(&restricted_index) = card_index.get(rid) else { continue };
+                let same = |other: &str| if by_name { cards[card_index[other]].name == cards[restricted_index].name } else { other == rid };
+                if !same(&entry.id) {
+                    continue;
+                }
+                let have: u64 = raw.cards.iter().filter(|e| same(&e.id)).map(|e| e.count as u64).sum();
+                if have > *max as u64 {
+                    let what = if by_name { format!("card `{rid}` (and every printing named `{}`)", cards[ci].name) } else { format!("card `{rid}`") };
+                    return Err(PackError::new(p, format!("cards[{i}].count"), format!("{what} is restricted to {max} in format `{}` (version {})", fmt.id, fmt.version)));
+                }
+            }
+        }
+    }
+    // Copy limits by card name: printings with the same name share the limit.
+    if ruleset.deck_rules.copies_by_name {
+        let mut by_name: BTreeMap<&str, u64> = BTreeMap::new();
+        for (ci, n) in &counts {
+            if cards[*ci].any_copies {
+                continue;
+            }
+            let limit = ruleset.deck_rules.copies_of(cards[*ci].kind) as u64;
+            let have = by_name.entry(cards[*ci].name.as_str()).or_insert(0);
+            *have += *n;
+            if *have > limit {
+                return Err(PackError::new(p, "cards", format!("more than {limit} copies of the name `{}` (copy limits count by name in this ruleset)", cards[*ci].name)));
+            }
+        }
+    }
+    // Colours must match the leader's.
+    if ruleset.deck_rules.colors_match_primary_unit {
+        let primary_unit_zone = ruleset.roles.primary_unit;
+        let primary_unit = counts.keys().find(|ci| ruleset.kinds[cards[**ci].kind].start_zone.is_some() && ruleset.kinds[cards[**ci].kind].start_zone == primary_unit_zone);
+        if let Some(&lci) = primary_unit {
+            let lcolors = &cards[lci].colors;
+            for (ci, _) in &counts {
+                let cc = &cards[*ci].colors;
+                if *ci != lci && !cc.is_empty() && !cc.iter().any(|c| lcolors.contains(c)) {
+                    return Err(PackError::new(
+                        p,
+                        "cards",
+                        format!("card `{}` has colours {:?}, none of which is a colour of the leader `{}` ({:?})", cards[*ci].id, cc, cards[lci].id, lcolors),
+                    ));
+                }
+            }
+        }
+    }
+    // The leader's own deck rules (rules 5-1-2, 1-3-1): which library cards may be in the deck, and exact kind counts.
+    let primary_unit_zone = ruleset.roles.primary_unit;
+    let lrules = counts.keys().find(|ci| primary_unit_zone.is_some() && ruleset.kinds[cards[**ci].kind].start_zone == primary_unit_zone).map(|&lci| &cards[lci].rules);
+    if let Some(lr) = lrules.filter(|r| !r.is_empty()) {
+        for (ci, _) in &counts {
+            let sz = ruleset.kinds[cards[*ci].kind].start_zone;
+            if sz.is_some() && sz != Some(ruleset.roles.library) {
+                continue;
+            }
+            let only_ok = lr.deck_only.as_ref().is_none_or(|f| f.matches_def_with(cards, ruleset, *ci));
+            let not_ok = !lr.deck_not.iter().any(|f| f.matches_def_with(cards, ruleset, *ci));
+            if !only_ok || !not_ok {
+                return Err(PackError::new(p, "cards", format!("card `{}` may not be in a deck whose primary unit's rules exclude it", cards[*ci].id)));
+            }
+        }
+        for &(k, want) in &lr.kind_counts {
+            let have: u64 = counts.iter().filter(|(ci, _)| cards[**ci].kind == k).map(|(_, c)| *c).sum();
+            if have != want as u64 {
+                return Err(PackError::new(p, "cards", format!("deck has {have} cards of kind `{}`; its primary unit's rules need exactly {want}", ruleset.kinds[k].name)));
+            }
+        }
+    }
+    for l in &ruleset.deck_rules.kind_limits {
+        if lrules.is_some_and(|r| r.kind_counts.iter().any(|(k, _)| *k == l.kind)) {
+            continue;
+        }
+        let have: u64 = counts.iter().filter(|(ci, _)| cards[**ci].kind == l.kind).map(|(_, c)| *c).sum();
+        if have < l.min as u64 || have > l.max as u64 {
+            return Err(PackError::new(
+                p,
+                "cards",
+                format!("deck has {have} cards of kind `{}`; this ruleset needs {} to {}", ruleset.kinds[l.kind].name, l.min, l.max),
+            ));
+        }
+    }
+    if size < min_size {
+        return Err(PackError::new(p, "cards", format!("deck has {size} cards; this ruleset (and its primary unit's rules) needs {min_size} to {max_size}")));
+    }
+    let mut list = Vec::with_capacity(size as usize);
+    for entry in &raw.cards {
+        let ci = card_index[&entry.id];
+        for _ in 0..entry.count {
+            list.push(ci);
+        }
+    }
+    // A format's resource variants take the place of plain resource cards, first in the deck list (the resource deck is
+    // dealt from the top, in list order).
+    if let Some(fmt) = resolved_format.as_ref().and_then(|fid| formats.iter().find(|f| &f.id == fid)) {
+        for v in &fmt.resource_variants {
+            let mut swapped = 0;
+            list.retain(|&ci| {
+                if swapped < v.copies && cards[ci].kind == v.kind && cards[ci].supplied_by.is_none() {
+                    swapped += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            for _ in 0..swapped {
+                list.insert(0, v.card);
+            }
+        }
+    }
+    Ok(Deck { id: raw.id, name: raw.name, cards: list, format: resolved_format })
 }
 
 /// A `duration` field of `bonus` and `grant-flag` (default `end-of-turn`).
@@ -6412,6 +6445,155 @@ fn duration_ref(file: &str, f: &str, d: Option<&str>) -> Result<BonusDuration, P
                 format!("unknown duration `{x}` (use `end-of-turn`, `until-end-of-battle`, `until-your-next-turn`, `end-of-your-next-turn`, `end-of-opponent-next-turn` or `owner-next-refresh`)"),
             )
         }),
+    }
+}
+
+/// Add one data file to a pack hash.
+fn hash_file(hash: &mut u64, path: &str, text: &str) {
+    fnv1a(hash, path.as_bytes());
+    fnv1a(hash, &[0]);
+    if path == MANIFEST_FILE {
+        fnv1a(hash, manifest_for_hash(text).as_bytes());
+    } else {
+        fnv1a(hash, text.as_bytes());
+    }
+    fnv1a(hash, &[0]);
+}
+
+/// A compiled card for keeping. Cloning gives every list its exact size; the lists built while compiling have spare room.
+fn compact(card: CardDef) -> Arc<CardDef> {
+    #[allow(clippy::redundant_clone)]
+    Arc::new(card.clone())
+}
+
+/// What `Game::with_decks` needs of the files a pack came from: all but the cards, which are most of the text.
+#[derive(Debug)]
+pub(crate) struct Source {
+    /// The pack hash after the card files.
+    cards_hash: u64,
+    /// The remaining data files, in hash order. A pack of a rules family keeps its cards too.
+    files: Vec<(String, String)>,
+}
+
+impl Source {
+    fn new(cards_hash: u64, files: &[&(String, String)]) -> Source {
+        Source { cards_hash, files: files.iter().map(|f| (*f).clone()).collect() }
+    }
+}
+
+#[derive(Clone)]
+struct CardTable {
+    cards: Arc<Vec<Arc<CardDef>>>,
+    index: Arc<BTreeMap<String, usize>>,
+    name_groups: Arc<Vec<usize>>,
+}
+
+struct SharedCard {
+    ruleset: usize,
+    text: String,
+    card: Arc<CardDef>,
+}
+
+/// Loads several packs and keeps one copy of what they have in common. Releases and formats of a game mostly differ in a few
+/// files, so each distinct card is compiled once. Every pack is still checked in full: the result equals `Game::load`.
+#[derive(Default)]
+pub struct Loader {
+    /// Rulesets seen, without their default format (cards do not depend on it).
+    rulesets: Vec<String>,
+    /// Compiled cards by file path.
+    cards: HashMap<String, Vec<SharedCard>>,
+    /// Resource variants, which come from format files.
+    variants: Vec<(usize, String, Arc<CardDef>)>,
+    tables: Vec<CardTable>,
+}
+
+impl Loader {
+    /// `Game::load`, sharing cards with the packs this loader has already loaded.
+    pub fn load(&mut self, files: &[(String, String)]) -> Result<Game, PackError> {
+        Game::load_shared(files, Some(self))
+    }
+
+    fn ruleset(&mut self, text: &str) -> usize {
+        let mut value: Value = serde_json::from_str(text).unwrap_or_default();
+        if let Some(rules) = value.get_mut("deck_rules").and_then(Value::as_object_mut) {
+            rules.remove("default_format");
+        }
+        let value = value.to_string();
+        self.rulesets.iter().position(|r| *r == value).unwrap_or_else(|| {
+            self.rulesets.push(value);
+            self.rulesets.len() - 1
+        })
+    }
+
+    fn card(
+        &mut self,
+        ruleset: usize,
+        path: &str,
+        text: &str,
+        compile: impl FnOnce() -> Result<Arc<CardDef>, PackError>,
+    ) -> Result<Arc<CardDef>, PackError> {
+        if let Some(known) = self.cards.get(path).and_then(|v| v.iter().find(|c| c.ruleset == ruleset && c.text == text)) {
+            return Ok(known.card.clone());
+        }
+        let card = compile()?;
+        self.cards.entry(path.into()).or_default().push(SharedCard { ruleset, text: text.into(), card: card.clone() });
+        Ok(card)
+    }
+
+    fn variant(&mut self, ruleset: usize, card: CardDef) -> Arc<CardDef> {
+        // A variant is a few plain words and numbers, so its printed form tells two apart.
+        let key = format!("{card:?}");
+        if let Some((_, _, known)) = self.variants.iter().find(|(r, k, _)| *r == ruleset && *k == key) {
+            return known.clone();
+        }
+        let card = compact(card);
+        self.variants.push((ruleset, key, card.clone()));
+        card
+    }
+
+    fn table(&mut self, table: CardTable) -> CardTable {
+        let same = |t: &CardTable| t.cards.len() == table.cards.len() && t.cards.iter().zip(table.cards.iter()).all(|(a, b)| Arc::ptr_eq(a, b));
+        if let Some(known) = self.tables.iter().find(|t| same(t)) {
+            return known.clone();
+        }
+        self.tables.push(table.clone());
+        table
+    }
+}
+
+impl Game {
+    /// This game with more deck files (`decks/<id>.json`), as if the pack had held them when it was loaded: the same checks and
+    /// the same pack hash. The cards are shared, not compiled again.
+    pub fn with_decks(&self, added: &[(String, String)]) -> Result<Game, PackError> {
+        if let Some((p, _)) = added.iter().find(|(p, _)| !p.starts_with("decks/") || !p.ends_with(".json")) {
+            return Err(PackError::new(p, "", "expected a deck file (decks/<id>.json)"));
+        }
+        if self.family.is_some() {
+            let mut files = self.source.files.clone();
+            files.extend_from_slice(added);
+            return Game::load(&files);
+        }
+        let old = self.source.files.partition_point(|(p, _)| p.starts_with("decks/"));
+        // The decks of a game are in the order of their files.
+        let mut files: Vec<(&(String, String), Option<&Deck>)> = self.source.files[..old].iter().zip(self.decks.iter().map(Some)).collect();
+        files.extend(added.iter().map(|f| (f, None)));
+        files.sort_by(|a, b| a.0.0.cmp(&b.0.0));
+        let mut hash = self.source.cards_hash;
+        let mut decks: Vec<Deck> = Vec::with_capacity(files.len());
+        for ((p, c), known) in &files {
+            hash_file(&mut hash, p, c);
+            decks.push(match known {
+                Some(d) if decks.iter().any(|x| x.id == d.id) => return Err(PackError::new(p, "id", "duplicate deck id")),
+                Some(d) => (*d).clone(),
+                None => compile_deck(p, c, &decks, &self.cards, &self.card_index, &self.ruleset, &self.formats)?,
+            });
+        }
+        for (p, c) in &self.source.files[old..] {
+            hash_file(&mut hash, p, c);
+        }
+        let mut source = Source { cards_hash: self.source.cards_hash, files: files.iter().map(|(f, _)| (*f).clone()).collect() };
+        source.files.extend_from_slice(&self.source.files[old..]);
+        Ok(Game { decks, source: Arc::new(source), pack_hash: format!("{hash:016x}"), ..self.clone() })
     }
 }
 
@@ -6458,7 +6640,7 @@ impl Game {
         });
         let rr: RawRuleset = parse_file(RULESET_FILE, &stub.to_string())?;
         let ruleset = compile_ruleset(RULESET_FILE, rr)?;
-        let mut cards: Vec<CardDef> = Vec::new();
+        let mut cards: Vec<Arc<CardDef>> = Vec::new();
         let mut card_index = BTreeMap::new();
         for (p, c) in sorted.iter().filter(|(p, _)| p.starts_with("cards/")) {
             let v: serde_json::Value = parse_file(p, c)?;
@@ -6479,7 +6661,7 @@ impl Game {
             if card_index.insert(card.id.clone(), cards.len()).is_some() {
                 return Err(PackError::new(p, "id", format!("duplicate card id `{}`", card.id)));
             }
-            cards.push(card);
+            cards.push(compact(card));
         }
         family.check_deck_cards(&cards.iter().map(|c| c.id.as_str()).collect::<Vec<_>>()).map_err(|m| PackError::new("cards", "", m))?;
         let mut decks: Vec<Deck> = Vec::new();
@@ -6546,9 +6728,12 @@ impl Game {
                 title: rm.title,
                 unofficial: rm.unofficial,
             },
+            // The deck list is part of the family's rules, so an added deck needs the whole pack again.
+            source: Arc::new(Source::new(0, sorted)),
             ruleset,
-            cards,
-            card_index,
+            name_groups: Arc::new((0..cards.len()).collect()),
+            cards: Arc::new(cards),
+            card_index: Arc::new(card_index),
             decks,
             formats: Vec::new(),
             pack_hash: format!("{hash:016x}"),

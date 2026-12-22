@@ -1456,8 +1456,7 @@ fn rooms_without_resource_variants_keep_the_engine_identity_the_hosted_referee_a
         );
     }
     // An invented test format with a resource variant: its rooms name the variant identity.
-    let base = server.catalogs.iter().find(|c| c.original).unwrap();
-    let mut files = (*base.files).clone();
+    let mut files = one_piece_test_files().unwrap();
     files.push((
         "formats/variant-test.json".into(),
         r#"{"id": "variant-test", "version": "test", "name": "Variant test", "beta": true,
@@ -2292,7 +2291,6 @@ async fn accounted_storage_samples() {
                 let id = code().unwrap();
                 let mut room = Room::new(
                     server.catalogs[0].game.clone(),
-                    server.catalogs[0].files.clone(),
                     Manifest::new(&server.catalogs[0].game),
                     None,
                     (program == 1).then_some(1),
@@ -2446,7 +2444,7 @@ async fn accounted_storage_samples() {
                 let pulled = store.record(&server, &id, None, &owners[0]).await;
                 if room.meta.program_seat.is_some() {
                     let full: PostGameRecord = serde_json::from_slice(&pulled.unwrap()).unwrap();
-                    let played = full.rebuild(&server.catalogs[0].files).unwrap();
+                    let played = full.rebuild_with(&server.catalogs[0].game).unwrap();
                     let original = room.state.as_ref().unwrap();
                     assert_eq!(
                         played.state(played.steps()).unwrap().replay(),
@@ -2884,7 +2882,7 @@ async fn only_the_selected_program_can_pull_the_finished_record() {
         ] {
             assert!(!text.contains(private));
         }
-        let replay = full.rebuild(&server.catalogs[0].files).unwrap();
+        let replay = full.rebuild_with(&server.catalogs[0].game).unwrap();
         assert_eq!(replay.state(replay.steps()).unwrap().replay(), expected);
         let downloaded = download::fetch(&addr, human, &id).await.unwrap();
         if ending == "normal" {
@@ -4921,7 +4919,6 @@ fn family_endings_skip_disclosure_and_translate_all_visible_piles() {
     for timeout in [false, true] {
         let mut room = Room::new(
             game.clone(),
-            Arc::new(files.clone()),
             Manifest::new(&game),
             None,
             None,
@@ -4994,6 +4991,13 @@ async fn the_catalog_and_records_reject_the_other_channel_in_both_directions() {
     let all = Server::from_catalogs_where([files.clone()], false).unwrap();
     assert!(all.catalogs.len() > 1);
     let only = Server::from_catalogs_where([files], true).unwrap();
+    // Memory must not grow with the number of formats. A full copy of the cards for each one filled the referee.
+    for catalog in &all.catalogs[1..] {
+        assert!(Arc::ptr_eq(
+            &catalog.game.cards,
+            &all.catalogs[0].game.cards
+        ));
+    }
     let formats: Vec<_> = only
         .catalogs
         .iter()
@@ -5303,7 +5307,7 @@ async fn chat_binds_seats_and_accounts_without_advancing_play() {
             save_download_fixture("chat-record", &body);
             let record: PostGameRecord = serde_json::from_slice(&body).unwrap();
             assert_eq!(record.commands.len(), 2);
-            let replay = record.rebuild(&room.files).unwrap();
+            let replay = record.rebuild_with(&room.game).unwrap();
             assert_eq!(replay.steps(), 1);
             assert_eq!(replay.messages.len(), 4);
             assert_eq!(replay.messages[3].revision, 1);
@@ -5861,7 +5865,7 @@ mod rewind_tests {
         let mut record: PostGameRecord =
             serde_json::from_slice(&room.record_bytes().unwrap()).unwrap();
         assert_eq!(record.version, 2);
-        let replay = record.rebuild(&room.files).unwrap();
+        let replay = record.rebuild_with(&room.game).unwrap();
         assert_eq!(record.seed, prior.seed().to_string());
         assert_eq!(replay.final_zones(), Some(tcggym_engine::save::FinalZones::from_finished(&prior)));
         assert_eq!(replay.state(replay.steps()).unwrap(), prior);
@@ -5896,7 +5900,7 @@ mod rewind_tests {
         assert_eq!(legacy.steps(), replay.steps());
         assert!(legacy.frame(legacy.steps(), 0).unwrap().final_zones.is_none());
         record.result["restorations"][0]["step"] = serde_json::json!(0);
-        assert!(record.rebuild(&room.files).is_err());
+        assert!(record.rebuild_with(&room.game).is_err());
     }
 
     #[tokio::test]

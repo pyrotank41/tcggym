@@ -1290,7 +1290,7 @@ fn the_one_piece_pack_ships_card_face_hints_for_every_colour_word_of_its_cards()
     let g = Game::load(&files::read_pack_files(&op_test_pack_dir()).unwrap()).unwrap();
     let face = g.card_face.as_ref().expect("the One Piece pack ships card face hints");
     assert_eq!(face.resource_kinds, vec!["don".to_string()]);
-    for c in &g.cards {
+    for c in g.cards.iter() {
         for w in &c.colors {
             assert!(face.colors.contains_key(w), "no frame colour for `{w}`");
         }

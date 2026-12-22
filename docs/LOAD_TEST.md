@@ -184,3 +184,23 @@ The after runs lifted the referee's request budget (`TCGGYM_LOOPBACK_REQUESTS`, 
 
 Nothing here orders changes across rooms, so rooms can later live on different machines, each routed with `fly-replay` to its owner. Still single-machine: the one Postgres session holding the writer lock, the `game.referee` row with its uptime watermark, and the in-memory room limit and waiting line. Partitioning needs a writer lock and uptime per owner, plus room ownership in the schema. Several sessions or batched transactions per tick would raise the database ceiling further, but would need that lock design first.
 
+
+## One copy of each card, 21 December 2026
+
+The referee held a full compiled copy of the game for every card list and format, and made another for every room where a player brought their own deck. With four card lists and five formats that was 25 copies, so an idle referee used about 660 MB before anyone played. Each game with custom decks added about 18 MiB more.
+
+`Loader` now compiles each distinct card once and shares it between all card lists and formats. `Game::with_decks` adds the players' decks to an installed game with the same checks and the same pack hash, without reading the cards again. The referee no longer keeps the files it loaded, and returns the memory used for loading to the system. Desktop loads are unchanged.
+
+Exact heap use, from [`referee_memory`](../crates/tcggym-server/examples/referee_memory.rs) with the public card lists:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Main referee, idle (25 games) | 556 MiB | 25 MiB |
+| Beta referee, idle (5 games) | 111 MiB | 24 MiB |
+| Main referee, loading | 5.5 s | 0.5 s |
+| Lobby with two custom decks | — | 0.07 MiB |
+| A game in progress, with rewind | about 18 MiB | about 0.4 MiB |
+
+The game in progress keeps the latest four positions for each seat, as the hosted referee does. Every card, deck, format and pack hash matched the previous build in all 30 installed games. `--identity` prints that comparison. In a local debug referee with Postgres, 30 full rooms with custom decks raised resident memory from 23 to 58 MB, with 4,141 moves and no errors.
+
+A test keeps formats from holding their own copy of the cards. Run the example after changing the loader, `CardDef` or what a room keeps.

@@ -710,7 +710,6 @@ impl Store {
         let mut room = Room {
             points: Vec::new(),
             game: catalog.game.clone(),
-            files: catalog.files.clone(),
             meta: saved.clone(),
             state: None,
             streams: Default::default(),

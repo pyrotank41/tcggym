@@ -73,6 +73,7 @@ pub use family::knock_rummy::{self, MoveNote, describe_move as knock_rummy_descr
 pub use family::{FamilyConfig, FamilySetup};
 pub use error::{GameError, PackError, ReplayError, SampleError, SaveError};
 pub use catalog::Game;
+pub use pack::Loader;
 pub use observation::{OBSERVATION_FORMAT, Observation};
 pub use replay::Replay;
 pub use rng::Rng;

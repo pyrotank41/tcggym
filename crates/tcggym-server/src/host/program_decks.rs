@@ -3,7 +3,7 @@ use super::*;
 use serde_json::json as value;
 use std::collections::HashSet;
 
-fn validate(files: &[(String, String)], manifest: &Manifest, decks: &[ProgramDeck]) -> Result<()> {
+fn validate(game: &Game, manifest: &Manifest, decks: &[ProgramDeck]) -> Result<()> {
     if decks.len() > 32 {
         return Err(INVALID);
     }
@@ -11,7 +11,7 @@ fn validate(files: &[(String, String)], manifest: &Manifest, decks: &[ProgramDec
         return Ok(());
     }
     let mut ids = HashSet::new();
-    let mut overlay = files.to_vec();
+    let mut recipes = Vec::with_capacity(decks.len());
     for (index, entry) in decks.iter().enumerate() {
         let Deck::List { cards } = &entry.deck else {
             return Err(INVALID);
@@ -27,14 +27,14 @@ fn validate(files: &[(String, String)], manifest: &Manifest, decks: &[ProgramDec
             return Err(INVALID);
         }
         // Never use an app-provided ID as a filename or public recipe ID.
-        overlay.push(record::recipe_file(
+        recipes.push(record::recipe_file(
             &format!("room-recommendation-{index}"),
             &manifest.format,
             cards,
         ));
     }
-    // Check all recipes in one load with the same pinned files as admission.
-    Game::load(&overlay).map_err(|_| INVALID)?;
+    // The same check as admission, for the whole menu at once.
+    game.with_decks(&recipes).map_err(|_| INVALID)?;
     Ok(())
 }
 
@@ -74,7 +74,7 @@ impl Server {
             return Err(Status::BAD_REQUEST);
         }
         let store = self.store.as_ref().ok_or(FULL)?;
-        let files = self.catalog(&manifest).ok_or(INVALID)?.files.clone();
+        let game = self.catalog(&manifest).ok_or(INVALID)?.game.clone();
         // The referee is single-threaded. Never block play or queue pack loads.
         let permit = self
             .deck_publisher
@@ -82,7 +82,7 @@ impl Server {
             .try_acquire_owned()
             .map_err(|_| Status::TOO_MANY_REQUESTS)?;
         let (_permit, manifest, decks) = tokio::task::spawn_blocking(move || {
-            validate(&files, &manifest, &decks)?;
+            validate(&game, &manifest, &decks)?;
             Ok::<_, Status>((permit, value!(manifest), value!(decks)))
         })
         .await
@@ -143,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_full_menu_once_against_pinned_files() {
+    fn validate_full_menu_once_against_the_installed_game() {
         let server = Server::public_packs().unwrap();
         let cat = server
             .catalogs
@@ -158,7 +158,7 @@ mod tests {
                 ..entry.clone()
             })
             .collect();
-        let check = |decks: &[ProgramDeck]| validate(&cat.files, &m, decks);
+        let check = |decks: &[ProgramDeck]| validate(&cat.game, &m, decks);
         check(&[]).unwrap();
         check(&entries).unwrap();
         let bulk = serde_json::to_vec(&Request::SetProgramDecks {

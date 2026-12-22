@@ -6,6 +6,18 @@ use tcggym_server::{
 };
 use tokio::net::TcpListener;
 
+/// Starting reads every release in full, then keeps one copy of what they share.
+/// glibc holds on to the difference unless asked to give it back.
+fn return_unused_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        unsafe { malloc_trim(0) };
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -90,6 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let port = args.first().map_or("8787", String::as_str).parse::<u16>()?;
     let server = Server::public_packs()?;
+    return_unused_memory();
     let server = match (
         std::env::var("TCGGYM_SUPABASE_PROJECT_REF"),
         std::env::var("TCGGYM_SUPABASE_PUBLISHABLE_KEY"),

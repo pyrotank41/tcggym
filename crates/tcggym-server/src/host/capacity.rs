@@ -78,6 +78,11 @@ impl Allowance {
 pub(super) struct Line(VecDeque<(String, u64)>);
 
 impl Line {
+    pub fn next(&mut self, id: &str, now: u64) -> bool {
+        self.0.retain(|(_, deadline)| *deadline > now);
+        self.0.front().is_none_or(|(player, _)| player == id)
+    }
+
     pub fn offer(&mut self, id: &str, now: u64, vacancies: usize) -> Result<()> {
         self.0.retain(|(_, deadline)| *deadline > now);
         let spot = self.0.iter().position(|(player, _)| player == id);

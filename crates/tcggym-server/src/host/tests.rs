@@ -6152,6 +6152,8 @@ mod rewind_tests {
     }
 }
 
+mod fleet;
+
 #[tokio::test]
 #[ignore = "run scripts/test-room-postgres.sh --rollout"]
 async fn release_rollout() {
@@ -6223,7 +6225,7 @@ async fn release_rollout() {
     sql("select game.promote(1,2)").unwrap();
     assert_eq!(before, wire(&host).await);
     assert_eq!(
-        a.destination(br#"{"action":"program_invites"}"#)
+        a.destination(br#"{"action":"program_invites"}"#, false)
             .await
             .unwrap()
             .unwrap(),
@@ -6234,7 +6236,7 @@ async fn release_rollout() {
     })
     .unwrap();
     assert_eq!(
-        b.destination(&read).await.unwrap().unwrap(),
+        b.destination(&read, false).await.unwrap().unwrap(),
         "00000000000001"
     );
     let (baddr, btask) = listen(&b, 0).await;
@@ -6295,4 +6297,7 @@ async fn release_rollout() {
     task.abort();
     btask.abort();
     ctask.abort();
+    drop((a, b, c));
+    tokio::task::yield_now().await;
+    fleet::exercise(sql).await;
 }

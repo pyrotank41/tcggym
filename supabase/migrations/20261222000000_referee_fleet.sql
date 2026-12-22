@@ -131,7 +131,7 @@ create or replace function @ns.promote(expected integer, candidate integer) retu
 language plpgsql security definer set search_path=pg_catalog as $$
 begin
   perform from @ns.deployments where slot in(expected,candidate) or front in(expected,candidate)
-    order by slot for update;
+    order by slot for no key update;
   if not exists(select from @ns.deployments where slot=expected and phase='active')
     or not exists(select from @ns.deployments where slot=candidate and front is null and machine is not null
         and phase in ('warming','draining') and heartbeat>clock_timestamp()-interval '20 seconds')
@@ -151,7 +151,7 @@ end $$;
 create function @ns.discard(candidate int) returns setof text
 language plpgsql set search_path=pg_catalog as $$
 begin
-  perform from @ns.deployments where slot=candidate or front=candidate order by slot for update;
+  perform from @ns.deployments where slot=candidate or front=candidate order by slot for no key update;
   if not exists(select from @ns.deployments where slot=candidate and front is null and (phase='warming' or discarded))
     or exists(select from @ns.matches m join @ns.deployments d using(slot) where coalesce(d.front,d.slot)=candidate)
   then raise exception 'Only a never-promoted group without games can be discarded'; end if;
@@ -163,9 +163,9 @@ end $$;
 create function @ns.hold(expected int, pause boolean) returns void
 language plpgsql set search_path=pg_catalog as $$
 begin
-  perform from @ns.deployments where slot=expected and phase='active' for update;
+  perform from @ns.deployments where slot=expected and phase='active' for no key update;
   if not found then raise exception 'Active release changed'; end if;
-  perform from @ns.deployments where front=expected order by slot for update;
+  perform from @ns.deployments where front=expected order by slot for no key update;
   update @ns.deployments set hold_until=case when pause then now()+interval '15 minutes' end
     where slot=expected or front=expected;
 end $$;
@@ -210,9 +210,11 @@ create function @ns.reserve(key text, person text, pair text, cap int, local_fre
 returns text language plpgsql security definer set search_path=pg_catalog as $$
 declare door int := @ns.writer_slot(); chosen int; cold boolean; dest text; spare int; held boolean;
 begin
-  select hold_until>now() into held from @ns.deployments where slot=door and phase='active' for update;
+  -- A heartbeat locks its own row, then key-shares its front. FOR UPDATE here
+  -- would block that and deadlock. This weaker lock still stops new rooms.
+  select hold_until>now() into held from @ns.deployments where slot=door and phase='active' for no key update;
   if not found then return null; end if;
-  perform from @ns.deployments where front=door order by slot for update;
+  perform from @ns.deployments where front=door order by slot for no key update;
   delete from @ns.reservations where expires<=now();
   if pair is not null then
     select d.slot into chosen from @ns.deployments d where d.front=door and
@@ -269,7 +271,7 @@ create function @ns.failed(target text, person text, key text) returns boolean
 language plpgsql security definer set search_path=pg_catalog as $$
 declare dest int;
 begin
-  select slot into dest from @ns.deployments where front=@ns.writer_slot() and machine=target for update;
+  select slot into dest from @ns.deployments where front=@ns.writer_slot() and machine=target for no key update;
   delete from @ns.reservations where slot=dest and account=person and (key is null or ticket=key)
     and expires>clock_timestamp();
   if not found then return false; end if;

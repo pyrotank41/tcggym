@@ -144,7 +144,7 @@ async fn open(slot: i32, sessions: bool) -> Server {
     open_postgres(s.limits(3, 64, 16)).await.unwrap()
 }
 
-pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, String>) {
+pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, String> + Sync) {
     sql("select game.prepare_release(i) from generate_series(10,13) i;
         update game.deployments set machine=lpad(slot::text,14,'0'),
         front=case when slot in (11,12) then 10 end,asleep=slot in (11,12) where slot>=10;
@@ -323,6 +323,36 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
         sql("select phase from game.deployments where slot=12").unwrap(),
         "helper"
     );
+    // A heartbeat holds its helper's row while the front counts vacancies.
+    std::thread::scope(|scope| {
+        let beat = scope.spawn(|| {
+            sql("set role tcggym_referee; set tcggym.slot='11'; select game.pulse();
+                 select pg_sleep(0.8); select game.report(0,true,false)")
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        sql("set role tcggym_referee; set tcggym.slot='10';
+             select game.reserve('race','race',null,130,0,0,true)")
+        .unwrap();
+        beat.join().unwrap().unwrap();
+    });
+    sql("delete from game.reservations").unwrap();
+    // One refusal answers everyone behind it without asking the database.
+    let mut busy = front.clone();
+    busy.release.as_mut().unwrap().share = 0;
+    let full = busy.release.as_ref().unwrap().full.clone();
+    *full.lock().unwrap() = Some((Instant::now(), 0));
+    let place = async || {
+        let (rooms, mut to) = (HashMap::new(), rollout::Delivery::default());
+        busy.place(&rooms, Some("line"), false, None, true, &mut to)
+            .await
+    };
+    assert_eq!(place().await, Err(Status::TOO_EARLY));
+    *full.lock().unwrap() = None;
+    assert_eq!(place().await, Err(Status::TEMPORARY_REDIRECT));
+    drop(busy);
+    sql("delete from game.reservations; update game.deployments set retry_at=null,
+         heartbeat=null,accepting=false,asleep=true where slot=11")
+    .unwrap();
     seat.concede(seat.read().await.unwrap().unwrap().revision)
         .await
         .unwrap();
@@ -432,6 +462,8 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
     assert_eq!(enter("fixture-1", None).await.err().unwrap(), QUEUED);
     sql("select game.hold(10,false)").unwrap();
     helper.pulse().await.unwrap();
+    // The last refusal answers the line for one second.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let second = enter("fixture-1", None).await.unwrap();
     assert!(helper.rooms.lock().await.contains_key(second.code()));
     second.leave_lobby().await.unwrap();

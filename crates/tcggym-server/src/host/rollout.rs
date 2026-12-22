@@ -12,6 +12,8 @@ pub(super) struct Release {
     pub sleep: Duration,
     empty_since: Arc<Mutex<Option<Instant>>>,
     owners: Arc<Mutex<HashMap<String, (Instant, String)>>>,
+    // When the whole fleet last refused someone, and their place in line.
+    pub(super) full: Arc<Mutex<Option<(Instant, usize)>>>,
     pub retired: Arc<AtomicBool>,
 }
 impl Server {
@@ -27,6 +29,7 @@ impl Server {
             sleep: Duration::from_secs(setting("TCGGYM_HELPER_IDLE_SECONDS", 600)? as u64),
             empty_since: Default::default(),
             owners: Default::default(),
+            full: Default::default(),
             retired: Default::default(),
         });
         Ok(self)
@@ -147,17 +150,19 @@ impl Server {
         // Only an empty owner can go to sleep. Keep admission serialized
         // with that decision, but let live games run during a normal report.
         let empty = (n == 0).then_some(rooms);
-        let report = store
-            .db
-            .query_one(
-                &store.records.sql(
-                    "select game.report($1,$2,$3), array(select machine from game.deployments
-                     where machine is not null and phase in ('active','helper','draining') and not discarded)",
-                ),
-                &[&(n as i32), &ready, &idle],
-            )
-            .await
-            .map_err(|_| FULL)?;
+        let sql = store.records.sql(
+            "select game.report($1,$2,$3), array(select machine from game.deployments
+             where machine is not null and phase in ('active','helper','draining') and not discarded)",
+        );
+        let n = n as i32;
+        let args: [&(dyn tokio_postgres::types::ToSql + Sync); 3] = [&n, &ready, &idle];
+        let mut report = store.db.query_one(&sql, &args).await;
+        // The session holds the writer lock. While it is open, one lost lock
+        // race or timeout is no reason to restart every game here.
+        if report.is_err() && !store.db.is_closed() {
+            report = store.db.query_one(&sql, &args).await;
+        }
+        let report = report.map_err(|_| FULL)?;
         let phase: &str = report.get(0);
         // Drop obsolete destinations on the normal pulse. Draining owners
         // keep their games across promotion and rollback.
@@ -457,6 +462,14 @@ impl Server {
             free.min(release.share.saturating_sub(n))
         };
         let ahead = self.line.lock().map_err(|_| FULL)?.ahead(person, now);
+        // Everyone waiting asks again every few seconds, and the database
+        // answer holds up every room here. One refusal answers the line for a
+        // second. A known pairing may already have its place elsewhere.
+        let line = !program && pair.is_none() && local <= ahead;
+        let refused = *release.full.lock().map_err(|_| FULL)?;
+        if line && refused.is_some_and(|(at, spot)| at.elapsed().as_secs() < 1 && spot <= ahead) {
+            return self.line.lock().map_err(|_| FULL)?.offer(person, now, 0);
+        }
         let cap = if program { 0 } else { self.max_rooms as i32 };
         let key = token()?;
         let store = self.store.as_ref().ok_or(FULL)?;
@@ -479,6 +492,10 @@ impl Server {
             .await
             .map_err(|_| FULL)?
             .get(0);
+        if line {
+            *release.full.lock().map_err(|_| FULL)? =
+                target.is_none().then(|| (Instant::now(), ahead));
+        }
         // reserve counted all vacancies under lock. A successful reservation
         // (including an existing pairing) removes this person from the line.
         self.line.lock().map_err(|_| FULL)?.offer(

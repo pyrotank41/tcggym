@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tcggym_engine::{Choice, Game};
-use tcggym_server::{SessionAction, Deck, Manifest, Position, RoomOptions, Seat, Timer, host::LocalRoom};
+use tcggym_server::{SessionAction, Decision, Deck, Manifest, Position, RoomOptions, Seat, Timer, host::LocalRoom};
 
 fn no_rewind() -> Option<u8> { Some(0) }
 
@@ -727,7 +727,7 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             .ok_or("Room closed.")
     };
     let polled = matches!(action, Read { .. });
-    let (id, position) = match action {
+    let (id, position, pushed) = match action {
         Connect { pack, deck, format, rewind_limit } => {
             let files = with_shell(s, |app| {
                 tcggym_server::for_format(app.hub.catalog_files(&pack)?, format.as_deref())
@@ -817,7 +817,6 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             lookup(id)?.leave_lobby().await?;
             return Ok(Value::Null);
         }
-        Abandon {id,revision} => (id,lookup(id)?.abandon(revision).await?),
         ProgramDecks {..} | SessionCatalog {..} | PreviewRoom {..} | Restore | Programs { .. } | Enter { .. } | History { .. } | Download { .. } | OpenFinished { .. } => {
             return Err("This room request was already handled.".into())
         }
@@ -912,14 +911,17 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
         }
         Read { id } => match lookup(id)?.read().await? {
             None => return Ok(Value::Null),
-            Some(pos) => (id, pos),
+            Some(pos) => (id, pos, None),
         },
-        Choose {
-            id,
-            revision,
-            choice,
-        } => (id, lookup(id)?.choose(revision, choice).await?),
-        Concede { id, revision } => (id, lookup(id)?.concede(revision).await?),
+        Choose { id, revision, .. } | Concede { id, revision } | Abandon { id, revision } => {
+            let decision = match action {
+                Choose { choice, .. } => Decision::Choose(choice),
+                Concede { .. } => Decision::Concede,
+                _ => Decision::Abandon,
+            };
+            let (pos, status) = lookup(id)?.play_live(revision, decision).await?;
+            (id, pos, status)
+        }
         Frame { id, step } => {
             let pos = lookup(id)?.frame(step).await?;
             let checkpoint = registry.clocks.get(&id);
@@ -934,13 +936,12 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
         }
     };
     let revision = position.revision;
-    // After a move or a new position, always ask. A receipt already confirms
-    // a move: a missed clock poll must never turn a successful move into a
-    // retry of the user's gesture.
+    // A move may already have its own clock and log. A missed fallback
+    // poll must never turn a confirmed move into a retry.
     let recent = registry.clocks.get(&id).is_some_and(|c| {
         polled && c.revision == revision && c.at.elapsed() < if c.rewind { Duration::from_millis(650) } else { CLOCK_REFRESH }
     });
-    let status = if recent { None } else { lookup(id)?.status().await.ok() };
+    let status = if pushed.is_some() || recent { pushed } else { lookup(id)?.status().await.ok() };
     render_position(&mut registry, id, position, status).await
 }
 

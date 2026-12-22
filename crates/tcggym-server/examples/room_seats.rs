@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tcggym_engine::{Game, Rng};
-use tcggym_server::{BUSY, Deck, Position, Seat, host::Server};
+use tcggym_server::{BUSY, Decision, Deck, Position, Seat, host::Server};
 use tokio::time::{sleep, sleep_until};
 
 #[derive(Default)]
@@ -85,12 +85,15 @@ async fn seat(seat: Seat, push: bool, pace: u64, end: Instant, seed: u64, all: A
                 decide = None;
                 let Some(position) = &latest else { continue };
                 let start = Instant::now();
-                match seat.program_step(position, &mut random).await {
-                    Ok(next) => {
+                let legal = &position.observation.view.legal_choices;
+                let choice = legal[random.below(legal.len() as u64) as usize];
+                match seat.play_live(position.revision, Decision::Choose(choice)).await {
+                    Ok((next, status)) => {
                         all.moves.lock().unwrap().push(start.elapsed().as_micros() as u32);
-                        // The desktop asks for the clock with every move reply.
-                        all.reads.fetch_add(1, Relaxed);
-                        if let Err(e) = seat.status().await { all.fail("clock", &e); }
+                        if status.is_none() {
+                            all.reads.fetch_add(1, Relaxed);
+                            if let Err(e) = seat.status().await { all.fail("clock", &e); }
+                        }
                         Ok(Some(next))
                     }
                     Err(e) => {

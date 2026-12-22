@@ -75,6 +75,26 @@ SQL
     wait "$writer"
     (( i < 10 ))
     echo "PASS lock timeout, migration retry and 2000 checkpoints"
+    # Explain the actual retry lookup, including both partial-index predicates.
+    lookup=$(sed -n '/select m.slot into chosen/,/limit 1;/p' "$file" |
+      sed "s/into chosen//;s/@ns/game/g;s/d.front=door/d.front=10/;s/m.player0=person/m.player0='guest'/")
+    expiry=$(sed -n '/update session_hub.sessions set closed_at=now(),ending=.idle./,/;/p' crates/tcggym-server/src/host/sessions.rs)
+    admin -At >"$tmp/plan" <<SQL
+begin;
+set local session_replication_role=replica;
+insert into game.matches(id,has_program_seat,seed,setup,revision,result,started_at,finished_at)
+select translate(lpad(i::text,12,'A'),'01','BC'),false,i,'{}',1,'{}',now(),now()
+from generate_series(1,50000) i;
+analyze game.matches;
+explain $lookup
+insert into session_hub.sessions(id,closed_at) select i::text,now() from generate_series(1,50000) i;
+analyze session_hub.sessions;
+explain $expiry
+rollback;
+SQL
+    grep 'owned_games' "$tmp/plan" || { cat "$tmp/plan"; exit 1; }
+    grep 'idle_sessions' "$tmp/plan" || { cat "$tmp/plan"; exit 1; }
+    echo "PASS lobby lookup and idle expiry with 50000 finished games and closed sessions"
   else
     admin -f "$file"
   fi

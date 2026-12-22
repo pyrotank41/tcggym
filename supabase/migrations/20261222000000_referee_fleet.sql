@@ -224,7 +224,7 @@ begin
     -- when it is full. Only that owner can reissue an unused seat.
     select m.slot into chosen from @ns.matches m join @ns.deployments d using(slot)
       where d.front=door and m.player0=person and m.player1 is null and m.started_at is null
-        and m.abandoned_at is null and convert_from(m.setup,'UTF8')::jsonb->>'invite'=m.id
+        and m.finished_at is null and m.abandoned_at is null and convert_from(m.setup,'UTF8')::jsonb->>'invite'=m.id
         and convert_from(m.setup,'UTF8')::jsonb #>> '{pending,0}' is not null limit 1;
   end if;
   if exists(select from @ns.reservations where account=person) then return null; end if;

@@ -355,6 +355,27 @@ pub(super) async fn exercise(sql: impl Fn(&str) -> std::result::Result<String, S
     assert!(helper.rooms.lock().await.contains_key(a.code()));
     a.leave_lobby().await.unwrap();
 
+    // Joining on a helper closes the front's invitation before its next
+    // pulse. Neither a friend's join nor the creator's retry may revive it.
+    let stale = enter("fixture-0", None).await.unwrap();
+    let other = enter("fixture-1", None).await.unwrap();
+    assert!(helper.rooms.lock().await.contains_key(other.code()));
+    let joined = enter("fixture-0", Some(other.code().into())).await.unwrap();
+    assert!(front.rooms.lock().await.contains_key(stale.code()));
+    assert_eq!(
+        enter("fixture-2", Some(stale.code().into()))
+            .await
+            .err()
+            .unwrap(),
+        NO_ROOM
+    );
+    let replacement = enter("fixture-0", None).await.unwrap();
+    assert_ne!(replacement.code(), stale.code());
+    assert!(!front.rooms.lock().await.contains_key(stale.code()));
+    replacement.leave_lobby().await.unwrap();
+    joined.leave_lobby().await.unwrap();
+    other.leave_lobby().await.unwrap();
+
     // A request can land on the very helper that will ultimately own it.
     proxy.start_on_helper.store(true, Ordering::Relaxed);
     let occupied = enter("fixture-0", None).await.unwrap();
@@ -716,7 +737,21 @@ async fn cold_burst(
     assert_eq!(sql("select count(*) from game.reservations").unwrap(), "0");
     drop(held);
     let held = front.auth_slots.try_acquire_many(24).unwrap();
-    assert_eq!(dispatch(200).await, Err(Status::TOO_EARLY));
-    drop(held);
+    assert_eq!(dispatch(200).await, Err(FULL));
+    assert_eq!(front.line.lock().unwrap().ahead("nobody", front.now()), 0);
+    // Other signed requests also wait briefly for a slot.
+    let mut history = request(200);
+    *history.body_mut() = Full::new(Bytes::from(
+        json(&Request::History { before: None }).unwrap(),
+    ));
+    let mut route = rollout::Delivery::default();
+    let (response, ()) = tokio::join!(front.receive(history, &mut route), async {
+        tokio::task::yield_now().await;
+        drop(held);
+    });
+    response.unwrap();
+    let ticket = dispatch(200).await.unwrap();
+    assert_eq!(deliver((999, ticket)).await, Err(Status::UNAUTHORIZED));
+    assert_eq!(sql("select count(*) from game.reservations").unwrap(), "0");
     deliver((200, dispatch(200).await.unwrap())).await.unwrap();
 }

@@ -2,7 +2,7 @@ use std::{net::Ipv4Addr, time::Duration};
 use tcggym_engine::Rng;
 use tcggym_server::{
     Deck, Program, RoomOptions, Seat,
-    host::{Records, Server, alerts},
+    host::{Records, Server, WriterHeld, alerts},
 };
 use tokio::net::TcpListener;
 
@@ -20,64 +20,98 @@ fn return_unused_memory() {
 
 type StorageError = Box<dyn std::error::Error + Send + Sync>;
 
-// The listener stays closed until the database and the recovered rooms are ready.
-// Give a previous writer one second to disconnect, but never take over its lock.
+fn retryable(error: &StorageError) -> bool {
+    use std::error::Error;
+    if error.is::<WriterHeld>() || error.is::<tokio::time::error::Elapsed>() {
+        return true;
+    }
+    let Some(pg) = error.downcast_ref::<tokio_postgres::Error>() else {
+        return false;
+    };
+    // Transport failures, statement/lock timeouts, shutdown or startup,
+    // and exhausted connections. Authentication and schema errors are fatal.
+    pg.is_closed()
+        || pg.source().is_some_and(|e| e.is::<std::io::Error>())
+        || matches!(
+            pg.code().map(|c| c.code()),
+            Some(
+                "08000"
+                    | "08001"
+                    | "08003"
+                    | "08006"
+                    | "57014"
+                    | "55P03"
+                    | "57P01"
+                    | "57P02"
+                    | "57P03"
+                    | "53300"
+            )
+        )
+}
+
+// The deadline limits retries. Recovery may take longer once it starts.
 async fn open_storage<T>(
     hosted: bool,
     mut open: impl AsyncFnMut() -> Result<T, StorageError>,
 ) -> Result<T, StorageError> {
-    if !hosted {
-        return open().await;
-    }
-    tokio::time::timeout(Duration::from_secs(300), async {
-        let mut delay = 1;
-        loop {
-            match open().await {
-                Err(e) if delay == 1 || e.is::<tokio_postgres::Error>() => {
-                    tokio::time::sleep(Duration::from_secs(delay)).await;
-                    delay = (delay * 2).min(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+    let mut delay = 1;
+    loop {
+        match open().await {
+            Err(e) if hosted && retryable(&e) => {
+                tokio::time::sleep_until(
+                    deadline.min(tokio::time::Instant::now() + Duration::from_secs(delay)),
+                )
+                .await;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(e);
                 }
-                result => return result,
+                delay = (delay * 2).min(10);
             }
+            result => return result,
         }
-    })
-    .await?
+    }
 }
 
 #[tokio::test(start_paused = true)]
-async fn storage_startup_waits_for_postgres_but_stops_on_configuration_errors() {
+async fn storage_startup_waits_for_the_writer_and_never_interrupts_recovery() {
     let start = tokio::time::Instant::now();
-    let unavailable = || -> StorageError {
-        "bad port"
-            .parse::<tokio_postgres::Config>()
-            .unwrap_err()
-            .into()
-    };
     open_storage(true, async || {
         if start.elapsed().as_secs() < 180 {
-            return Err(unavailable());
+            return Err(WriterHeld.into());
         }
+        tokio::time::sleep(Duration::from_secs(360)).await;
         Ok(())
     })
     .await
     .unwrap();
-    assert_eq!(start.elapsed().as_secs(), 185);
+    assert_eq!(start.elapsed().as_secs(), 185 + 360);
     let start = tokio::time::Instant::now();
-    assert!(
-        open_storage(true, async || Err::<(), _>(unavailable()))
-            .await
-            .is_err()
-    );
-    assert_eq!(start.elapsed().as_secs(), 300);
-    let start = tokio::time::Instant::now();
-    assert!(
-        open_storage(true, async || Err::<(), _>(
-            "wrong mode or held lock".into()
-        ))
+    let error = open_storage(true, async || Err::<(), _>(WriterHeld.into()))
         .await
-        .is_err()
-    );
-    assert_eq!(start.elapsed().as_secs(), 1);
+        .unwrap_err();
+    assert!(error.is::<WriterHeld>());
+    assert_eq!(start.elapsed().as_secs(), 300);
+}
+
+#[tokio::test(start_paused = true)]
+async fn storage_startup_stops_immediately_on_configuration_errors() {
+    let start = tokio::time::Instant::now();
+    for error in [
+        "Wrong database mode.".into(),
+        "bad port"
+            .parse::<tokio_postgres::Config>()
+            .unwrap_err()
+            .into(),
+    ] {
+        let mut error = Some(error);
+        assert!(
+            open_storage(true, async || Err::<(), _>(error.take().unwrap()))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(start.elapsed(), Duration::ZERO);
 }
 
 #[tokio::main(flavor = "current_thread")]

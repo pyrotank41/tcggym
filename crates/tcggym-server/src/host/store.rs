@@ -111,9 +111,20 @@ pub(super) struct Store {
     // Bound seek costs for sequential archive frames. Account membership
     // is checked in SQL even on cache hits.
     cache: AsyncMutex<Option<CachedReplay>>,
+    waiters: Semaphore,
     #[cfg(test)]
     pub fail_before_commit: std::sync::atomic::AtomicBool,
 }
+
+#[derive(Debug)]
+pub struct WriterHeld;
+
+impl std::fmt::Display for WriterHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Another referee holds the writer lock.")
+    }
+}
+impl std::error::Error for WriterHeld {}
 
 impl Server {
     pub async fn postgres(self, url: &str, root_pem: Option<&[u8]>) -> DbResult<Self> {
@@ -171,8 +182,9 @@ impl Server {
                  and (phase<>'retired' or front is not null)",
             );
             release.helper = db
-                .query_one(&identity, &[&release.slot, &release.machine])
+                .query_opt(&identity, &[&release.slot, &release.machine])
                 .await?
+                .ok_or("Unknown deployment or retired front.")?
                 .get(1);
             lock += 2 * release.slot;
         }
@@ -185,8 +197,11 @@ impl Server {
                 &[&lock, &records.login()],
             )
             .await?;
-        if r.get::<_, bool>(1) != self.gate.testing() || !r.get::<_, bool>(2) {
-            return Err("Wrong database mode or another referee is active.".into());
+        if r.get::<_, bool>(1) != self.gate.testing() {
+            return Err("Wrong database mode.".into());
+        }
+        if !r.get::<_, bool>(2) {
+            return Err(WriterHeld.into());
         }
         if self.sessions {
             db.batch_execute("set tcggym.sessions='on'").await?;
@@ -204,6 +219,7 @@ impl Server {
             db,
             records,
             cache: AsyncMutex::new(None),
+            waiters: Semaphore::new(4),
             #[cfg(test)]
             fail_before_commit: false.into(),
         };
@@ -627,8 +643,9 @@ impl Store {
         } else {
             fingerprint
         };
-        self.db
-            .query_one(
+        let saved = self
+            .db
+            .query_opt(
                 &self.write,
                 &[
                     &id,
@@ -652,6 +669,14 @@ impl Store {
                 ],
             )
             .await?;
+        if saved.is_none() {
+            // A successful join elsewhere can abandon this solo invitation
+            // before its owner receives the next heartbeat.
+            if previous.is_some_and(|r| r.state.is_none() && r.meta.pending[0].is_some()) {
+                return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+            }
+            return Err("Room revision changed.".into());
+        }
         Ok(())
     }
 
@@ -698,11 +723,8 @@ impl Store {
         } else {
             Vec::new()
         };
-        if row.get::<_, Option<&str>>("finished").is_some() {
-            let (server, row) = (server.clone(), row.clone());
-            return tokio::task::spawn_blocking(move || Self::reconstruct(&server, &row, rows)).await?;
-        }
-        Self::reconstruct(server, row, rows)
+        let (server, row) = (server.clone(), row.clone());
+        tokio::task::spawn_blocking(move || Self::reconstruct(&server, &row, rows)).await?
     }
 
     fn reconstruct(server: &Server, row: &Row, rows: Vec<Row>) -> DbResult<Room> {
@@ -794,6 +816,15 @@ impl Store {
         Ok(room)
     }
 
+    // HTTP handlers can outlive their sockets. Bound both the line and
+    // the time spent waiting behind another player's reconstruction.
+    async fn replay_cache(&self) -> Result<tokio::sync::MutexGuard<'_, Option<CachedReplay>>> {
+        let _place = self.waiters.try_acquire().map_err(|_| FULL)?;
+        tokio::time::timeout(Duration::from_secs(1), self.cache.lock())
+            .await
+            .map_err(|_| FULL)
+    }
+
     // The caller checked the current seat key and receipt fingerprint while
     // holding the room lock. Rebuild one old reply without blocking live rooms.
     pub async fn old_reply(
@@ -802,12 +833,15 @@ impl Store {
         code: &str,
         viewer: usize,
         frame: usize,
-        ended: bool,
     ) -> Result<Vec<u8>> {
-        let mut cache = self.cache.lock().await;
+        let mut cache = self.replay_cache().await?;
         let render =
             |room: &Room| json(room.streams[viewer].frames.get(frame).ok_or(FULL)?.as_ref());
-        if let Some(hit) = cache.as_mut().filter(|r| r.code == code) {
+        // A live timeline only appends. Newer frames may require a fresh log.
+        if let Some(hit) = cache
+            .as_mut()
+            .filter(|r| r.code == code && frame < r.room.streams[viewer].frames.len())
+        {
             hit.last_read = Instant::now();
             return render(&hit.room);
         }
@@ -821,19 +855,15 @@ impl Store {
             )
             .await
             .map_err(|_| FULL)?;
-        if ended {
-            *cache = None;
-        }
+        *cache = None;
         let room = self.rebuild(server, &row).await.map_err(|_| FULL)?;
         let reply = render(&room)?;
-        if ended {
-            *cache = Some(CachedReplay {
-                last_read: Instant::now(),
-                code: code.into(),
-                room: Arc::new(room),
-                file: None,
-            });
-        }
+        *cache = Some(CachedReplay {
+            last_read: Instant::now(),
+            code: code.into(),
+            room: Arc::new(room),
+            file: None,
+        });
         Ok(reply)
     }
 
@@ -887,15 +917,24 @@ impl Store {
         {
             return Err(Status::FORBIDDEN);
         }
-        self.rebuild(server, &row).await.map_err(|_| FULL)
+        let mut room = self.finished(server, &row).await?.room.as_ref().clone();
+        // Transfers and account changes do not change the command log.
+        room.meta.members = m.members;
+        for (i, member) in room.meta.members.iter_mut().enumerate() {
+            member.as_mut().ok_or(FULL)?.owner = row.get(i + 1);
+        }
+        Ok(room)
     }
 
     // Both records and downloads need the same validated command log.
     // Callers check membership and current credentials before every lookup.
     async fn finished(&self, server: &Server, row: &Row) -> Result<tokio::sync::MappedMutexGuard<'_, CachedReplay>> {
         let code: &str = row.get("id");
-        let mut cache = self.cache.lock().await;
-        if cache.as_ref().is_none_or(|entry| entry.code != code) {
+        let mut cache = self.replay_cache().await?;
+        if cache
+            .as_ref()
+            .is_none_or(|entry| entry.code != code || !entry.room.ended())
+        {
             *cache = None;
             *cache = Some(CachedReplay {
                 last_read: Instant::now(),
@@ -1011,4 +1050,34 @@ impl Store {
             _ => Err(INVALID),
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "run scripts/test-room-postgres.sh"]
+async fn replay_backlog_is_bounded_and_does_not_lock_live_rooms() {
+    let server = super::tests::open_postgres(Server::public_packs().unwrap().loopback_test())
+        .await
+        .unwrap();
+    let store = server.store.as_ref().unwrap();
+    let held = store.replay_cache().await.unwrap();
+    {
+        let mut waiting = std::pin::pin!(futures_util::future::join_all(
+            (0..4).map(|_| store.replay_cache())
+        ));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert!(matches!(store.replay_cache().await, Err(FULL)));
+    }
+    drop(held);
+    drop(store.replay_cache().await.unwrap());
+
+    let request = Request::Read {
+        key: Key {
+            code: code().unwrap(),
+            token: token().unwrap(),
+        },
+    };
+    let mut lookup = std::pin::pin!(server.turns(&request));
+    assert!(futures_util::poll!(&mut lookup).is_pending());
+    assert!(server.rooms.try_lock().is_ok());
+    assert!(matches!(lookup.await, Err(Status::NOT_FOUND)));
 }

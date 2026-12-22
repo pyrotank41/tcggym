@@ -29,7 +29,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
-pub use store::Records;
+pub use store::{Records, WriterHeld};
 use tcggym_engine::{Game, Loader, State};
 use tokio::{
     net::TcpListener,
@@ -1882,9 +1882,12 @@ impl Server {
                 }
                 // Never deserialize a stranger's replay just because a
                 // caller knows a room code.
+                drop(rooms);
                 let mut room = store.for_key(self, key, now).await?;
                 room.compact();
-                rooms.insert(key.code.clone(), room);
+                rooms = self.rooms.lock().await;
+                // A concurrent reader may already have restored the turn.
+                rooms.entry(key.code.clone()).or_insert(room);
             }
             ids.push(key.code.clone());
             if let Request::Rematch { key } = request
@@ -2538,13 +2541,12 @@ impl Server {
                     return Err(Status::FORBIDDEN);
                 }
                 if let Some(frame) = room.old_reply(viewer, &other)? {
-                    let ended = room.ended();
                     drop(rooms);
                     return self
                         .store
                         .as_ref()
                         .ok_or(FULL)?
-                        .old_reply(self, &id, viewer, frame, ended)
+                        .old_reply(self, &id, viewer, frame)
                         .await;
                 }
                 if matches!(
@@ -2785,11 +2787,20 @@ impl Server {
         if (ticket.is_some() || failed) && !admission {
             return Err(FULL);
         }
-        let refuse = async || {
+        let refuse = async |status| {
             if let Some(key) = ticket {
                 let _ = self.ticket(key, None, None).await;
             }
-            if admission { Status::TOO_EARLY } else { alerts::busy(alerts::Kind::Connections) }
+            status
+        };
+        let busy = || {
+            alerts::note(alerts::Kind::Connections);
+            // Only a dispatched admission gets the helper retry response.
+            if ticket.is_some() {
+                Status::TOO_EARLY
+            } else {
+                FULL
+            }
         };
         // Reserve space for active seats. Do not queue more admissions or
         // replay reconstruction work behind a full set of pending writes.
@@ -2812,7 +2823,7 @@ impl Server {
             )
             && self.in_flight.available_permits() < self.connections / 4
         {
-            return Err(refuse().await);
+            return Err(refuse(busy()).await);
         }
         let (owner, program) = if matches!(
             request,
@@ -2842,47 +2853,46 @@ impl Server {
                 }
                 | Request::Replay { .. }
         ) {
-            let bearer = head
-                .headers
-                .get("authorization")
-                .map(|h| {
-                    h.to_str()
-                        .ok()
-                        .and_then(|s| s.strip_prefix("Bearer "))
-                        .ok_or(Status::UNAUTHORIZED)
-                })
-                .transpose()?;
-            // A waking helper receives the whole burst together. Keep the
-            // wait short enough for the client to hear a retry response.
-            let _permit = if self.hosted && admission {
+            // Share the short FIFO wait with joins, chat and rewind requests.
+            let _permit = if self.hosted {
                 match tokio::time::timeout(Duration::from_millis(750), self.auth_slots.acquire()).await {
                     Ok(Ok(permit)) => Some(permit),
-                    _ => return Err(refuse().await),
+                    _ => return Err(refuse(busy()).await),
                 }
-            } else if self.hosted {
-                Some(
-                    self.auth_slots
-                        .try_acquire()
-                        .map_err(|_| alerts::busy(alerts::Kind::Connections))?,
-                )
             } else {
                 None
             };
-            let attempt = self
-                .hosted
-                .then(|| limits::Attempt::start(&head.headers, self.now()))
-                .transpose()?;
-            let owner = tokio::time::timeout(ACCOUNT_TIME, self.gate.admit(bearer))
-                .await
-                .map_err(|_| {
-                    alerts::note(alerts::Kind::Accounts);
-                    Status::BAD_GATEWAY
-                })??;
-            let program = self.registered_program(owner.as_deref()).await?;
-            if let Some(attempt) = attempt {
-                attempt.verified(owner.as_deref().filter(|_| program.is_some()))?;
+            let verify = async {
+                let bearer = head
+                    .headers
+                    .get("authorization")
+                    .map(|h| {
+                        h.to_str()
+                            .ok()
+                            .and_then(|s| s.strip_prefix("Bearer "))
+                            .ok_or(Status::UNAUTHORIZED)
+                    })
+                    .transpose()?;
+                let attempt = self
+                    .hosted
+                    .then(|| limits::Attempt::start(&head.headers, self.now()))
+                    .transpose()?;
+                let owner = tokio::time::timeout(ACCOUNT_TIME, self.gate.admit(bearer))
+                    .await
+                    .map_err(|_| {
+                        alerts::note(alerts::Kind::Accounts);
+                        Status::BAD_GATEWAY
+                    })??;
+                let program = self.registered_program(owner.as_deref()).await?;
+                if let Some(attempt) = attempt {
+                    attempt.verified(owner.as_deref().filter(|_| program.is_some()))?;
+                }
+                Ok((owner, program))
+            };
+            match verify.await {
+                Ok(identity) => identity,
+                Err(status) => return Err(refuse(status).await),
             }
-            (owner, program)
         } else {
             (None, None)
         };
@@ -2890,7 +2900,7 @@ impl Server {
         // the database acknowledgement and publishing its in-memory state.
         let server = self.clone();
         let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
-            return Err(refuse().await);
+            return Err(refuse(busy()).await);
         };
         let ordered = head
             .headers

@@ -7,13 +7,18 @@ use serde_json::{Value, json as value};
 pub(super) type Presence = Arc<Mutex<HashMap<String, [Option<Instant>; 2]>>>;
 
 pub(super) fn write_error(e: Box<dyn std::error::Error + Send + Sync>) -> Status {
+    if e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Status::NOT_FOUND;
+    }
     match e
         .downcast_ref::<tokio_postgres::Error>()
         .and_then(|e| e.code())
         .map(|c| c.code())
     {
         Some("P0429") => Status::TOO_MANY_REQUESTS,
-        Some("40001") => Status::TOO_EARLY,
+        Some("40001" | "40P01") => Status::TOO_EARLY,
         Some("P0423") => Status::LOCKED,
         Some("P0409") => Status::CONFLICT,
         _ => Status::INTERNAL_SERVER_ERROR,
@@ -368,7 +373,7 @@ impl Server {
             .batch_execute(&store.records.sql(
                 "
           update session_hub.sessions set closed_at=now(),ending='idle'
-            where phase='between' and idle_until<=now();
+            where closed_at is null and phase='between' and idle_until<=now();
           delete from game.proposals where expires_at<=now()
         ",
             ))

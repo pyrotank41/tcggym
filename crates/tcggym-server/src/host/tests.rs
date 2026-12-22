@@ -2326,6 +2326,17 @@ async fn postgres_replay_is_bound_to_the_signed_in_seat_after_key_expiry() {
             .await
             .unwrap();
     }
+    // A second preview of an immutable live frame needs no database wait.
+    {
+        let store = server.store.as_ref().unwrap();
+        let preview = || store.old_reply(&server, &code, 0, 0);
+        let first = preview().await.unwrap();
+        let mut again = std::pin::pin!(preview());
+        assert_eq!(
+            futures_util::poll!(&mut again),
+            std::task::Poll::Ready(Ok(first))
+        );
+    }
     b.concede(b.read().await.unwrap().unwrap().revision)
         .await
         .unwrap();
@@ -2549,7 +2560,7 @@ async fn accounted_storage_samples() {
                     },
                 ] {
                     let n = hot.old_reply(0, &request).unwrap().unwrap();
-                    let bytes = store.old_reply(&server, &id, 0, n, true).await.unwrap();
+                    let bytes = store.old_reply(&server, &id, 0, n).await.unwrap();
                     assert_eq!(
                         bytes,
                         json(rebuilt.streams[0].frames[old.frame].as_ref()).unwrap()
@@ -6384,7 +6395,20 @@ async fn release_rollout() {
         )
     };
     let a = open(1).await.unwrap();
-    assert!(open(1).await.is_err());
+    assert!(open(1).await.err().unwrap().is::<WriterHeld>());
+    assert_eq!(
+        open(99).await.err().unwrap().to_string(),
+        "Unknown deployment or retired front."
+    );
+    let deadlock = a
+        .store
+        .as_ref()
+        .unwrap()
+        .db
+        .batch_execute("do $$ begin raise exception using errcode='40P01'; end $$")
+        .await
+        .unwrap_err();
+    assert_eq!(sessions::write_error(deadlock.into()), Status::TOO_EARLY);
     assert!(!a.pulse().await.unwrap());
     assert!(sql("select game.promote(0,2)").is_err());
     sql("select game.promote(0,1)").unwrap();
@@ -6420,6 +6444,15 @@ async fn release_rollout() {
         b.destination(&read, false).await.unwrap().unwrap(),
         "00000000000001"
     );
+    // A second unhinted read must not query Postgres. Replayed requests
+    // always consult it, even while the live owner is cached.
+    sql("revoke execute on function game.route(text) from tcggym_referee").unwrap();
+    assert_eq!(
+        b.destination(&read, false).await.unwrap().unwrap(),
+        "00000000000001"
+    );
+    assert_eq!(b.destination(&read, true).await, Err(FULL));
+    sql("grant execute on function game.route(text) to tcggym_referee").unwrap();
     let (baddr, btask) = listen(&b, 0).await;
     let mut bp = pair(&baddr, game, ["test-green", "test-red"]).await;
     let c = open(3).await.unwrap();
@@ -6443,6 +6476,15 @@ async fn release_rollout() {
         "No result"
     );
     assert!(a.pulse().await.unwrap());
+    assert!(!b.pulse().await.unwrap());
+    assert_eq!(
+        b.destination(&read, false).await.unwrap().unwrap(),
+        "00000000000003"
+    );
+    assert_eq!(
+        open(1).await.err().unwrap().to_string(),
+        "Unknown deployment or retired front."
+    );
     assert!(sql("select game.promote(3,1)").is_err());
     assert_eq!(sql("select count(*) from game.summaries").unwrap(), "1");
     let (caddr, ctask) = listen(&c, 0).await;

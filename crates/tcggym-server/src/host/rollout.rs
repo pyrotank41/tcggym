@@ -147,16 +147,29 @@ impl Server {
         // Only an empty owner can go to sleep. Keep admission serialized
         // with that decision, but let live games run during a normal report.
         let empty = (n == 0).then_some(rooms);
-        let phase: String = store
+        let report = store
             .db
             .query_one(
-                &store.records.sql("select game.report($1,$2,$3)"),
+                &store.records.sql(
+                    "select game.report($1,$2,$3), array(select machine from game.deployments
+                     where machine is not null and phase in ('active','helper','draining') and not discarded)",
+                ),
                 &[&(n as i32), &ready, &idle],
             )
             .await
+            .map_err(|_| FULL)?;
+        let phase: &str = report.get(0);
+        // Drop obsolete destinations on the normal pulse. Draining owners
+        // keep their games across promotion and rollback.
+        let active: Vec<&str> = report.get(1);
+        release
+            .owners
+            .lock()
             .map_err(|_| FULL)?
-            .get(0);
-        if matches!(phase.as_str(), "retired" | "sleep") {
+            .retain(|_, (at, owner)| {
+                at.elapsed() < Duration::from_secs(30) && active.contains(&owner.as_str())
+            });
+        if matches!(phase, "retired" | "sleep") {
             release.retired.store(true, Ordering::Release);
             return Ok(true);
         }
@@ -349,7 +362,14 @@ impl Server {
             .try_lock_owned()
             .map_err(|_| Status::TOO_EARLY)?;
         if room.meta.pending[0] == Some(request) && !room.expired(self.now()) {
-            return self.reissue(id, room, 0, account).await.map(Some);
+            match self.reissue(id, room, 0, account).await {
+                Err(Status::NOT_FOUND) => {
+                    let id = id.clone();
+                    rooms.remove(&id);
+                    return Ok(None);
+                }
+                result => return result.map(Some),
+            }
         }
         // A changed deck or setup replaces the unclaimed invitation. Release
         // its session claim before admitting the replacement.

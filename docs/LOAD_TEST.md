@@ -243,3 +243,21 @@ On one of the two client machines, new connections stalled for several seconds f
 
 - Database latency was within one region and lower than the hosted database's. Earlier local runs at 13 ms sustained about 200 moves per second; 1,000 games make about 167.
 - Clients older than 0.3.5 poll instead of holding a socket and cost more.
+
+## Compact seat updates, 22 December 2026
+
+Local debug referee and temporary Postgres, 20 games with custom decks, one decision per game every six seconds on average. A loopback TCP relay counted all referee replies to both seats, including HTTP headers and WebSocket framing. It excluded database traffic, TLS and network headers. Each run started fresh with `room_seats 20 480 push 6000`. Games joined over the first two minutes. The relay renamed the clock header to simulate 0.3.7 against the baseline referee.
+
+| Client | Moves | Minutes 2–4 | Minutes 4–6 | Minutes 6–8 | Last minute | CPU seconds | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.3.7 behavior | 1,385 | 13,688 | 16,870 | 19,888 | 20,544 | 16.04 | 28.9 MiB |
+| Before (`d098686`) | 1,400 | 4,551 | 5,578 | 6,586 | 6,877 | 14.38 | 33.0 MiB |
+| Compact (`d9a41fd`) | 1,401 | 418 | 435 | 446 | 452 | 13.14 | 31.9 MiB |
+
+Rates are bytes per second per active game, estimated from 15-second samples. CPU and resident memory cover the whole referee. All three runs had zero errors. The compact client needed no extra clock reads. One game in the 0.3.7 simulation finished in the last minute. These background runs shared a busy machine. CPU and memory vary with other work and do not establish hosted capacity.
+
+On 478 sample seat positions, fast zlib averaged 1,542 bytes alone and 414 with the same seat's previous position as a dictionary. Levels 3 and 6 with a dictionary averaged 300 and 181 bytes but used more CPU. The [compact stream](SEAT_API.md#compact-live-updates) uses level 1 and retains at most 32 KiB per socket for its dictionary. The debug build optimizes the codec too. Older clients require full text updates and retain the original traffic pattern.
+
+A separate `room_seats 20 1800 push 6000` run dealt games over 7.5 minutes. Traffic averaged about 440, 460, 470, 480 and 500 bytes/s per active game in minutes 7.5–10, 10–15, 15–20, 20–25 and 25–30 respectively. Games ended naturally, with only two still playing at minute 25 and one at minute 30. The run recorded 3,185 moves, zero errors, zero extra clock reads, 8.79 MB of replies, 32.03 referee CPU seconds and 32.8 MiB peak RSS.
+
+Two 45-second compatibility checks also finished without errors. The compact client played 128 moves against the old referee, and the client simulating 0.3.7 played 121 against the new referee.

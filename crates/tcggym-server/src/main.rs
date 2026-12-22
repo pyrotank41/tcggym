@@ -28,10 +28,13 @@ fn retryable(error: &StorageError) -> bool {
     let Some(pg) = error.downcast_ref::<tokio_postgres::Error>() else {
         return false;
     };
-    // Transport failures, statement/lock timeouts, shutdown or startup,
-    // and exhausted connections. Authentication and schema errors are fatal.
+    // Transport failures, statement/lock timeouts, shutdown or startup, and
+    // exhausted connections, which a pooler reports as an internal error
+    // (XX000). Authentication and schema errors are fatal.
     pg.is_closed()
-        || pg.source().is_some_and(|e| e.is::<std::io::Error>())
+        || pg
+            .source()
+            .is_some_and(|e| e.is::<std::io::Error>() || e.is::<native_tls::Error>())
         || matches!(
             pg.code().map(|c| c.code()),
             Some(
@@ -45,6 +48,7 @@ fn retryable(error: &StorageError) -> bool {
                     | "57P02"
                     | "57P03"
                     | "53300"
+                    | "XX000"
             )
         )
 }

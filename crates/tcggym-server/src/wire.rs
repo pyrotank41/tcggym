@@ -49,9 +49,17 @@ impl Codec {
         let end = ENCODER.with_borrow_mut(|z| {
             z.reset();
             if !self.0.is_empty() {
+                // Reset keeps the last seat's plaintext, and hashing the end
+                // of a dictionary reads past it. Zero those bytes first, or
+                // message sizes would hint at another seat's secrets.
+                let mut scrub = self.0.to_vec();
+                scrub.extend([0; 8]);
+                z.set_dictionary(&scrub).ok()?;
+                z.reset();
                 z.set_dictionary(&self.0).ok()?;
             }
-            z.compress_vec(bytes, &mut output, FlushCompress::Finish).ok()
+            z.compress_vec(bytes, &mut output, FlushCompress::Finish)
+                .ok()
         })?;
         if end != Status::StreamEnd {
             return None;
@@ -120,6 +128,26 @@ mod tests {
         let next = a.encode(b"small").unwrap();
         assert_eq!(b.encode(b"small").unwrap(), next);
         assert_eq!(&*a.0, b"small");
+    }
+
+    #[test]
+    fn another_seat_never_changes_a_message() {
+        // An old message ends where the other seat's hidden digit follows.
+        let next = |guess: u8, hidden: u8| {
+            let (mut mine, mut theirs) = (Codec::default(), Codec::default());
+            let old =
+                format!("{{\"messages\":[\"~l}}}}{guess}\"],\"pad\":\"kwzqv\",\"budget\":null}}}}");
+            mine.encode(old.as_bytes()).unwrap();
+            let other = format!("{}{hidden}25\"}}", "H".repeat(old.len()));
+            theirs.encode(other.as_bytes()).unwrap();
+            let new =
+                format!("{{\"messages\":[\"~l}}}}{guess}\",\"#l}}}}{guess}\"],\"budget\":null}}}}");
+            mine.encode(new.as_bytes()).unwrap()
+        };
+        for guess in 0..10 {
+            let first = next(guess, 0);
+            assert!((1..10).all(|hidden| next(guess, hidden) == first));
+        }
     }
 
     #[test]

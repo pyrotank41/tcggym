@@ -11,7 +11,11 @@ primary_region = "ord"
   TCGGYM_ROOM_HOSTED = "1"
   TCGGYM_CARD_RELEASES = "/srv/card-releases"
   TCGGYM_DATABASE_CA_FILE = "/etc/tcggym-ca.crt"
-  TCGGYM_MAX_ROOMS = "1000"
+  # rollout.sh creates the front and this many stopped helpers.
+  TCGGYM_HELPERS = "7"
+  TCGGYM_FRONT_ROOMS = "90"
+  TCGGYM_HELPER_IDLE_SECONDS = "600"
+  TCGGYM_MAX_ROOMS = "130"
   TCGGYM_MAX_CONNECTIONS = "512"
   # A shared CPU may be busy 6.25% of the time and saves up the rest (500 seconds at most).
   # New games wait in the queue before the games in progress would use up what is saved.
@@ -28,8 +32,8 @@ primary_region = "ord"
   # (2.25 a room, plus 8) so the referee, not the proxy, answers when busy.
   [http_service.concurrency]
     type = "requests"
-    soft_limit = 2780
-    hard_limit = 2800
+    soft_limit = 840
+    hard_limit = 860
   [[http_service.checks]]
     grace_period = "15s"
     interval = "15s"
@@ -39,4 +43,4 @@ primary_region = "ord"
 
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "1024mb"
+  memory = "256mb"

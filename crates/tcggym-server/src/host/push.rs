@@ -137,7 +137,10 @@ impl Server {
             .is_some_and(|h| h == "1");
         let config = WebSocketConfig::default()
             .read_buffer_size(1024)
-            .write_buffer_size(4096)
+            // One bounded response, plus framing and control traffic. Each
+            // send must flush within REQUEST_TIME before reading more changes.
+            .write_buffer_size(1024)
+            .max_write_buffer_size(RESPONSE_LIMIT + 1024)
             .max_message_size(Some(REQUEST_LIMIT))
             .max_frame_size(Some(REQUEST_LIMIT));
         let upgrade = hyper::upgrade::on(request);
@@ -239,11 +242,9 @@ impl Server {
         let mut rooms = self.rooms.lock().await;
         let room = rooms.get_mut(&key.code)?;
         let seat = room.seat(key).ok()?;
-        // A change being committed publishes its own copy of the clock.
-        let Ok(_turn) = room.turn.clone().try_lock_owned() else {
-            return Some(false);
-        };
-        Some(room.heard(seat, self.now()))
+        // Record contact on the committed clock even during a slow save.
+        // Only the writer may resolve an expiry while it holds the turn.
+        Some(room.heard(seat, self.now()) || room.turn.try_lock().is_err())
     }
 
     async fn push_beat(&self, key: &Key, ws: &mut Socket, cursor: &mut Cursor) -> Option<()> {

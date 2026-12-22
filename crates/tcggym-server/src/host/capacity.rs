@@ -15,8 +15,22 @@ fn available_kb() -> Option<u64> {
                 .ok()
         })
 }
+// Leave room for reconnects and pending saves on a 256 MiB referee.
+// Measured at admission and when reporting vacancies to the fleet.
 pub(super) fn pressure() -> bool {
-    available_kb().is_some_and(|kb| kb < 48 * 1024)
+    low_memory(available_kb())
+}
+
+fn low_memory(available: Option<u64>) -> bool {
+    available.is_some_and(|kb| kb < 48 * 1024)
+}
+
+#[test]
+fn memory_headroom_is_independent_of_cpu_and_room_count() {
+    assert!(low_memory(Some(22 * 1024)));
+    assert!(low_memory(Some(48 * 1024 - 1)));
+    assert!(!low_memory(Some(48 * 1024)));
+    assert!(!low_memory(None));
 }
 
 /// Games any machine may run whatever its CPU allowance says.

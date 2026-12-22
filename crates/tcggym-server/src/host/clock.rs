@@ -62,6 +62,12 @@ impl Clock {
             self.view.paused = false;
         }
     }
+    // A reader or pong may have arrived while this move was being saved.
+    pub fn keep_contacts(&mut self, current: &Self) {
+        for (seen, latest) in self.seen.iter_mut().zip(current.seen) {
+            *seen = (*seen).max(latest);
+        }
+    }
     /// A referee restart drops every connection, so nobody is charged for
     /// reconnecting. The round resumes with the time it had (the referee's
     /// uptime excludes the downtime), contact restarts now, and each player

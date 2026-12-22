@@ -4650,14 +4650,13 @@ async fn a_room_waits_for_its_own_turn_while_other_rooms_play() {
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!waiting.is_finished());
-    // Reads of room A wait too, so nobody sees a change before it is published.
-    let read = tokio::spawn({
-        let server = server.clone();
-        let key = a[0].admission.key.clone();
-        async move { server.handle(Request::Read { key }, None).await }
-    });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(!read.is_finished());
+    // Reads see the committed view until publication. A retry of the
+    // pending move cannot take the turn or obtain a receipt early.
+    let key = a[0].admission.key.clone();
+    let read = || server.handle(Request::Read { key: key.clone() }, None);
+    let before: Position = serde_json::from_slice(&read().await.unwrap()).unwrap();
+    assert_eq!(before.revision, 0);
+    assert!(!waiting.is_finished());
     // The clock leaves a busy room for the next tick and runs the others.
     let rooms = server.rooms.clone();
     let clock = |id: &str| {
@@ -4672,7 +4671,8 @@ async fn a_room_waits_for_its_own_turn_while_other_rooms_play() {
     assert!(clock(b[0].code()).await.elapsed_ms > b_before.elapsed_ms);
     drop(held);
     waiting.await.unwrap().unwrap();
-    let position: Position = serde_json::from_slice(&read.await.unwrap().unwrap()).unwrap();
+    let body = server.handle(Request::Read { key }, None).await.unwrap();
+    let position: Position = serde_json::from_slice(&body).unwrap();
     assert!(position.revision >= 1);
 }
 

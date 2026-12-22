@@ -123,7 +123,10 @@ impl Server {
             let sql = store
                 .records
                 .sql("select id from game.matches where id=any($1) and abandoned_at is not null");
-            for row in store.db.query(&sql, &[&pending]).await.map_err(|_| FULL)? {
+            drop(rooms);
+            let abandoned = store.db.query(&sql, &[&pending]).await.map_err(|_| FULL)?;
+            rooms = self.rooms.lock().await;
+            for row in abandoned {
                 rooms.remove(row.get::<_, &str>(0));
             }
         }
@@ -141,6 +144,9 @@ impl Server {
             false
         };
         let ready = self.vacancies(n) > 0;
+        // Only an empty owner can go to sleep. Keep admission serialized
+        // with that decision, but let live games run during a normal report.
+        let empty = (n == 0).then_some(rooms);
         let phase: String = store
             .db
             .query_one(
@@ -154,7 +160,7 @@ impl Server {
             release.retired.store(true, Ordering::Release);
             return Ok(true);
         }
-        drop(rooms);
+        drop(empty);
         if phase == "draining" {
             self.close_stalled().await?;
         }
@@ -210,7 +216,9 @@ impl Server {
             }
             // A rollback can win even after the scan. The SQL trigger checks
             // the deadline again while locking the same row as promotion.
-            if let Err(e) = store.commit(id, Some(room), &next, now).await {
+            let prior = room.clone();
+            drop(rooms);
+            if let Err(e) = store.commit(id, Some(&prior), &next, now).await {
                 if e.downcast_ref::<tokio_postgres::Error>()
                     .and_then(|e| e.code())
                     == Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE)
@@ -219,7 +227,10 @@ impl Server {
                 }
                 return Err(FULL);
             }
+            let mut rooms = self.rooms.lock().await;
+            let room = rooms.get_mut(id).ok_or(FULL)?;
             *room = next;
+            room.updates.send_replace(());
         }
         Ok(())
     }

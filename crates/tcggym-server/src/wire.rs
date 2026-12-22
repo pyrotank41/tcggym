@@ -21,14 +21,23 @@ pub(crate) struct Beat {
     pub beat: ClockBeat,
 }
 
-// Keep only the last zlib window of this socket's previous change. A new
+const HISTORY: usize = 16 * 1024;
+
+thread_local! {
+    // The referee runs on one thread. Reset the whole stream (including
+    // the hash table) before borrowing this workspace for another seat.
+    static ENCODER: std::cell::RefCell<Compress> =
+        std::cell::RefCell::new(Compress::new(Compression::fast(), true));
+}
+
+// Keep only the tail of this socket's previous change. A new
 // connection starts empty, even if the same player just disconnected.
 #[derive(Default)]
 pub(crate) struct Codec(Box<[u8]>);
 
 impl Codec {
     fn remember(&mut self, bytes: &[u8]) {
-        self.0 = bytes[bytes.len().saturating_sub(32 * 1024)..].into();
+        self.0 = bytes[bytes.len().saturating_sub(HISTORY)..].into();
     }
 
     pub(crate) fn encode(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
@@ -37,13 +46,13 @@ impl Codec {
         }
         let mut output = Vec::with_capacity((bytes.len() + 128).min(RESPONSE_LIMIT));
         output.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-        let mut z = Compress::new(Compression::fast(), true);
-        if !self.0.is_empty() {
-            z.set_dictionary(&self.0).ok()?;
-        }
-        let end = z
-            .compress_vec(bytes, &mut output, FlushCompress::Finish)
-            .ok()?;
+        let end = ENCODER.with_borrow_mut(|z| {
+            z.reset();
+            if !self.0.is_empty() {
+                z.set_dictionary(&self.0).ok()?;
+            }
+            z.compress_vec(bytes, &mut output, FlushCompress::Finish).ok()
+        })?;
         if end != Status::StreamEnd {
             return None;
         }
@@ -93,10 +102,24 @@ mod tests {
         let full = vec![7; 64 * 1024];
         let first = sender.encode(&full).unwrap();
         assert_eq!(reader.decode(&first).unwrap(), full);
-        assert_eq!(sender.0.len(), 32 * 1024);
+        assert_eq!(sender.0.len(), HISTORY);
         let change = sender.encode(b"the next change").unwrap();
         assert!(Codec::default().decode(&change).is_none());
         assert_eq!(reader.decode(&change).unwrap(), b"the next change");
+    }
+
+    #[test]
+    fn a_socket_owns_only_a_bounded_plaintext_tail() {
+        let mut a = Codec::default();
+        let mut b = Codec::default();
+        let large = vec![42; RESPONSE_LIMIT];
+        let first = a.encode(&large).unwrap();
+        assert_eq!(b.encode(&large).unwrap(), first);
+        assert_eq!(size_of::<Codec>(), size_of::<Box<[u8]>>());
+        assert!(a.0.len() <= 16 * 1024);
+        let next = a.encode(b"small").unwrap();
+        assert_eq!(b.encode(b"small").unwrap(), next);
+        assert_eq!(&*a.0, b"small");
     }
 
     #[test]

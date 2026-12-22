@@ -1807,6 +1807,8 @@ impl Server {
         }
         let mut abandoned = Vec::new();
         let mut active = Vec::new();
+        let mut turns = Vec::new();
+        let mut transitions = Vec::new();
         for (id, room) in rooms.iter_mut() {
             if busy.contains(id) {
                 continue;
@@ -1822,29 +1824,34 @@ impl Server {
             {
                 if room.run_clock(now) {
                     if room.meta.clock.take_unsaved(now) {
+                        turns.push(room.turn.clone().try_lock_owned().map_err(|_| FULL)?);
                         active.push((id.clone(), json(&room.meta)?, room.meta.private_revision));
                     }
                     continue;
                 }
                 let mut next = room.clone();
                 next.advance(now)?;
+                turns.push(room.turn.clone().try_lock_owned().map_err(|_| FULL)?);
                 if next.ended() || next.meta.generation != room.meta.generation {
-                    self.persist(id, Some(room), &next, now).await?;
-                } else {
-                    active.push((id.clone(), json(&next.meta)?, next.meta.private_revision));
+                    transitions.push((id.clone(), room.clone(), next));
+                    continue;
                 }
+                active.push((id.clone(), json(&next.meta)?, next.meta.private_revision));
                 if room.clock_or_state_changed(&next) { room.updates.send_replace(()); }
                 *room = next;
             }
         }
-        // Usually only the referee's uptime needs saving. Play goes on meanwhile.
-        let open = if abandoned.is_empty() && active.is_empty() {
-            rooms.retain(|id, room| !room.expired(now) || busy.contains(id));
-            drop(rooms);
-            None
-        } else {
-            Some(rooms)
-        };
+        // Reserve only the rooms being saved. In particular a single
+        // missing player's clock must not lock every other room during I/O.
+        rooms.retain(|id, room| !room.expired(now) || busy.contains(id));
+        drop(rooms);
+        for (id, prior, next) in transitions {
+            self.persist(&id, Some(&prior), &next, now).await?;
+            let mut rooms = self.rooms.lock().await;
+            let room = rooms.get_mut(&id).ok_or(FULL)?;
+            *room = next;
+            room.updates.send_replace(());
+        }
         if let Some(store) = &self.store {
             if store.closed() {
                 return Err(FULL);
@@ -1855,9 +1862,6 @@ impl Server {
                     .await
                     .map_err(|_| FULL)?;
             }
-        }
-        if let Some(mut rooms) = open {
-            rooms.retain(|id, room| !room.expired(now) || busy.contains(id));
         }
         Ok(())
     }
@@ -1909,7 +1913,11 @@ impl Server {
         drop(rooms);
         let mut held = Vec::with_capacity(turns.len());
         for turn in turns {
-            held.push(turn.lock_owned().await);
+            // A disconnected client must not leave another detached request
+            // waiting behind a stalled commit on each retry. Never time out
+            // the commit itself: it still owns the turn until publication.
+            held.push(tokio::time::timeout(Duration::from_secs(1), turn.lock_owned())
+                .await.map_err(|_| FULL)?);
         }
         Ok(held)
     }
@@ -2169,6 +2177,22 @@ impl Server {
             other => (other, None),
         };
         let rematch = matches!(request, Request::Rematch { .. });
+        // A writer builds its next position privately. While it waits, a
+        // confirmed seat can still read the same committed view as a push.
+        // Only the writer can publish a move or decide an expiry.
+        if let Request::Read { key } | Request::Status { key } = &request {
+            let mut rooms = self.rooms.lock().await;
+            if let Some(room) = rooms.get_mut(&key.code)
+                && room.state.is_some() && !room.ended() && room.turn.try_lock().is_err()
+            {
+                let viewer = room.seat(key)?;
+                if room.meta.pending[viewer].is_none() {
+                    let now = self.now();
+                    room.heard(viewer, now);
+                    return room.at(now, |room| room.request(viewer, request, now));
+                }
+            }
+        }
         let _turns = self.turns(&request).await?;
         let mut rooms = self.rooms.lock().await;
         let now = self.now();
@@ -2597,6 +2621,7 @@ impl Server {
                     next.compact();
                 }
                 let current = rooms.get_mut(&id).ok_or(FULL)?;
+                next.meta.clock.keep_contacts(&current.meta.clock);
                 if !read || current.clock_or_state_changed(&next) { current.updates.send_replace(()); }
                 *current = next;
                 return Ok(body);
@@ -2943,6 +2968,52 @@ impl Server {
         self.listen(listener).await
     }
 
+    async fn maintain(&self, mut last_pulse: Option<Instant>) -> std::io::Result<()> {
+        let mut retiring: Option<Instant> = None;
+        let mut report = Instant::now();
+        let mut cpu = alerts::Cpu::default();
+        let mut allowance = capacity::Allowance::from_env();
+        let mut sweep = Instant::now();
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            self.tick().await.map_err(|_| std::io::Error::other("Room checkpoint failed."))?;
+            if self.release.is_some() && retiring.is_none()
+                && last_pulse.is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+            {
+                if self.pulse().await.map_err(|_| std::io::Error::other("Release heartbeat failed."))? {
+                    retiring = Some(Instant::now());
+                }
+                last_pulse = Some(Instant::now());
+            }
+            // Fail readiness first, then allow time for late forwarded requests.
+            if retiring.is_some_and(|t| t.elapsed() >= Duration::from_secs(35)) {
+                return Ok(());
+            }
+            if self.sessions && !self.release.as_ref().is_some_and(|r| r.helper)
+                && sweep.elapsed() >= Duration::from_secs(10)
+            {
+                self.expire_sessions().await.map_err(|_| std::io::Error::other("Session expiry failed."))?;
+                sweep = Instant::now();
+            }
+            if self.hosted && report.elapsed() >= Duration::from_secs(5) {
+                let sample = alerts::Cpu::read();
+                let rooms = self.rooms.lock().await.values().filter(|r| !r.ended()).count();
+                let short = allowance.short(sample.map(|s| s.0), report.elapsed(), rooms);
+                self.strained.store(cpu.strained(sample) || short, Ordering::Relaxed);
+                let mut metrics = self.metrics.lock().unwrap();
+                if rooms > 0 || metrics.requests > 1 || metrics.rejected > 0 {
+                    metrics.report(rooms, allowance.saved());
+                }
+                report = Instant::now();
+            }
+            if matches!(self.gate, Gate::Local { .. }) && self.rooms.lock().await.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+
     async fn listen(self, listener: TcpListener) -> std::io::Result<()> {
         if !self.hosted && listener.local_addr()?.ip() != Ipv4Addr::LOCALHOST {
             return Err(std::io::Error::other("Loopback only."));
@@ -2963,53 +3034,24 @@ impl Server {
             }
             last_pulse = Some(Instant::now());
         }
-        let mut retiring: Option<Instant> = None;
-        let mut report = Instant::now();
-        let mut cpu = alerts::Cpu::default();
-        let mut allowance = capacity::Allowance::from_env();
-        let mut sweep = Instant::now();
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Poll one maintenance loop alongside accept. A delayed checkpoint,
+        // heartbeat or sweep must neither stop accepts nor queue more ticks.
+        let maintenance = self.maintain(last_pulse);
+        tokio::pin!(maintenance);
         let mut connections = tokio::task::JoinSet::new();
         loop {
             while connections.try_join_next().is_some() {}
             let (socket, _) = tokio::select! {
-                result=listener.accept()=>result?,
-                _ = interval.tick() => {
-                    self.tick().await.map_err(|_| std::io::Error::other("Room checkpoint failed."))?;
-                    if self.release.is_some() && retiring.is_none()
-                        && last_pulse.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5))
-                    {
-                        if self.pulse().await.map_err(|_| std::io::Error::other("Release heartbeat failed."))? {
-                            retiring = Some(Instant::now());
-                        }
-                        last_pulse = Some(Instant::now());
-                    }
-                    // Fail readiness first. While Fly removes this backend
-                    // from rotation it can still forward late requests.
-                    if retiring.is_some_and(|t| t.elapsed() >= Duration::from_secs(35)) {
-                        drop(listener);
-                        while connections.join_next().await.is_some() {}
-                        let _all = self.in_flight.acquire_many(self.connections as u32).await;
+                result = listener.accept() => result?,
+                result = &mut maintenance => {
+                    result?;
+                    if self.release.is_none() {
                         return Ok(());
                     }
-                    if self.sessions && !self.release.as_ref().is_some_and(|r|r.helper) && sweep.elapsed()>=Duration::from_secs(10) {
-                        self.expire_sessions().await.map_err(|_| std::io::Error::other("Session expiry failed."))?;
-                        sweep=Instant::now();
-                    }
-                    if self.hosted && report.elapsed()>=Duration::from_secs(5) {
-                        let sample=alerts::Cpu::read();
-                        let rooms=self.rooms.lock().await.values().filter(|r| !r.ended()).count();
-                        let short=allowance.short(sample.map(|s| s.0), report.elapsed(), rooms);
-                        self.strained.store(cpu.strained(sample) || short, std::sync::atomic::Ordering::Relaxed);
-                        let mut metrics=self.metrics.lock().unwrap();
-                        if rooms>0 || metrics.requests>1 || metrics.rejected>0 { metrics.report(rooms, allowance.saved()); }
-                        report=Instant::now();
-                    }
-                    if matches!(self.gate, Gate::Local { .. }) && self.rooms.lock().await.is_empty() {
-                        return Ok(());
-                    }
-                    continue;
+                    drop(listener);
+                    while connections.join_next().await.is_some() {}
+                    let _all = self.in_flight.acquire_many(self.connections as u32).await;
+                    return Ok(());
                 }
             };
             let Ok(permit) = slots.clone().try_acquire_owned() else {
@@ -3028,10 +3070,13 @@ impl Server {
             // Reuse connections while sockets are plentiful. Near the cap,
             // answer once and close, so idle connections never crowd out
             // players who need a new one.
-            let reuse = retiring.is_none() && slots.available_permits() >= self.connections / 4;
+            let reuse = slots.available_permits() >= self.connections / 4
+                && !self.release.as_ref().is_some_and(|r| r.retired.load(Ordering::Acquire));
             connections.spawn(async move {
                 let _permit = permit;
+                let progress = std::sync::atomic::AtomicBool::new(false);
                 let service = service_fn(|request| async {
+                    progress.store(true, Ordering::Relaxed);
                     // A commit finishes in its own task even if this reply
                     // times out, and a retry finds its receipt.
                     let mut route = rollout::Delivery::default();
@@ -3097,7 +3142,14 @@ impl Server {
                     .serve_connection(TokioIo::new(socket), service)
                     .with_upgrades();
                 if reuse {
-                    let _ = conn.await;
+                    // Hyper's header timer does not cover a peer that stops
+                    // reading a response. Allow reuse while requests progress.
+                    tokio::pin!(conn);
+                    while tokio::time::timeout(server.idle + REQUEST_TIME, &mut conn)
+                        .await
+                        .is_err()
+                        && progress.swap(false, Ordering::Relaxed)
+                    {}
                 } else {
                     let _ = tokio::time::timeout(REQUEST_TIME, conn).await;
                 }

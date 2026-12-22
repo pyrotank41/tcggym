@@ -79,8 +79,8 @@ impl Seat {
 
 async fn subscribe(client: &reqwest::Client, url: &str, key: &Key) -> Option<(Socket, SeatUpdate)> {
     let nonce = generate_key();
-    let response = client
-        .get(url)
+    let endpoint = url.strip_suffix("/events")?;
+    let response = super::affinity::prefer(client.get(url), endpoint, &key.code)
         .version(reqwest::Version::HTTP_11)
         .header("connection", "upgrade")
         .header("upgrade", "websocket")
@@ -110,6 +110,7 @@ async fn subscribe(client: &reqwest::Client, url: &str, key: &Key) -> Option<(So
     {
         return None;
     }
+    super::affinity::remember(headers, endpoint, &key.code);
     let config = WebSocketConfig::default()
         .read_buffer_size(1024)
         .write_buffer_size(0)

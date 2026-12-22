@@ -7,6 +7,7 @@ use std::{
 };
 use tcggym_engine::{Choice, Game, Observation, Rng};
 
+mod affinity;
 pub mod download;
 mod session;
 pub use session::*;
@@ -26,6 +27,7 @@ pub const HOSTED_ADDRESS: &str = "https://tcggym-rooms.fly.dev";
 /// Rooms in a beta (test) format of the beta rules run on their own referee. Stable formats always use
 /// [`HOSTED_ADDRESS`], even for a player with beta rules turned on.
 pub const BETA_ADDRESS: &str = "https://tcggym-rooms-beta.fly.dev";
+const OWNER_HEADER: &str = "x-tcggym-owner";
 const PATH: &str = "/rooms/v2";
 const PROTOCOL: u8 = 2;
 const FINAL_ZONES_HEADER: &str = "x-tcggym-final-zones";
@@ -1427,6 +1429,9 @@ async fn with_access<T: serde::de::DeserializeOwned>(
         return Err("Room request too large.".into());
     }
     let mut post = client.post(url);
+    if let Some(code) = affinity::seat(&request) {
+        post = affinity::prefer(post, url, code);
+    }
     if let Some(token) = access {
         post = post.bearer_auth(token);
     }
@@ -1468,6 +1473,7 @@ async fn with_access<T: serde::de::DeserializeOwned>(
         }
         bytes.extend_from_slice(&chunk);
     }
+    affinity::received(response.headers(), url, &request, &bytes);
     serde_json::from_slice(&bytes).map_err(|_| BAD.into())
 }
 

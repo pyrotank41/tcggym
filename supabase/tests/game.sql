@@ -34,3 +34,41 @@ insert into game.programs(id, account_id)
 -- Independent registry on the beta referee, using the same sign-in.
 insert into game_beta.programs(id, account_id)
   select 'program-9',account_id from game.programs where id='sample-4';
+
+-- The previous binary keeps its original SQL during overlap. The session
+-- login can report only its own slot and cannot promote or inspect tickets.
+begin;
+select game_beta.prepare_release(1),game_beta.prepare_release(2);
+update game_beta.deployments set machine=lpad(slot::text,14,'0'),
+  front=case when slot=2 then 1 end,asleep=slot=2;
+set local role tcggym_beta_referee;
+set local tcggym.slot='1';
+do $$
+begin
+  assert game_beta.pulse()='warming';
+  assert game_beta.destination(null)='00000000000000';
+  assert not has_function_privilege(current_user,'game_beta.promote(integer,integer)','execute');
+  assert not has_table_privilege(current_user,'game_beta.reservations','select,insert,update,delete');
+  assert not has_table_privilege(current_user,'game_beta.deployments','insert,update,delete');
+end $$;
+reset role;
+select game_beta.promote(0,1);
+set local role tcggym_beta_referee;
+do $$
+begin
+  assert game_beta.report(0,true,false)='active';
+  assert game_beta.reserve('first','test',null,1,false)='00000000000002';
+  assert game_beta.reserve('second','test',null,1,false) is null;
+  assert not game_beta.ticket('first','test','room');
+end $$;
+set local tcggym.slot='2';
+do $$
+begin
+  assert game_beta.report(0,true,true)='helper';
+  assert not game_beta.ticket('first','other','room');
+  assert game_beta.ticket('first','test','room');
+  assert not game_beta.ticket('first','test','room');
+  assert game_beta.ticket('first','test',null);
+  assert game_beta.report(0,true,true)='sleep';
+end $$;
+rollback;

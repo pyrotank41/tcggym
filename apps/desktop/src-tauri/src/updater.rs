@@ -179,8 +179,24 @@ pub async fn update_check(app: AppHandle, state: State<'_, UpdateState>, endpoin
     Ok(out)
 }
 
+/// macOS runs an app opened from its disk image, or straight from Downloads, from a read-only
+/// folder. An update can't replace it there, so say what to do before downloading anything.
+fn read_only_folder(folder: &std::path::Path) -> bool {
+    tempfile::tempfile_in(folder).is_err_and(|e| e.kind() == std::io::ErrorKind::ReadOnlyFilesystem)
+}
+
+fn installed_somewhere_writable() -> Res<()> {
+    // .../TCGgym.app/Contents/MacOS/tcggym-desktop: the folder that holds the app.
+    let folder = std::env::current_exe().ok().and_then(|exe| exe.ancestors().nth(4).map(std::path::Path::to_path_buf));
+    if cfg!(target_os = "macos") && folder.is_some_and(|f| read_only_folder(&f)) {
+        return Err("Quit TCGgym, drag it into your Applications folder and open it from there. Then it can update.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn update_download(state: State<'_, UpdateState>, on_progress: Channel<Progress>) -> Res<()> {
+    installed_somewhere_writable()?;
     let update = state.lock()?.offer.take().ok_or("Check for updates first.")?;
     let mut downloaded = 0u64;
     let chunk_ch = on_progress.clone();
@@ -280,6 +296,17 @@ mod tests {
         assert!(parse_endpoint("javascript:alert(1)").is_err());
         assert!(parse_endpoint("not a url").is_err());
         assert!(parse_endpoint("").is_err());
+    }
+
+    #[test]
+    fn a_read_only_folder_is_told_apart_from_a_writable_or_missing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!read_only_folder(dir.path()));
+        assert!(!read_only_folder(&dir.path().join("missing")));
+        // The macOS system volume is mounted read-only, like a disk image or a quarantined app.
+        #[cfg(target_os = "macos")]
+        assert!(read_only_folder(std::path::Path::new("/")));
+        assert!(installed_somewhere_writable().is_ok());
     }
 
     #[test]

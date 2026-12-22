@@ -171,6 +171,8 @@ h1,h2,h3 { color: var(--ink) }
 .platforms .match { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) }
 .platforms .button { margin-top: auto; padding-inline: 12px; font-size: 1rem }
 .prose .panel .fine { margin-top: 18px }
+.platforms .steps { margin-top: 12px; padding-left: 1.25em; font-size: 1rem }
+.prose .platforms .steps li + li { margin-top: 4px }
 .prose .platforms .fine { margin-top: 12px; font-size: .92rem }
 .prose ul,.guide ul { padding-left: 1.25em; margin-block: 19px }
 .prose li + li,.guide li + li { margin-top: 10px }

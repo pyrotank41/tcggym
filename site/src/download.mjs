@@ -20,6 +20,11 @@ export const download = release => `
     <section class="panel" data-platform="mac">
       <h2>Mac ${match}</h2>
       <p>One download for Apple Silicon and Intel.</p>
+      <ol class="steps">
+        <li>Open the downloaded file.</li>
+        <li>Drag <strong>TCGgym</strong> onto the <strong>Applications</strong> folder.</li>
+        <li>Open TCGgym from Applications.</li>
+      </ol>
       ${release.mac.signedAndNotarized ? '<p class="fine">Signed and notarized for macOS.</p>' : ''}
       ${installer('mac', 'Mac', release.mac)}
     </section>

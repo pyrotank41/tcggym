@@ -198,6 +198,16 @@ describe("Update pill on Home", () => {
     expect(updater.calls).not.toContain("restart");
   });
 
+  it("says so when an automatic update cannot install, and Settings explains why", async () => {
+    const why = "Quit TCGgym, drag it into your Applications folder and open it from there. Then it can update.";
+    const updater = mockUpdater({ download: async () => Promise.reject(why) });
+    const ui = renderApp({ platform: { updater } });
+    await screen.findByText("Update available · v0.2.0");
+    act(() => ui.services.settings.getState().set({ autoInstallUpdates: true }));
+    await userEvent.click(await screen.findByText("Update failed · Open Settings"));
+    await screen.findByText(why);
+  });
+
   it("stays away when there is nothing new, and stays quiet when the server is unreachable", async () => {
     const updater = mockUpdater({ check: async () => Promise.reject("Can't reach the update server. Check your internet connection.") });
     renderApp({ platform: { updater } });

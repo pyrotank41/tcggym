@@ -3,14 +3,15 @@
 // release workflow's (.github/workflows/release.yml).
 export const latestRelease = 'https://github.com/pyrotank41/tcggym/releases/latest'
 export const installers = {
-  // One universal download for Apple silicon and Intel.
-  mac: { name: 'Mac', asset: 'TCGgym-mac-universal.zip' },
+  // One universal download for Apple silicon and Intel. The disk image shows the app next to
+  // an Applications shortcut; the zip on GitHub holds only the bare app.
+  mac: { name: 'Mac', asset: 'TCGgym-mac-universal.dmg', next: 'Open the file, then drag TCGgym onto the Applications folder.' },
   // x64 also runs on Windows on ARM.
-  windows: { name: 'Windows', asset: 'TCGgym-windows-x64-setup.exe' },
+  windows: { name: 'Windows', asset: 'TCGgym-windows-x64-setup.exe', next: 'Open the file to install.' },
 }
 export const installerUrl = platform => latestRelease + '/download/' + installers[platform].asset
 export const desktopOnly = 'TCGgym is a desktop app for Mac and Windows.'
-export const started = 'Thanks! Your download should start. Open the file to install.'
+export const started = platform => 'Thanks! Your download should start. ' + installers[platform].next
 
 // Plain one-colour logos, drawn like the site's icons (src/icons.mjs). They are
 // decoration: the button text already names the computer.
@@ -57,7 +58,7 @@ export function upgradeDownloads(page, browser) {
     link.querySelector('[data-download-for]').textContent = ' for ' + installers[platform].name
     link.classList.add('direct')
     showLogo(link, platform)
-    if (note) link.addEventListener('click', () => { note.textContent = started })
+    if (note) link.addEventListener('click', () => { note.textContent = started(platform) })
   }
   const card = page.querySelector('[data-platform="' + platform + '"]')
   if (card) {

@@ -1,4 +1,10 @@
-# TCGgym 0.3.7
+# TCGgym 0.3.8
+
+- Online games use about 95% less data, which helps on slow or busy connections.
+- On Mac, the download opens a window that shows how to install. Drag TCGgym onto the Applications folder, then open it from there.
+- If TCGgym is running from Downloads or the disk image and can't update, Settings tells you how to fix it. A failed automatic update now shows on Home.
+
+## TCGgym 0.3.7
 
 - When an installed game supplies starter lists, find them under **Starter decks** in **Decks**. Browse by format, search and pick a deck to preview its cards. Choose **Edit a copy** to change the list and save it with your decks.
 - Choose **Add a game** on Home to install Unofficial One Piece TCG. Gin Rummy comes with the app. Your existing decks and match history stay on this computer.

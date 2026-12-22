@@ -12,11 +12,11 @@ Created by [Karan Kochar](https://karankochar.dev). Published by Solicia LLC.
 
 ## Get TCGgym
 
-**Version 0.3.7 · December 2026**
+**Version 0.3.8 · December 2026**
 
 Download the [latest release for Mac or Windows](https://github.com/pyrotank41/tcggym/releases/latest) from GitHub. It's free, with no ads, no paid version and nothing to unlock. We don't sell data.
 
-- **Mac:** one download for Apple silicon and Intel, signed and notarized for macOS.
+- **Mac:** one download for Apple silicon and Intel, signed and notarized for macOS. Open the `.dmg`, drag TCGgym onto the Applications folder, then open it from there.
 - **Windows x64:** the Windows version is new and still being tested. It isn't signed yet, so Windows SmartScreen may warn you the first time. Choose **More info**, then **Run anyway**. Please [report anything that breaks](https://github.com/pyrotank41/tcggym/issues).
 
 TCGgym updates itself. To turn that off, or to check yourself, open **Settings → App updates**. Update checks don't send your games. Check [tcggym.org](https://tcggym.org/) for news.

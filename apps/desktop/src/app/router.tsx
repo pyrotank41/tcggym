@@ -243,7 +243,7 @@ function Shell() {
       </div>
       <PictureUpdates idle={free && (lobby || gameSettings)} lobby={lobby} />
       {lobby && safe && version && (offer || status === "downloading" || status === "staged" ||
-        status === "ready" || (status === "error" && restartRequested)) &&
+        status === "ready" || status === "error") &&
         <aside className="update-pill" aria-label="App update">
           {offer ? <>
             <span role="status">Update available · v{version}</span>

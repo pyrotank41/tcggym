@@ -49,7 +49,7 @@ test('the site build, check:release and the buttons use one list of download fil
     assert.equal(release[platform].url, installerUrl(platform))
     assert.equal(installerUrl(platform), latestRelease + '/download/' + installers[platform].asset)
   }
-  assert.equal(installers.mac.asset, 'TCGgym-mac-universal.zip')
+  assert.equal(installers.mac.asset, 'TCGgym-mac-universal.dmg')
   assert.equal(installers.windows.asset, 'TCGgym-windows-x64-setup.exe')
   const workflow = readFileSync('../.github/workflows/release.yml', 'utf8')
   for (const { asset } of Object.values(installers)) assert.ok(workflow.includes('downloads/' + asset), asset)
@@ -121,7 +121,7 @@ test('on a Mac or Windows PC every Download button links to its file, and its ca
     for (const card of platforms.children) assert.equal(iconOf(card).attributes.markup, logo(card.attributes['data-platform']))
     assert.equal(note.textContent, '')
     hero.clicks[0]()
-    assert.equal(note.textContent, started)
+    assert.equal(note.textContent, started(platform))
   }
 })
 

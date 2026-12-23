@@ -5,6 +5,7 @@ import { TauriClient } from "@tcggym/engine-client";
 import { createServices, ServicesProvider } from "./app/context.tsx";
 import { makeRouter } from "./app/router.tsx";
 import { isTauri, nativePlatform } from "./platform.ts";
+import { blockBrowserControls } from "./lib/browserKeys.ts";
 import "@fontsource/barlow-condensed/latin-700.css";
 import "./styles.css";
 import "./table-room.css";
@@ -15,6 +16,7 @@ async function boot() {
     document.getElementById("root")!.textContent = "Open the TCGgym desktop app to play.";
     return;
   }
+  if (import.meta.env.PROD) blockBrowserControls();
   const services = createServices(new TauriClient(), await nativePlatform());
   const router = makeRouter();
   // Load the bundled wordmark face before the first screen is painted.

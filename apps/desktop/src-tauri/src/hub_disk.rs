@@ -39,6 +39,13 @@ impl DesktopApp {
         }
     }
 
+    /// The interface loaded again and holds no game handles, so nothing can use the open games.
+    /// Their saves stay, and can be opened.
+    pub fn close_games(&mut self) {
+        self.hub.close_all();
+        self.app.close_games();
+    }
+
     pub fn activate_pending(&mut self) -> Result<(), String> {
         if self.pending_release && !self.hub.has_live_game() && !self.app.has_live_game() {
             self.install(&PackSource::Onepiece)?;
@@ -612,6 +619,10 @@ mod tests {
             };
             assert_eq!(shell.persist_match(id, true).unwrap().id, "auto-hub-round");
         }
+        // A page that loads again can recover the match while the app stays open.
+        assert!(shell.load("auto-hub-round").unwrap_err().contains("already open"));
+        shell.close_games();
+        assert_eq!(shell.load("auto-hub-round").unwrap()["observation"], last["observation"]);
         let dir = shell.data.clone();
         drop(shell);
         let mut fresh = DesktopApp::new(dir.clone());

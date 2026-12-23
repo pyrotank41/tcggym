@@ -167,6 +167,7 @@ describe("Ready-made decks from the game's data", () => {
     await openPlayMode("solo");
     await userEvent.click(within(screen.getByRole("region", { name: "Pick a format" })).getByRole("button", { name: /^Standard/ }));
     const list = await screen.findByRole("list", { name: "Your deck" });
+    await userEvent.click(await screen.findByRole("button", { name: /^Show decks not allowed in Standard/ }));
     const row = within(list).getByRole("button", { name: /^Sample Crew/ });
     await waitFor(() => expect(row).toHaveAttribute("aria-disabled", "true"));
     expect(row).toHaveTextContent("Ready-made · TS-01");

@@ -647,6 +647,10 @@ impl Hub {
         self.games.remove(&id);
     }
 
+    pub fn close_all(&mut self) {
+        self.games.clear();
+    }
+
     fn session(&self, id: u32) -> Result<&Session> {
         self.games.get(&id).ok_or_else(|| format!("no game {id}"))
     }

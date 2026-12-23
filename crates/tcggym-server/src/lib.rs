@@ -614,7 +614,7 @@ pub struct Timeout {
 }
 
 /// The engine identity each app version sends to online rooms: (app, without resource variants,
-/// with resource variants). 0.2.0 to 0.3.8 play games without resource variants exactly like the
+/// with resource variants). 0.2.0 to 0.3.9 play games without resource variants exactly like the
 /// 0.1.40 referee (same moves, views and record hashes), so they keep its identity, including
 /// recovery. Games with resource variants (beta formats such as Double DON!!) play the same from
 /// 0.2.3 on, so later versions keep the 0.2.3 identity and meet 0.2.3 players and the beta referee.
@@ -638,6 +638,7 @@ const WIRE_ENGINES: &[(&str, &str, &str)] = &[
     ("0.3.6", "0.1.40", "0.2.3"),
     ("0.3.7", "0.1.40", "0.2.3"),
     ("0.3.8", "0.1.40", "0.2.3"),
+    ("0.3.9", "0.1.40", "0.2.3"),
 ];
 
 fn wire_engine(version: &str, resource_variants: bool) -> &str {
@@ -1545,7 +1546,7 @@ mod endpoint_tests {
         );
         for app in [
             "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.3.0", "0.3.1", "0.3.2", "0.3.3",
-            "0.3.4", "0.3.5", "0.3.6", "0.3.7", "0.3.8",
+            "0.3.4", "0.3.5", "0.3.6", "0.3.7", "0.3.8", "0.3.9",
         ] {
             assert_eq!(wire_engine(app, false), "0.1.40");
         }
@@ -1563,6 +1564,7 @@ mod endpoint_tests {
         assert_eq!(wire_engine("0.3.6", true), "0.2.3");
         assert_eq!(wire_engine("0.3.7", true), "0.2.3");
         assert_eq!(wire_engine("0.3.8", true), "0.2.3");
+        assert_eq!(wire_engine("0.3.9", true), "0.2.3");
         assert_eq!(wire_engine("9.9.9", false), "9.9.9");
         assert_eq!(wire_engine("9.9.9", true), "9.9.9");
     }

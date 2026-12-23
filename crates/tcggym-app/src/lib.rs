@@ -523,6 +523,10 @@ impl App {
         self.games.remove(&id);
     }
 
+    pub fn close_games(&mut self) {
+        self.games.clear();
+    }
+
     // ----- saves -----
 
     fn dir(&self, name: &str) -> Result<PathBuf, String> {

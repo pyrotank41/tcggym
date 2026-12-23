@@ -224,7 +224,7 @@ export function SessionSetupForm({ pack, program, initial, beta, currentDeck, cu
         change={value => { changed(); setDeck(value); }}>
           {submitted && <option value="submitted">Submitted list</option>}
           {!deckId && <option value="">No legal decks in this format</option>}
-          {decks.map(d => <option key={d.id} disabled={!valid(d)} value={d.id}>{deckOptionName(d, decks)}</option>)}
+          {[...available, ...decks.filter(d => !valid(d))].map(d => <option key={d.id} disabled={!valid(d)} value={d.id}>{deckOptionName(d, decks)}</option>)}
       </DeckPicker>
     </div>
     {program && <div className="session-row"><strong>Opponent’s deck</strong><div>

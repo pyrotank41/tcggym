@@ -12,7 +12,7 @@ Created by [Karan Kochar](https://karankochar.dev). Published by Solicia LLC.
 
 ## Get TCGgym
 
-**Version 0.3.8 · December 2026**
+**Version 0.3.9 · December 2026**
 
 Download the [latest release for Mac or Windows](https://github.com/pyrotank41/tcggym/releases/latest) from GitHub. It's free, with no ads, no paid version and nothing to unlock. We don't sell data.
 

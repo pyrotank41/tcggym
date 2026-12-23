@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "TCGgym",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "identifier": "org.tcggym.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -17,7 +17,8 @@
         "width": 1440,
         "height": 900,
         "minWidth": 960,
-        "minHeight": 540
+        "minHeight": 540,
+        "preventOverflow": true
       }
     ],
     "security": {

@@ -56,11 +56,19 @@ describe("play flow", () => {
     expect(app.services.profile.getState().picks.fake).toEqual({ format: "standard-2021-04-01", deckId: "ash" });
   });
 
-  it("greys out decks not allowed in the format, filters by search, and notes a remembered deck that isn't allowed", async () => {
+  it("tucks away decks not allowed in the format, filters by search, and notes a remembered deck that isn't allowed", async () => {
     const app = await openMode("solo", ({ services }) => services.profile.getState().remember("fake", { deckId: "moss" }));
     await userEvent.click(screen.getByRole("button", { name: /^Extra/ }));
     await screen.findByRole("region", { name: "Pick a deck" });
-    await waitFor(() => expect(deckButton("Moss")).toHaveAttribute("aria-disabled", "true"));
+    const more = await screen.findByRole("button", { name: /^Show decks not allowed in Extra \(\d+\)$/ });
+    expect(within(screen.getByRole("list", { name: "Your deck" })).queryByText("Moss")).not.toBeInTheDocument();
+    // A search finds a tucked-away deck and says why it can't be picked.
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search Your deck" }), "moss");
+    expect(deckButton("Moss")).toHaveAttribute("aria-disabled", "true");
+    await userEvent.clear(screen.getByRole("searchbox", { name: "Search Your deck" }));
+    await userEvent.click(more.isConnected ? more : screen.getByRole("button", { name: /^Show decks not allowed/ }));
+    const names = within(screen.getByRole("list", { name: "Your deck" })).getAllByRole("button").filter(b => b.classList.contains("play-pick"));
+    expect(names.findIndex(b => b.getAttribute("aria-disabled"))).toBe(names.filter(b => !b.getAttribute("aria-disabled")).length);
     expect(deckButton("Moss")).toHaveAttribute("title", "Not allowed in Extra");
     expect(screen.getByRole("note")).toHaveTextContent("Moss isn't allowed in Extra. Pick another deck for this game.");
     expect(screen.queryByRole("button", { pressed: true })).not.toBeInTheDocument();
@@ -160,7 +168,7 @@ describe("joining a room in another format", () => {
     await screen.findByRole("region", { name: "Pick a deck" });
     expect(screen.getByRole("note")).toHaveTextContent("The room plays Extra. Pick a deck allowed there.");
     expect(screen.queryByRole("button", { name: "← Back" })).not.toBeInTheDocument();
-    await waitFor(() => expect(deckButton("Moss")).toHaveAttribute("aria-disabled", "true"));
+    await screen.findByRole("button", { name: /^Show decks not allowed in Extra/ });
     await userEvent.click(deckButton("Ash"));
     await screen.findByRole("region", { name: "Pick an opponent" });
     expect(screen.getByRole("textbox", { name: "Join code" })).toHaveValue("ABCDEFGHIJKL");

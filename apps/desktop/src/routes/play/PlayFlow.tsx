@@ -67,7 +67,7 @@ const matches = (row: DeckRow, query: string) => {
   return !q || row.deck.name.toLowerCase().includes(q) || !!row.leader?.name.toLowerCase().includes(q) || !!row.leader?.id.toLowerCase().includes(q);
 };
 
-/** A search box over decks. Decks not allowed in the format are greyed out, with the reason as a tooltip. */
+/** A search box over decks. Decks not allowed in the format wait behind a button; a search finds them too, greyed out. */
 export function DeckList({ pack, rows, selected, formatName, onPick, onView, label, testId }: {
   pack: PackInfo;
   rows: DeckRow[];
@@ -79,7 +79,12 @@ export function DeckList({ pack, rows, selected, formatName, onPick, onView, lab
   testId?: string;
 }) {
   const [query, setQuery] = useState("");
-  const shown = rows.filter((row) => matches(row, query));
+  const [all, setAll] = useState(false);
+  const found = rows.filter((row) => matches(row, query));
+  const allowed = found.filter((row) => !row.problems.length);
+  const others = found.filter((row) => row.problems.length);
+  const open = all || !!query.trim();
+  const shown = open ? [...allowed, ...others] : allowed;
   return <div className="play-decklist" data-testid={testId}>
     <input className="hub-field play-search" type="search" aria-label={`Search ${label}`} placeholder="Search your decks or leaders…"
       value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -100,8 +105,10 @@ export function DeckList({ pack, rows, selected, formatName, onPick, onView, lab
           {onView && <button type="button" className="play-view" onClick={() => onView(row)} aria-label={`View cards of ${deckLabel(row)}`}>View cards</button>}
         </li>;
       })}
-      {!shown.length && <li className="text-sm text-muted">{rows.length ? <>No deck matches. <button type="button" className="underline" onClick={() => setQuery("")}>Clear search</button></> : "Build or import a deck to play."}</li>}
+      {!shown.length && <li className="text-sm text-muted">{others.length ? `None of your decks is allowed in ${formatName}.` : rows.length ? <>No deck matches. <button type="button" className="underline" onClick={() => setQuery("")}>Clear search</button></> : "Build or import a deck to play."}</li>}
     </ul>
+    {!query.trim() && others.length > 0 && <button type="button" className="play-more" aria-expanded={all} onClick={() => setAll(!all)}>
+      {all ? "Hide" : "Show"} decks not allowed in {formatName} ({others.length})</button>}
   </div>;
 }
 
@@ -278,7 +285,7 @@ function Flow({ mode, pack, opponent, inRoom, onRoomChange }: { inRoom: boolean;
         {notAllowed && !locked?.format && <p className="play-note" role="note">{deckLabel(rememberedRow!)} isn't allowed in {formatName}. Pick another deck for this game.</p>}
         {!rules?.rules && !rules?.error && <PlayStatus>Checking decks…</PlayStatus>}
         <ErrorNote message={rules?.error ?? null} />
-        <DeckList pack={pack} rows={rows} selected={selectedDeck} formatName={formatName} label="Your deck" onPick={pickDeck} onView={setViewing} />
+        {(rules?.rules || rules?.error) && <DeckList pack={pack} rows={rows} selected={selectedDeck} formatName={formatName} label="Your deck" onPick={pickDeck} onView={setViewing} />}
         <div className="play-import">
           <p className="gym-sub">Tip: right-click a deck to see its cards.</p>
           <Button disabled={!rules?.rules} onClick={() => { setImported(null); setImporting(true); }}>Import a deck</Button>

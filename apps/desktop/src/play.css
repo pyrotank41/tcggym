@@ -81,6 +81,7 @@
 .play-pick[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
 .play-more { color: var(--accent); font-size: var(--small); justify-self: start; }
 .play-decklist ul { display: grid; gap: 6px; margin-top: 6px; }
+.play-decklist > .play-more { margin-top: 10px; padding: 4px 0; }
 .play-deck-row { position: relative; }
 .play-deck-row .play-pick { padding-right: 88px; }
 .play-view { position: absolute; top: 50%; right: 11px; transform: translateY(-50%); color: var(--accent); font-size: var(--small); }

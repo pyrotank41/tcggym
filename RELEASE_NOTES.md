@@ -1,4 +1,10 @@
-# TCGgym 0.3.8
+# TCGgym 0.3.9
+
+- When you pick a deck, the ones you can play in that format come first. The rest are one click away, and search still finds them.
+- On smaller screens, TCGgym opens at a size that fits, so your hand and the main buttons stay in view.
+- Pressing F5 or choosing Reload no longer interrupts a game.
+
+## TCGgym 0.3.8
 
 - Online games use about 95% less data, which helps on slow or busy connections.
 - On Mac, the download opens a window that shows how to install. Drag TCGgym onto the Applications folder, then open it from there.

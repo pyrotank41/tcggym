@@ -465,6 +465,17 @@ pub fn run() {
             app.manage(AppState(Mutex::new(DesktopApp::new(dir))));
             Ok(())
         })
+        // A page that loads again has lost its games. Release them, so it can recover from the save.
+        .on_page_load(|webview, page| {
+            if page.event() == tauri::webview::PageLoadEvent::Started {
+                if let Some(state) = webview.try_state::<AppState>() {
+                    let _ = with_shell(&state, |shell| {
+                        shell.close_games();
+                        Ok(())
+                    });
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             deck_links::watch_deck_links,
             session_exit::set_session_active,

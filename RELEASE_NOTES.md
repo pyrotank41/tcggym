@@ -1,4 +1,4 @@
-# TCGgym 0.3.9
+# TCGgym 0.3.10
 
 - When you pick a deck, the ones you can play in that format come first. The rest are one click away, and search still finds them. Switch between **List** and **Cards** to browse by leader.
 - On smaller screens, TCGgym opens at a size that fits, so your hand and the main buttons stay in view.

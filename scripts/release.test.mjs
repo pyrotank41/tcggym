@@ -68,3 +68,11 @@ test('assemble a signed universal feed and reject stale versions, changed bytes 
     assert.notEqual(run('check').status, 0, JSON.stringify(change))
   }
 })
+
+// Tauri takes every drag for itself unless a window says no, and the page then never sees a card being dropped.
+// scripts/window-drag.mjs checks the same thing with a real mouse in the built app.
+test('every window lets the page handle dragged cards', () => {
+  const { app } = JSON.parse(readFileSync('apps/desktop/src-tauri/tauri.conf.json'))
+  assert.ok(app.windows.length)
+  for (const window of app.windows) assert.equal(window.dragDropEnabled, false, `window "${window.label}"`)
+})

@@ -65,3 +65,35 @@ jobs:
         run: npm run typecheck
       - name: Vitest and build guard
         run: npm test
+
+  window-drag:
+    # Page tests only imitate dragging. This drags with the real mouse in the real app window,
+    # because the window itself can swallow a drag before the page sees it.
+    name: Drag cards in the app window
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm ci
+      - name: Build the app
+        run: npm run tauri -- build --ci --debug --no-bundle -- --locked
+      - name: Drag with the mouse
+        run: node scripts/window-drag.mjs target/debug/tcggym-desktop.exe drag.png
+      - name: Keep the app and the picture
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: window-drag
+          path: |
+            drag.png
+            target/debug/tcggym-desktop.exe
+          if-no-files-found: ignore
+          retention-days: 3

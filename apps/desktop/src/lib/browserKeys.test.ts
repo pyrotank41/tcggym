@@ -18,3 +18,13 @@ it("stops a reload and the browser menu, and leaves typing alone", () => {
   expect(blocked(table, createEvent.contextMenu(table))).toBe(true);
   expect(blocked(field, createEvent.contextMenu(field))).toBe(false);
 });
+
+it("ignores a file dropped on the window, and leaves dragged cards alone", () => {
+  document.body.innerHTML = "<p>Table</p>";
+  stop = blockBrowserControls();
+  const table = document.querySelector("p")!;
+  for (const type of ["dragOver", "drop"] as const) {
+    expect(blocked(table, createEvent[type](table, { dataTransfer: { types: ["Files"] } }))).toBe(true);
+    expect(blocked(table, createEvent[type](table, { dataTransfer: { types: ["text/plain"] } }))).toBe(false);
+  }
+});

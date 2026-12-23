@@ -10,10 +10,20 @@ export function blockBrowserControls(target: Window = window) {
     if (element?.closest("input, textarea, [contenteditable]") || target.getSelection()?.toString()) return;
     event.preventDefault();
   };
+  // A file dropped on the window would open in place of the app. Cards dragged on the table are not files.
+  const file = (event: DragEvent) => {
+    if (event.defaultPrevented || !event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "none";
+  };
   target.addEventListener("keydown", key);
   target.addEventListener("contextmenu", menu);
+  target.addEventListener("dragover", file);
+  target.addEventListener("drop", file);
   return () => {
     target.removeEventListener("keydown", key);
     target.removeEventListener("contextmenu", menu);
+    target.removeEventListener("dragover", file);
+    target.removeEventListener("drop", file);
   };
 }

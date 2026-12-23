@@ -5,6 +5,7 @@ import type { CardInfo, DeckRulesInfo, GameMode, LocalDeck, PackInfo, ProgramLev
 import { useAccount, useGame, useLibrary, useProfile, useRoom, useServices, useSettings } from "../../app/context.tsx";
 import { PLAY_MODE_INFO, type PlayModeId } from "../../app/nav.ts";
 import { ComingSoon } from "../../components/ComingSoon.tsx";
+import { CardBack, CardFace } from "../../components/CardFace.tsx";
 import { LeaderMark } from "../../components/LeaderMark.tsx";
 import { DeckViewer } from "../../components/DeckViewer.tsx";
 import { ImportDeckSheet } from "../../components/deck/ImportDeck.tsx";
@@ -78,6 +79,8 @@ export function DeckList({ pack, rows, selected, formatName, onPick, onView, lab
   label: string;
   testId?: string;
 }) {
+  const { settings } = useServices();
+  const view = useSettings(s => s.deckView);
   const [query, setQuery] = useState("");
   const [all, setAll] = useState(false);
   const found = rows.filter((row) => matches(row, query));
@@ -86,9 +89,15 @@ export function DeckList({ pack, rows, selected, formatName, onPick, onView, lab
   const open = all || !!query.trim();
   const shown = open ? [...allowed, ...others] : allowed;
   return <div className="play-decklist" data-testid={testId}>
-    <input className="hub-field play-search" type="search" aria-label={`Search ${label}`} placeholder="Search your decks or leaders…"
-      value={query} onChange={(e) => setQuery(e.target.value)} />
-    <ul role="list" aria-label={label}>
+    <div className="play-decklist-head">
+      <input className="hub-field play-search" type="search" aria-label={`Search ${label}`} placeholder="Search your decks or leaders…"
+        value={query} onChange={(e) => setQuery(e.target.value)} />
+      <div role="group" aria-label="Show decks as" className="play-switch">
+        <button type="button" aria-pressed={view === "list"} onClick={() => settings.getState().set({ deckView: "list" })}>List</button>
+        <button type="button" aria-pressed={view === "cards"} onClick={() => settings.getState().set({ deckView: "cards" })}>Cards</button>
+      </div>
+    </div>
+    <ul role="list" aria-label={label} data-view={view}>
       {shown.map((row) => {
         const blocked = row.problems.length > 0;
         const tip = blocked ? `Not allowed in ${formatName}` : undefined;
@@ -97,7 +106,9 @@ export function DeckList({ pack, rows, selected, formatName, onPick, onView, lab
           <button type="button" className="play-pick" aria-disabled={blocked || undefined} title={tip}
             aria-pressed={selected === row.deck.id}
             onClick={() => { if (!blocked) onPick(row); }}>
-            <LeaderMark pack={pack} card={row.leader} />
+            {view === "cards" ? <span className="deck-art" aria-hidden="true">
+              {row.leader ? <CardFace pack={pack} info={row.leader} size="fill" hideText /> : <CardBack size="fill" />}
+            </span> : <LeaderMark pack={pack} card={row.leader} />}
             <strong>{deckLabel(row)}</strong>
             <span className="text-muted">{row.leader ? row.leader.name : row.ready ? "Ready-made" : "Your deck"}{row.ready && row.leader ? " · Ready-made" : ""}{row.ready && deckCode(row.deck.name) ? ` · ${deckCode(row.deck.name)}` : ""}</span>
             {blocked && <span className="deck-restriction">{tip}</span>}

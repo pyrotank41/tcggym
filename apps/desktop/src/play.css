@@ -81,6 +81,26 @@
 .play-pick[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
 .play-more { color: var(--accent); font-size: var(--small); justify-self: start; }
 .play-decklist ul { display: grid; gap: 6px; margin-top: 6px; }
+.play-decklist { container-type: inline-size; }
+.play-decklist-head { display: flex; align-items: center; gap: 8px; }
+.play-decklist-head .play-search { flex: 1; min-width: 0; }
+.play-switch { display: flex; flex: none; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; }
+.play-switch button { padding: 6px 14px; border-radius: 7px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.play-switch button:hover { color: var(--text); }
+.play-switch button[aria-pressed="true"] { background: var(--accent-soft); color: var(--text); }
+.play-switch button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.play-decklist ul[data-view="cards"] { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+@container (min-width: 870px) { .play-decklist ul[data-view="cards"] { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+[data-view="cards"] .play-deck-row .play-pick {
+  display: grid; grid-template-columns: 92px minmax(0,1fr); grid-template-rows: auto auto 1fr; align-items: start; gap: 4px 14px;
+  height: 100%; padding: 12px;
+}
+[data-view="cards"] .play-pick > :not(.deck-art) { grid-column: 2; }
+[data-view="cards"] .play-pick > strong { padding-top: 4px; font-size: 14px; line-height: 1.3; }
+.deck-art { grid-row: 1 / 4; width: 92px; aspect-ratio: 5/7; }
+.play-pick[aria-disabled="true"] .deck-art { opacity: .45; }
+[data-view="cards"] .deck-restriction { margin-left: 0; }
+[data-view="cards"] .play-view { top: auto; bottom: 6px; left: 115px; right: auto; transform: none; }
 .play-decklist > .play-more { margin-top: 10px; padding: 4px 0; }
 .play-deck-row { position: relative; }
 .play-deck-row .play-pick { padding-right: 88px; }
@@ -95,7 +115,9 @@
 
 .play-opponent { margin-top: 8px; }
 .play-opponent > p.text-sm { font-size: var(--small); margin: 8px 0; }
-.play-opponent .play-decklist ul { max-height: 190px; overflow: auto; padding: 3px; }
+.play-opponent .play-decklist ul[data-view="cards"] { max-height: 330px; }
+.play-opponent .play-decklist ul:not([data-view="cards"]) { max-height: 190px; }
+.play-opponent .play-decklist ul { overflow: auto; padding: 3px; }
 .play-builtin { gap: 10px; padding: 10px; border-radius: 10px; background: var(--selected); border-color: var(--accent); }
 .play-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
 .play-chips-label, .play-subhead, .play-field { display: block; width: 100%; font-size: var(--small); color: var(--muted); font-weight: 600; }

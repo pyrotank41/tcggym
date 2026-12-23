@@ -70,8 +70,13 @@ describe("play flow", () => {
     const names = within(screen.getByRole("list", { name: "Your deck" })).getAllByRole("button").filter(b => b.classList.contains("play-pick"));
     expect(names.findIndex(b => b.getAttribute("aria-disabled"))).toBe(names.filter(b => !b.getAttribute("aria-disabled")).length);
     expect(deckButton("Moss")).toHaveAttribute("title", "Not allowed in Extra");
+    // The other view shows the same decks as leader cards, and the choice is kept.
+    await userEvent.click(within(screen.getByRole("group", { name: "Show decks as" })).getByRole("button", { name: "Cards" }));
+    expect(deckButton("Moss").querySelector(".deck-art")).toBeInTheDocument();
+    expect(deckButton("Moss")).toHaveAttribute("aria-disabled", "true");
+    expect(JSON.parse(localStorage.getItem("tcggym.settings")!).deckView).toBe("cards");
     expect(screen.getByRole("note")).toHaveTextContent("Moss isn't allowed in Extra. Pick another deck for this game.");
-    expect(screen.queryByRole("button", { pressed: true })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Your deck" })).queryByRole("button", { pressed: true })).not.toBeInTheDocument();
     await userEvent.click(deckButton("Moss"));
     expect(screen.getByRole("region", { name: "Pick a deck" })).toBeInTheDocument();
     await userEvent.type(screen.getByRole("searchbox", { name: "Search Your deck" }), "as");

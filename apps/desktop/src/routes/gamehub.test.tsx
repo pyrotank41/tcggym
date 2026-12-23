@@ -224,7 +224,7 @@ describe("visual deck builder", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save deck" }));
     expect(screen.getByText("Deck saved")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Back to decks" }));
-    expect(screen.getByRole("button", { name: /My practice list/ })).toHaveTextContent(/\d+ \/ \d+/);
+    expect(screen.getByRole("button", { name: /^(?!Show whole deck).*My practice list/ })).toHaveTextContent(/\d+ \/ \d+/);
   });
 });
 

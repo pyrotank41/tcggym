@@ -137,6 +137,13 @@
 .studio-library { display: flex; gap: 8px; flex-wrap: wrap; }
 .studio-library .hub-field[type="search"] { flex: 1 1 240px; }
 .deck-saved-list .deck-saved { padding: 12px; gap: 12px; background: var(--inset); }
+.deck-showable { position: relative; }
+.deck-showable > :is(.deck-saved, .studio-template) { padding-right: 68px; }
+.deck-show {
+  position: absolute; right: 8px; top: 50%; translate: 0 -50%; min-height: 36px; padding: 0 10px; border-radius: 8px;
+  color: var(--accent); font-size: 13px; font-weight: 600;
+}
+.deck-show:hover { background: var(--accent-soft); }
 .deck-saved-list .deck-saved-count { font-weight: 600; }
 .deck-saved-list .deck-badge { background: none; padding: 0; color: var(--muted); font-weight: 500; }
 .deck-saved-list .deck-saved-text small { font-size: var(--small); }

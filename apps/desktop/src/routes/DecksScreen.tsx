@@ -9,6 +9,7 @@ import { CardFace, CardBack } from "../components/CardFace.tsx";
 import { CardTile, DeckRow, type BanMark } from "../components/deck/CardTile.tsx";
 import { FilterBar } from "../components/deck/FilterBar.tsx";
 import { copyText } from "../lib/clipboard.ts";
+import { DeckShowcase } from "../components/DeckShowcase.tsx";
 import { StarterDecks, type StarterView } from "../components/deck/StarterDecks.tsx";
 import { ImportDeckSheet } from "../components/deck/ImportDeck.tsx";
 import { PreviewPanel } from "../components/Preview.tsx";
@@ -66,6 +67,7 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
   const [choosingLeader, setChoosingLeader] = useState(false);
   const [large, setLarge] = useState(false);
   const [analysis, setAnalysis] = useState(false);
+  const [showing, setShowing] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [onlyFormat, setOnlyFormat] = useState(true);
   const [filters, setFilters] = useState<Filters>({ ...DEFAULT_FILTERS, colors: pack.cards.find((c) => c.kind === rules.leader_kind && initial.cards.some(([id]) => id === c.id))?.colors ?? [] });
@@ -320,6 +322,7 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
           {legality.length > 0 && <ul className="my-2 list-disc pl-4 text-sm text-muted">{legality.map((warning) => <li className="wrap-anywhere" key={warning}>{warning}</li>)}</ul>}
           </div>
           <div className="studio-tools">
+            <Button aria-haspopup="dialog" disabled={!leader && !entries.length} onClick={() => setShowing(true)}>Show whole deck</Button>
             <Button onClick={async () => { setNotice(await copyText(exportDeck(draft, rules.fixed_cards, leader?.id)) ? "Deck copied. Paste it into OPTCG Sim or a deck site." : "Couldn't reach the clipboard. Use Export text and copy the list."); }}>Copy deck</Button>
             <Button onClick={() => { setTransfer("import"); setText(""); setError(null); }}>Import text</Button>
             <Button onClick={() => { setTransfer("export"); setText(exportDeck(draft, rules.fixed_cards, leader?.id)); setError(null); }}>Export text</Button>
@@ -343,6 +346,7 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
     </div>
     <button type="button" className={`deck-fab ${progress.complete ? "deck-fab-ok" : ""}`} onClick={() => setDrawer(true)}>Deck {counter}</button>
     {notice && <p role="status" className="deck-toast">{notice}</p>}
+    {showing && <DeckShowcase pack={pack} deck={draft} rules={rules} onClose={() => setShowing(false)} />}
     {previewOpen && details && <div className="deck-modal" onClick={() => setPreviewOpen(false)}>
       <section role="dialog" aria-modal="true" aria-label="Large card preview" className="deck-modal-inner studio-expanded" onKeyDown={(e) => { if (e.key === "Escape") setPreviewOpen(false); }} onClick={(e) => e.stopPropagation()}>
         <div className="mb-2 flex justify-end"><Button autoFocus onClick={() => setPreviewOpen(false)}>Close preview</Button></div>{details}
@@ -351,18 +355,21 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
   </>;
 }
 
-function SavedDeck({ deck, pack, rules, open }: { deck: LocalDeck; pack: PackInfo; rules: DeckRulesInfo; open(): void }) {
+const ShowDeck = ({ deck, show }: { deck: LocalDeck; show(): void }) =>
+  <button type="button" className="deck-show" aria-haspopup="dialog" aria-label={`Show whole deck: ${deck.name}`} title="Show whole deck" onClick={show}>Show</button>;
+
+function SavedDeck({ deck, pack, rules, open, show }: { deck: LocalDeck; pack: PackInfo; rules: DeckRulesInfo; open(): void; show(): void }) {
   const leader = deck.cards.map(([id]) => pack.cards.find((c) => c.id === id)).find((c) => c && c.kind === rules.leader_kind);
   const progress = deckProgress(pack, rules, deck);
   const warnings = deckWarnings(pack, rules, deck);
-  return <li><button type="button" className="deck-saved" onClick={open}>
+  return <li className="deck-showable"><button type="button" className="deck-saved" onClick={open}>
     {leader ? <span className="deck-saved-leader"><CardFace pack={pack} info={leader} size="fill" hideText /></span> : <span className="deck-saved-leader deck-saved-empty" aria-hidden="true">?</span>}
     <span className="deck-saved-text"><b>{deck.name}</b><small>{leader ? leader.name : "Choose a Leader"}</small>
       {warnings.length > 0 && <small className="text-bad">{warnings.slice(0, 2).join(" · ")}{warnings.length > 2 ? ` · +${warnings.length - 2} more` : ""}</small>}
     </span>
     {progress.current !== progress.target && <span className="deck-saved-count" aria-label={`${progress.current} of ${progress.target} cards`}>{progress.current} / {progress.target}</span>}
     {warnings.length > 0 && <span className="deck-badge" title={warnings[0]}>Needs attention</span>}
-  </button></li>;
+  </button><ShowDeck deck={deck} show={show} /></li>;
 }
 
 export function DecksScreen() {
@@ -386,6 +393,7 @@ export function DecksScreen() {
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<string | null>(null);
   const [browsingCards, setBrowsingCards] = useState(false);
+  const [showing, setShowing] = useState<LocalDeck | null>(null);
   const [starterView, setStarterView] = useState<StarterView>({ all: false });
   // A starter copy opens in the format it was picked from; leaving puts the library's own format back.
   const [returnFormat, setReturnFormat] = useState<string | null>(null);
@@ -411,7 +419,7 @@ export function DecksScreen() {
     if (!pack || !matches(deck)) return null;
     const leader = captain(deck);
     const warning = rules?.rules && deckWarnings(pack, rules.rules, deck)[0];
-    return <li key={deck.id}>
+    return <li key={deck.id} className="deck-showable">
       <button type="button" aria-label={`Build from ${deck.name}`} disabled={!!missing.length}
         className="studio-template" title={missing.length ? `This pack lacks ${missing.join(", ")}.` : deck.name}
         onClick={() => setEditing({ id: makeId(), name: unusedDeckName(shortDeckName(deck.name), decks), cards: deck.cards })}>
@@ -421,6 +429,7 @@ export function DecksScreen() {
           <small className={warning ? "text-bad" : undefined}>{missing.length ? `Missing ${missing.join(", ")}` : warning ?? "Build from this deck"}</small>
         </span>
       </button>
+      <ShowDeck deck={deck} show={() => setShowing(deck)} />
     </li>;
   };
   const editCopy = (deck: LocalDeck, starterFormat: string) => {
@@ -467,13 +476,14 @@ export function DecksScreen() {
         {searching && !hasMatch && <div className="studio-empty"><p>No decks match your search.</p><Button onClick={() => setQuery("")}>Clear search</Button></div>}
         {!decks.length && !searching && <p className="gym-sub">Start a new deck to pick cards, or import a list from OPTCG Sim or a deck site. You can also edit a copy of a deck below.</p>}
         {searching && hasMatch && !decks.some(matches) && <p className="gym-sub">None of your decks match.</p>}
-        {decks.some(matches) && <ul aria-labelledby="own-decks-title" className="deck-saved-list">{decks.filter(matches).map((deck) => <SavedDeck key={deck.id} deck={deck} pack={pack} rules={rules.rules!} open={() => setEditing(deck)} />)}</ul>}
+        {decks.some(matches) && <ul aria-labelledby="own-decks-title" className="deck-saved-list">{decks.filter(matches).map((deck) => <SavedDeck key={deck.id} deck={deck} pack={pack} rules={rules.rules!} open={() => setEditing(deck)} show={() => setShowing(deck)} />)}</ul>}
         {starters.length > 0 && (!searching || starterMatch) && <StarterDecks pack={pack} rules={loaded!.rules!} formats={starters} view={starterView} onView={setStarterView}
           searching={searching} matches={matches} own={decks} onEditCopy={editCopy} />}
         {readyMade.some(matches) && <Card title="Ready-made decks">
           <ul className="studio-templates">{readyMade.map((deck) => template(deck))}</ul>
           {[...notes].map((note) => <p key={note} className="mt-3 text-sm text-muted">{note.replace(/^\(|\)$/g, "")}</p>)}
         </Card>}
+        {showing && <DeckShowcase pack={pack} deck={showing} rules={rules.rules} onClose={() => setShowing(null)} />}
       </>}
   </Page>;
 }

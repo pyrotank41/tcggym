@@ -77,7 +77,7 @@ describe("Import deck on the Decks tab", () => {
     await userEvent.click(sheet.getByRole("button", { name: "Save deck" }));
     expect(screen.queryByRole("dialog", { name: "Import deck" })).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("Saved Sunset Red to your decks.");
-    expect(screen.getByRole("button", { name: /Sunset Red/ })).toHaveTextContent("Old Red rotated out of Standard Regulation");
+    expect(screen.getByRole("button", { name: /^(?!Show whole deck).*Sunset Red/ })).toHaveTextContent("Old Red rotated out of Standard Regulation");
     const saved = services.profile.getState().decks[FAKE_PACK.game]!;
     expect(saved.map((d) => [d.name, d.cards])).toEqual([["Sunset Red", [["TS01-001", 1], ["TS01-002", 2], ["TS01-003", 2], ["TS02-004", 1]]]]);
   });
@@ -93,7 +93,7 @@ describe("Import deck on the Decks tab", () => {
     expect(sheet.getByRole("button", { name: "Save deck" })).toBeDisabled();
     await userEvent.type(sheet.getByLabelText("Deck name"), "Too many");
     await userEvent.click(sheet.getByRole("button", { name: "Save deck" }));
-    expect(screen.getByRole("button", { name: /Too many/ })).toHaveTextContent("Red One has a 2-copy limit.");
+    expect(screen.getByRole("button", { name: /^(?!Show whole deck).*Too many/ })).toHaveTextContent("Red One has a 2-copy limit.");
   });
 
   it("Cancel, ✕ and Esc close it without saving", async () => {

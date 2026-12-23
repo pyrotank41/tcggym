@@ -62,6 +62,8 @@ export interface SettingsState {
   soloClock: boolean;
   /** How the deck step shows decks. */
   deckView: "list" | "cards";
+  /** The whole-deck view keeps its lower right corner free for a camera picture. */
+  cameraSpace: boolean;
   allowUndo: boolean;
   autoHideTopBar: boolean;
   timer: TimerSettings;
@@ -117,11 +119,11 @@ export interface SettingsState {
   /** Apply background offers between matches, reopening for native changes. */
   autoInstallUpdates: boolean;
   /** False when a choice can only be kept for this session. */
-  set(patch: Partial<Pick<SettingsState, "soloClock" | "deckView" | "autoHideTopBar" | "allowUndo" | "timer" | "glass" | "cardDepth" | "donFront" | "donPrint" | "backPrint" | "theme" | "artFolder" | "programDelayMs" | "advanced" | "developerAccounts" | "casualFormats" | "pictureUpdates" | "showAllMoves" | "confirmEffectSkip" | "showPhaseStrip" | "showPhaseInTurn" | "chatName" | "chatAcknowledged" | "chat" | "logExpanded" | "logHeight" | "logLayout" | "splitLogExpanded" | "cardAnimations" | "animSpeed" | "showAttackArrow" | "updateServer" | "autoCheckUpdates" | "autoInstallUpdates" | "opponentSide" | "tableBackground" | "tableDim" | "tableImage">>): boolean;
+  set(patch: Partial<Pick<SettingsState, "soloClock" | "deckView" | "cameraSpace" | "autoHideTopBar" | "allowUndo" | "timer" | "glass" | "cardDepth" | "donFront" | "donPrint" | "backPrint" | "theme" | "artFolder" | "programDelayMs" | "advanced" | "developerAccounts" | "casualFormats" | "pictureUpdates" | "showAllMoves" | "confirmEffectSkip" | "showPhaseStrip" | "showPhaseInTurn" | "chatName" | "chatAcknowledged" | "chat" | "logExpanded" | "logHeight" | "logLayout" | "splitLogExpanded" | "cardAnimations" | "animSpeed" | "showAttackArrow" | "updateServer" | "autoCheckUpdates" | "autoInstallUpdates" | "opponentSide" | "tableBackground" | "tableDim" | "tableImage">>): boolean;
 }
 
 const KEY = "tcggym.settings";
-const DEFAULTS = { autoHideTopBar: false, deckView: "list" as SettingsState["deckView"], soloClock: false, allowUndo: false, timer: defaultTimer, glass: defaultGlass, cardDepth: "flat" as CardDepth, theme: "system" as Theme, artFolder: "", programDelayMs: 450, advanced: false, developerAccounts: false, casualFormats: {} as Record<string, string>, pictureUpdates: {} as SettingsState["pictureUpdates"], showAllMoves: false, confirmEffectSkip: false, showPhaseStrip: false, showPhaseInTurn: true, logExpanded: true, logHeight: "three-quarters" as SettingsState["logHeight"], logLayout: "adjustable" as SettingsState["logLayout"], splitLogExpanded: false, chat: true, chatName: "", chatAcknowledged: false, cardAnimations: true, animSpeed: "normal" as AnimSpeed, showAttackArrow: true, updateServer: DEFAULT_UPDATE_SERVER, autoCheckUpdates: true, autoInstallUpdates: false, opponentSide: "upright" as OpponentSide, tableBackground: "midnight" as TableBackground, tableDim: 0 };
+const DEFAULTS = { autoHideTopBar: false, deckView: "list" as SettingsState["deckView"], cameraSpace: false, soloClock: false, allowUndo: false, timer: defaultTimer, glass: defaultGlass, cardDepth: "flat" as CardDepth, theme: "system" as Theme, artFolder: "", programDelayMs: 450, advanced: false, developerAccounts: false, casualFormats: {} as Record<string, string>, pictureUpdates: {} as SettingsState["pictureUpdates"], showAllMoves: false, confirmEffectSkip: false, showPhaseStrip: false, showPhaseInTurn: true, logExpanded: true, logHeight: "three-quarters" as SettingsState["logHeight"], logLayout: "adjustable" as SettingsState["logLayout"], splitLogExpanded: false, chat: true, chatName: "", chatAcknowledged: false, cardAnimations: true, animSpeed: "normal" as AnimSpeed, showAttackArrow: true, updateServer: DEFAULT_UPDATE_SERVER, autoCheckUpdates: true, autoInstallUpdates: false, opponentSide: "upright" as OpponentSide, tableBackground: "midnight" as TableBackground, tableDim: 0 };
 type Stored = typeof DEFAULTS;
 
 const IMAGE_KEY = "tcggym.settings.tableImage";
@@ -184,6 +186,7 @@ function readBase(suffix: string): Stored {
       allowUndo: v.allowUndo === true,
       soloClock: v.soloClock === true,
       deckView: v.deckView === "cards" ? "cards" : "list",
+      cameraSpace: v.cameraSpace === true,
       // 0.1.37 wrote the old 15-minute default on every preference change.
       // Only migrate that preset. Match saves retain their original limits.
       timer: readTimer(v.allowUndo === undefined && v.timer ? {

@@ -1,0 +1,52 @@
+/* The whole deck on one screen. The stacks are placed by lib/showcase.ts; nothing here scrolls. */
+.showcase {
+  --pad: clamp(16px, 2.2vw, 40px);
+  position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0;
+  padding: var(--pad); overflow: hidden; background: var(--bg); color: var(--text);
+}
+.showcase[open] { display: flex; align-items: stretch; gap: var(--pad); }
+.showcase::backdrop { background: var(--bg); }
+.showcase-big { flex: none; align-self: flex-start; width: min(33vw, (100dvh - 2 * var(--pad)) * 5 / 7); }
+.showcase-big > section { aspect-ratio: 5 / 7; }
+.showcase-big > [hidden] { display: none; }
+.showcase-deck { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: clamp(8px, 1.6vh, 20px); }
+.showcase-head { display: flex; align-items: baseline; gap: 14px; min-height: 40px; }
+.showcase-head h2 {
+  min-width: 0; font: 700 clamp(24px, 2vw, 38px)/1.1 var(--display);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.showcase-head p { flex: none; color: var(--muted); font-size: clamp(13px, 1vw, 18px); }
+/* The buttons are for setting up, not for the video: they leave after a moment and come back at the top of the window. */
+.showcase-controls { display: flex; flex: none; gap: 4px; margin-left: auto; }
+.showcase-controls button { min-height: 36px; padding: 0 12px; border-radius: 8px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.showcase-controls button:hover { color: var(--text); background: var(--surface-2); }
+.showcase-controls button[aria-pressed=true] { color: var(--text); background: var(--accent-soft); }
+.showcase-controls, .showcase-camera { animation: showcase-leave .2s ease-out 4s forwards; }
+.showcase-head:hover .showcase-controls, .showcase:has(.showcase-head:hover) .showcase-camera { animation: none; }
+.showcase-controls:has(:focus-visible) { animation: none; }
+@keyframes showcase-leave { to { opacity: 0; } }
+.showcase-stage { position: relative; flex: 1; min-height: 0; margin: 0; }
+.showcase-stage > li { position: absolute; }
+/* The button covers the peeking copies too, so the whole stack answers the pointer. */
+.showcase-stage button {
+  position: relative; display: block;
+  width: calc(var(--card) + var(--peek) * var(--rise)); height: calc(var(--card) * 1.4 + var(--peek) * var(--rise));
+}
+.showcase-copy {
+  position: absolute; left: 0; bottom: 0; width: var(--card); height: calc(var(--card) * 1.4);
+  border-radius: calc(var(--card) * .046); box-shadow: 0 0 0 1px var(--bg);
+}
+.showcase-stage button:focus-visible { outline: none; }
+.showcase-stage button[aria-current=true] > [data-front] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 5px var(--accent); }
+.showcase-count {
+  position: absolute; left: 0; bottom: 0; width: var(--card); padding-block: 2px; text-align: center;
+  background: var(--accent); color: var(--accent-text); font-weight: 700; font-size: calc(var(--card) * .15);
+}
+.showcase-camera {
+  position: absolute; right: 0; bottom: 0; width: 28vw; height: 38dvh; display: grid; place-items: center;
+  border: 1px dashed var(--muted); border-width: 1px 0 0 1px; color: var(--muted); font-size: 14px; pointer-events: none;
+}
+@media (max-aspect-ratio: 1/1) {
+  .showcase[open] { flex-direction: column; }
+  .showcase-big { width: min(60vw, 40dvh * 5 / 7); }
+}

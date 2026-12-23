@@ -88,6 +88,8 @@ interface FaceProps {
   className?: string;
   /** The rules text is shown elsewhere (the preview panel gives it an area of its own). */
   hideText?: boolean;
+  /** The card's picture when the caller already has it (null: none). Left out, the face gets its own. */
+  art?: string | null;
   /** The board draws its own round count of attached cards: leave the face's own "+k" off. */
   hideAttached?: boolean;
 }
@@ -147,10 +149,11 @@ function Marks({ info, view, size, onlyStatuses = false }: { info: CardInfo | un
 }
 
 /** A card face in the arrangement of a trading card: frame in the card's colour(s), cost badge, power, counter tab, type banner, name bar, text box. */
-function HintedFace({ info, id, view, pack = null, size = "md", className = "", hideText = false, hideAttached = false }: FaceProps) {
+function HintedFace({ info, id, view, pack = null, size = "md", className = "", hideText = false, hideAttached = false, art: given }: FaceProps) {
   const fill = size === "fill";
   const { w, h } = DIMS[fill ? "md" : size];
-  const art = useCardArt(pack, info?.id ?? id);
+  const own = useCardArt(given === undefined ? pack : null, info?.id ?? id);
+  const art = given === undefined ? own : given;
   const m = faceLayout(info, view, pack);
   const name = info?.name ?? id ?? "Unknown card";
   const attached = hideAttached ? 0 : (view?.attached?.length ?? 0);
@@ -271,10 +274,11 @@ function HintedFace({ info, id, view, pack = null, size = "md", className = "", 
   );
 }
 
-function GenericFace({ info, id, view, pack = null, size = "md", className = "", hideText = false, hideAttached = false }: FaceProps) {
+function GenericFace({ info, id, view, pack = null, size = "md", className = "", hideText = false, hideAttached = false, art: given }: FaceProps) {
   const fill = size === "fill";
   const { w, h } = DIMS[fill ? "md" : size];
-  const art = useCardArt(pack, info?.id ?? id);
+  const own = useCardArt(given === undefined ? pack : null, info?.id ?? id);
+  const art = given === undefined ? own : given;
   const cost = effectiveStat(info, view, "cost");
   const power = effectiveStat(info, view, "power", pack?.attach, pack);
   const basePower = info?.stats["power"];

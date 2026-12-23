@@ -5,6 +5,7 @@ import { Button } from "./Ui.tsx";
 import { LeaderMark } from "./LeaderMark.tsx";
 import { CardReader } from "./Preview.tsx";
 import { CardFace } from "./CardFace.tsx";
+import { DeckShowcase } from "./DeckShowcase.tsx";
 import { deckWarnings, exportDeck, leaderOf, shortDeckName, unusedDeckName, sortDeckEntries } from "../lib/decks.ts";
 import { localId } from "../lib/localId.ts";
 import { useServices } from "../app/context.tsx";
@@ -45,6 +46,7 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
 }) {
   const { profile } = useServices();
   const [reading, setReading] = useState<string | null>(null);
+  const [showing, setShowing] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [manual, setManual] = useState<string | null>(null);
   const byId = useMemo(() => new Map(pack.cards.map((c) => [c.id, c])), [pack]);
@@ -78,6 +80,7 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
 
   return <Sheet wide className="deck-viewer" title={deck.name} onClose={onClose} actions={<>
     <Button disabled={!rules} onClick={() => void copyDeck()}>Copy deck</Button>
+    <Button aria-haspopup="dialog" onClick={() => setShowing(true)}>Show whole deck</Button>
     {readyMade && (onEditCopy ? <Button kind="primary" onClick={onEditCopy}>Edit a copy</Button>
       : <Button onClick={copyToMine}>Copy to your decks</Button>)}
     {onEdit && !readyMade && <Button onClick={onEdit}>Edit in Decks</Button>}
@@ -117,5 +120,6 @@ export function DeckViewer({ pack, deck, rules, formatLabel, others, readyMade, 
       })}
     </ul>
     {reading && <CardReader pack={pack} reading={{ id: reading, info: byId.get(reading) }} onClose={() => setReading(null)} />}
+    {showing && <DeckShowcase pack={pack} deck={deck} rules={rules} onClose={() => setShowing(false)} />}
   </Sheet>;
 }

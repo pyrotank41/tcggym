@@ -14,12 +14,15 @@ assert.ok(exe && process.platform === 'win32', 'usage on Windows: window-drag.mj
 const port = 9333
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 
-// A made-up card and a place to drop it, on top of whatever the app shows.
+// A made-up card and a place to drop it, on top of whatever the app shows, open dialogs included.
 const probe = `(() => {
-  const box = document.createElement('div')
-  box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#222;display:flex;gap:120px;padding:120px 60px'
+  const box = document.createElement('dialog')
+  box.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;max-width:none;max-height:none;margin:0;border:0;background:#222;display:flex;gap:120px;padding:120px 60px'
   box.innerHTML = '<button draggable="true" style="width:120px;height:160px">card</button><div style="width:160px;height:160px;background:#4a8">drop here</div>'
   document.body.append(box)
+  box.showModal()
+  // Anything the app opens from now on would cover the card.
+  HTMLDialogElement.prototype.showModal = () => {}
   const [card, target] = box.children, seen = window.dragSeen = {}
   for (const name of ['pointerdown', 'dragstart', 'dragover', 'drop', 'dragend']) document.addEventListener(name, event => {
     seen[name] ??= event.target === card ? 'card' : event.target === target ? 'target' : 'elsewhere'

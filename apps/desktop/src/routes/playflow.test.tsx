@@ -101,6 +101,18 @@ describe("play flow", () => {
     expect(trail()).toHaveTextContent("Standard › Moss › Pick an opponent");
   });
 
+  it("uses a viewed deck for the list it was opened from, not always for you", async () => {
+    const app = await openMode("solo");
+    await userEvent.click(screen.getByRole("button", { name: /^Standard/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Ash/ }));
+    const other = await screen.findByRole("list", { name: "Other side's deck" });
+    await userEvent.click(within(other).getByRole("button", { name: "View cards of Moss" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Use this deck" }));
+    expect(within(other).getByRole("button", { name: /^Moss/ })).toHaveAttribute("aria-pressed", "true");
+    expect(trail()).toHaveTextContent("Standard › Ash › Pick an opponent");
+    expect(app.services.profile.getState().picks.fake).toMatchObject({ deckId: "ash" });
+  });
+
   it("starts a built-in game with the picked format and level, choosing their deck only at Start", async () => {
     const app = await openMode("builtin");
     await userEvent.click(screen.getByRole("button", { name: /^Standard/ }));

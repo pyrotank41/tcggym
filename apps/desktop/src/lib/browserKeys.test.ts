@@ -19,12 +19,18 @@ it("stops a reload and the browser menu, and leaves typing alone", () => {
   expect(blocked(field, createEvent.contextMenu(field))).toBe(false);
 });
 
-it("ignores a file dropped on the window, and leaves dragged cards alone", () => {
-  document.body.innerHTML = "<p>Table</p>";
+it("ignores files and links dropped on the window, and leaves cards and text fields alone", () => {
+  document.body.innerHTML = "<p>Table</p><div>Card spot</div><input>";
   stop = blockBrowserControls();
-  const table = document.querySelector("p")!;
+  const [table, spot, field] = document.querySelectorAll("p, div, input") as unknown as HTMLElement[];
+  let dropped = "";
+  spot!.addEventListener("drop", (event) => { event.preventDefault(); dropped = event.dataTransfer!.dropEffect; });
   for (const type of ["dragOver", "drop"] as const) {
-    expect(blocked(table, createEvent[type](table, { dataTransfer: { types: ["Files"] } }))).toBe(true);
-    expect(blocked(table, createEvent[type](table, { dataTransfer: { types: ["text/plain"] } }))).toBe(false);
+    const drag = (on: HTMLElement, ...types: string[]) => blocked(on, createEvent[type](on, { dataTransfer: { types, dropEffect: "move" } }));
+    for (const kind of ["Files", "text/uri-list", "text/plain"]) expect(drag(table!, kind)).toBe(true);
+    expect(drag(field!, "Files")).toBe(true);
+    expect(drag(field!, "text/plain")).toBe(false);
+    drag(spot!, "text/plain");
   }
+  expect(dropped).toBe("move");
 });

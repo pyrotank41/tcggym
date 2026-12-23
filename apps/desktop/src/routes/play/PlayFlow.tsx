@@ -217,7 +217,8 @@ function Flow({ mode, pack, opponent, inRoom, onRoomChange }: { inRoom: boolean;
   const [format, setFormat] = useState<string | undefined>(() =>
     again ? again.format : groups.all.some((c) => c.id === remembered?.format) ? remembered!.format : undefined);
   const [deckId, setDeckId] = useState<string | undefined>(again?.deckId ?? remembered?.deckId);
-  const [viewing, setViewing] = useState<DeckRow | null>(null);
+  // `use` belongs to the list the deck was opened from: another player's list must not change your deck.
+  const [viewing, setViewing] = useState<{ row: DeckRow; use: (row: DeckRow) => void } | null>(null);
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<string | null>(null);
   // Joining a room whose format the deck isn't allowed in: the room's format is locked until a deck is picked.
@@ -288,7 +289,7 @@ function Flow({ mode, pack, opponent, inRoom, onRoomChange }: { inRoom: boolean;
         {notAllowed && !locked?.format && <p className="play-note" role="note">{deckLabel(rememberedRow!)} isn't allowed in {formatName}. Pick another deck for this game.</p>}
         {!rules?.rules && !rules?.error && <PlayStatus>Checking decks…</PlayStatus>}
         <ErrorNote message={rules?.error ?? null} />
-        {(rules?.rules || rules?.error) && <DeckList pack={pack} rows={rows} selected={selectedDeck} formatName={formatName} label="Your deck" onPick={pickDeck} onView={setViewing} />}
+        {(rules?.rules || rules?.error) && <DeckList pack={pack} rows={rows} selected={selectedDeck} formatName={formatName} label="Your deck" onPick={pickDeck} onView={(row) => setViewing({ row, use: pickDeck })} />}
         <div className="play-import">
           <p className="gym-sub">Tip: right-click a deck to see its cards.</p>
           <Button disabled={!rules?.rules} onClick={() => { setImported(null); setImporting(true); }}>Import a deck</Button>
@@ -298,22 +299,22 @@ function Flow({ mode, pack, opponent, inRoom, onRoomChange }: { inRoom: boolean;
       {step === 3 && again && (!rules?.rules || !mine || mine.problems.length) ?
         <PlayStatus state={rules?.error || rules?.rules ? "unavailable" : "pending"}>{rules?.error ?? (!rules?.rules ? "Checking decks…" : "That deck is no longer available in this format. Go back to pick another deck.")}</PlayStatus> :
         step === 3 && <OpponentStep inRoom={inRoom} onRoomChange={onRoomChange} mode={mode} app={opponent} pack={pack} format={format} formatName={formatName} mine={fixed ? undefined : mine}
-        rows={rows} onView={setViewing} joinCode={locked?.code}
+        rows={rows} onView={(row, use) => setViewing({ row, use })} joinCode={locked?.code}
         onDeckNotAllowed={(roomFormat, code) => { setFormat(roomFormat); setLocked({ format: roomFormat, code }); go(2); }} />}
     </div>
     {importing && rules?.rules && <ImportDeckSheet pack={pack} rules={rules.rules} onClose={() => setImporting(false)}
       onSaved={(deck) => { setImporting(false); setImported(deck.name); setDeckId(deck.id); }} />}
-    {viewing && <DeckShowcase pack={pack} deck={viewing.deck} rules={rules?.rules && formatRules(pack, rules.rules, format)} formatLabel={formatName}
-      others={rows.filter((r) => !r.ready).map((r) => r.deck)} readyMade={viewing.ready} onClose={() => setViewing(null)}
-      onEdit={() => { setViewing(null); void nav({ to: "/hub", search: { tab: "decks" }, state: { editDeck: { id: viewing.deck.id, format } } }); }}
-      onUse={viewing.problems.length ? undefined : () => { setViewing(null); pickDeck(viewing); }} />}
+    {viewing && <DeckShowcase pack={pack} deck={viewing.row.deck} rules={rules?.rules && formatRules(pack, rules.rules, format)} formatLabel={formatName}
+      others={rows.filter((r) => !r.ready).map((r) => r.deck)} readyMade={viewing.row.ready} onClose={() => setViewing(null)}
+      onEdit={() => { setViewing(null); void nav({ to: "/hub", search: { tab: "decks" }, state: { editDeck: { id: viewing.row.deck.id, format } } }); }}
+      onUse={viewing.row.problems.length ? undefined : () => { setViewing(null); viewing.use(viewing.row); }} />}
   </>;
 }
 
 /** Step 3: the mode's own panel, the clock and the main button. */
 function OpponentStep({ mode, app, inRoom, onRoomChange, pack, format, formatName, mine, rows, onView, joinCode, onDeckNotAllowed }: {
   mode: PlayModeId; app?: Program; pack: PackInfo; format?: string; formatName: string; mine?: DeckRow; rows: DeckRow[];
-  onView: (row: DeckRow) => void;
+  onView: (row: DeckRow, use: (row: DeckRow) => void) => void;
   joinCode?: string;
   inRoom: boolean;
   onRoomChange(value: boolean): void;
@@ -334,6 +335,7 @@ function OpponentStep({ mode, app, inRoom, onRoomChange, pack, format, formatNam
   const [their, setTheir] = useState<"pick" | "leader">("pick");
   const [leader, setLeader] = useState<string | undefined>();
   const [otherId, setOtherId] = useState<string | undefined>();
+  const pickOther = (row: DeckRow) => setOtherId(row.deck.id);
   const [name, setName] = useState("");
   const [seed, setSeed] = useState("");
   const showClock = pack.life_tiebreaks && pack.players === 2;
@@ -422,14 +424,14 @@ function OpponentStep({ mode, app, inRoom, onRoomChange, pack, format, formatNam
       <p className="text-sm text-muted">Pass the computer between turns. Each player's hand stays hidden from the other.</p>
       <label className="play-field">Player 2's name<input className="hub-field" maxLength={24} placeholder="Player 2" value={name} onChange={(e) => setName(e.target.value)} /></label>
       {!fixed && <><h3 className="play-subhead">Player 2's deck</h3>
-        <DeckList pack={pack} rows={rows} selected={otherId} formatName={formatName} label="Player 2's deck" onPick={(row) => setOtherId(row.deck.id)} onView={onView} /></>}
+        <DeckList pack={pack} rows={rows} selected={otherId} formatName={formatName} label="Player 2's deck" onPick={pickOther} onView={(row) => onView(row, pickOther)} /></>}
     </>}
     {mode === "solo" && <>
       <div className="play-builtin"><span className="app-logo included" aria-hidden="true">☺</span>
         <div><strong>You</strong><p className="gym-sub">You play both sides. Undo is on. Solo games don't count in your stats.</p></div>
       </div>
       {!fixed && <><h3 className="play-subhead">Other side's deck</h3>
-        <DeckList pack={pack} rows={rows} selected={otherId} formatName={formatName} label="Other side's deck" onPick={(row) => setOtherId(row.deck.id)} onView={onView} /></>}
+        <DeckList pack={pack} rows={rows} selected={otherId} formatName={formatName} label="Other side's deck" onPick={pickOther} onView={(row) => onView(row, pickOther)} /></>}
     </>}
     <div className="play-bottom">
       {advanced && <label className="play-field">Seed<input className="hub-field" inputMode="numeric" placeholder="Random" value={seed} onChange={(e) => setSeed(e.target.value)} />

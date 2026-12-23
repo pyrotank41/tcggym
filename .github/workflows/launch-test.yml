@@ -193,6 +193,16 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
+      - name: Get the drag check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: source
+          sparse-checkout: scripts/window-drag.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
       - name: Get the build from this release run
         if: inputs.from-artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -275,8 +285,11 @@ jobs:
           Test-Launch ([int]$env:SECOND_RUN) 'second'
           $logs = Get-ChildItem $created -Recurse -Include *.log -ErrorAction SilentlyContinue
           if ($logs -and (Select-String -Path $logs.FullName -Pattern 'panicked' -Quiet)) { throw 'A log in the profile mentions a panic' }
+          # The window can keep a drag from the page, and only a real mouse shows it.
+          node source/scripts/window-drag.mjs $exe.FullName (Join-Path $evidence 'drag.png')
+          if ($LASTEXITCODE -ne 0) { throw 'Cards cannot be dragged in the installed app' }
           "### Windows: passed" >> $env:GITHUB_STEP_SUMMARY
-          "Installed $env:TAG silently and opened it for $env:FIRST_RUN s on an empty profile and $env:SECOND_RUN s on the folder it created. No panic or crash logged." >> $env:GITHUB_STEP_SUMMARY
+          "Installed $env:TAG silently and opened it for $env:FIRST_RUN s on an empty profile and $env:SECOND_RUN s on the folder it created. Dragged with the real mouse. No panic or crash logged." >> $env:GITHUB_STEP_SUMMARY
       - name: Keep logs and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

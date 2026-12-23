@@ -48,10 +48,10 @@ public class Win {
 [void][Win]::SetProcessDPIAware()
 # On top of any console, without moving or resizing it.
 [void][Win]::SetWindowPos((Get-Process -Id $id).MainWindowHandle, [IntPtr](-1), 0, 0, 0, 0, 3)
-function Move($x, $y) { [void][Win]::SetCursorPos($x, $y); [Win]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 25 }
-Move $x1 $y1; Start-Sleep -Milliseconds 300
+function Glide($x, $y) { [void][Win]::SetCursorPos($x, $y); [Win]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 25 }
+Glide $x1 $y1; Start-Sleep -Milliseconds 300
 [Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
-foreach ($i in 1..25) { Move ([int]($x1 + ($x2 - $x1) * $i / 25)) ([int]($y1 + ($y2 - $y1) * $i / 25)) }
+foreach ($i in 1..25) { Glide ([int]($x1 + ($x2 - $x1) * $i / 25)) ([int]($y1 + ($y2 - $y1) * $i / 25)) }
 Start-Sleep -Milliseconds 300
 if ($picture) {
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing

@@ -1,4 +1,10 @@
-# TCGgym 0.3.10
+# TCGgym 0.3.11
+
+- Dragging works again. Drag a card from your hand to play it, drag to attack or give DON!!, and drag cards into the order you want when you put them on the top or bottom of your deck.
+- See a whole deck on one screen. Click any deck to show every card with its copies stacked, and point at a card to see it large. Turn on **Camera space** to keep a corner free when you record.
+- **Decks** is one list. Your decks come first, followed by the ones that come with the game. They all open the same way.
+
+## TCGgym 0.3.10
 
 - When you pick a deck, the ones you can play in that format come first. The rest are one click away, and search still finds them. Switch between **List** and **Cards** to browse by leader.
 - On smaller screens, TCGgym opens at a size that fits, so your hand and the main buttons stay in view.

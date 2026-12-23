@@ -5,7 +5,7 @@ members = ["crates/tcggym-server", "crates/tcggym-accounts", "crates/tcggym-engi
 [workspace.package]
 edition = "2024"
 license = "AGPL-3.0-or-later"
-version = "0.3.10"
+version = "0.3.11"
 
 # Keep loopback games and referee load tests close to the shipping codec cost.
 [profile.dev.package.zlib-rs]

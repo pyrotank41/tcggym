@@ -60,7 +60,7 @@ jobs:
 
   sign:
     needs: build
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       # Fresh runner. Only the desktop repository provides executable code here.

@@ -49,7 +49,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-15-intel
             target: universal-apple-darwin
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
@@ -217,7 +217,7 @@ jobs:
   # so this runs on macOS beside the packaging.
   online-rooms:
     if: github.repository == 'pyrotank41/tcggym' && !github.event.repository.private && github.ref_type == 'tag' && github.event.created
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     env:
       # The release build switch, so the tests check the hosted room address too.

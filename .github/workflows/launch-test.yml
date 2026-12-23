@@ -33,7 +33,7 @@ env:
 jobs:
   mac:
     name: Mac (universal disk image and zip)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 25
     env:
       FROM_ARTIFACTS: ${{ inputs.from-artifacts }}

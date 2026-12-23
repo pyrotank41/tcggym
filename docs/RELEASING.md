@@ -12,6 +12,8 @@ Set repository Actions secrets from protected files. Never commit credentials or
 - Supply `TCGGYM_SUPABASE_PROJECT_REF` and `TCGGYM_SUPABASE_PUBLISHABLE_KEY` from the same account project as the referee and card issuer. Both values ship in the app. Use only the public project reference and an `sb_publishable_` key. Keep database, service role and storage credentials out of Actions.
 - GitHub supplies the workflow token. Only the final job needs permission to write releases.
 
+Mac jobs run on GitHub's Intel Macs (`macos-15-intel`). The Apple chip runners often have no free machine for hours, and GitHub then cancels the job after 15 minutes. The build is universal either way. The launch test therefore opens the Intel half of the app, so open the draft once on an Apple chip Mac before you publish it.
+
 ## Release-day checks for online play
 
 The Mac and Windows packaging job sets `VITE_TCGGYM_ONLINE=1` for both Vite and Cargo. Leave it unset for local development. Before release, apply the account migrations, check the [hosted referee](../deploy/rooms/README.md) in Chicago, its health endpoint, its account project and its alert email. Its limits are in `deploy/rooms/fly.toml`.

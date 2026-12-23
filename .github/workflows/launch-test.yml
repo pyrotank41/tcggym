@@ -286,6 +286,8 @@ jobs:
           $logs = Get-ChildItem $created -Recurse -Include *.log -ErrorAction SilentlyContinue
           if ($logs -and (Select-String -Path $logs.FullName -Pattern 'panicked' -Quiet)) { throw 'A log in the profile mentions a panic' }
           # The window can keep a drag from the page, and only a real mouse shows it.
+          # Runners start apps as administrator, where WebView2 takes its arguments only from policy.
+          New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments' -Force | New-ItemProperty -Name $exe.Name -Value --remote-debugging-port=9333 | Out-Null
           node source/scripts/window-drag.mjs $exe.FullName (Join-Path $evidence 'drag.png')
           if ($LASTEXITCODE -ne 0) { throw 'Cards cannot be dragged in the installed app' }
           "### Windows: passed" >> $env:GITHUB_STEP_SUMMARY

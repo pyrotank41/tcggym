@@ -86,7 +86,10 @@ jobs:
       - name: Build the app
         run: npm run tauri -- build --ci --debug --no-bundle -- --locked
       - name: Drag with the mouse
-        run: node scripts/window-drag.mjs target/debug/tcggym-desktop.exe drag.png
+        # Runners start apps as administrator, where WebView2 takes its arguments only from policy.
+        run: |
+          New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments' -Force | New-ItemProperty -Name tcggym-desktop.exe -Value --remote-debugging-port=9333 | Out-Null
+          node scripts/window-drag.mjs target/debug/tcggym-desktop.exe drag.png
       - name: Keep the app and the picture
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

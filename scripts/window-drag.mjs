@@ -34,27 +34,30 @@ const probe = `(() => {
   return [...middle(card), ...middle(target)]
 })()`
 
-const mouse = `param($id, $x1, $y1, $x2, $y2, $picture)
+const mouse = `param([int]$id, [int]$x1, [int]$y1, [int]$x2, [int]$y2, [string]$picture)
 $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public class Win {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
 }
 '@
 [void][Win]::SetProcessDPIAware()
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 # On top of any console, without moving or resizing it.
 [void][Win]::SetWindowPos((Get-Process -Id $id).MainWindowHandle, [IntPtr](-1), 0, 0, 0, 0, 3)
-function Glide($x, $y) { [void][Win]::SetCursorPos($x, $y); [Win]::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 25 }
+$screen = [System.Windows.Forms.SystemInformation]::PrimaryMonitorSize
+function Glide($x, $y) {
+  [Win]::mouse_event(0x8001, [int]($x * 65535 / ($screen.Width - 1)), [int]($y * 65535 / ($screen.Height - 1)), 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 30
+}
 Glide $x1 $y1; Start-Sleep -Milliseconds 300
 [Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
 foreach ($i in 1..25) { Glide ([int]($x1 + ($x2 - $x1) * $i / 25)) ([int]($y1 + ($y2 - $y1) * $i / 25)) }
 Start-Sleep -Milliseconds 300
 if ($picture) {
-  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
   $image = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
@@ -71,7 +74,7 @@ try {
     assert.equal(app.exitCode, null, 'The app closed by itself')
     page = await fetch(`http://127.0.0.1:${port}/json`).then(r => r.json(), () => []).then(all => all.find(t => t.type === 'page' && t.url.includes('tauri')))
   }
-  assert.ok(page, 'The app window did not open')
+  assert.ok(page, 'The app window did not answer')
   const socket = new WebSocket(page.webSocketDebuggerUrl)
   await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail })
   let id = 0

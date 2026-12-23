@@ -71,6 +71,9 @@ export function formatRules(pack: PackInfo, rules: DeckRulesInfo, id?: string): 
     banned_pairs: format.banned_pairs ?? [], restricted: format.restricted ?? [] };
 }
 
+/** A choice's label as buttons show it: "Standard", "Extra". */
+export const shortFormat = (label: string) => label.replace(/ · Current$/, "").replace(/ Regulation/, "");
+
 /** "Long-running" formats first, then the rest behind "More formats", then special events (beta). */
 export function formatGroups(pack: PackInfo | null, day = today()) {
   const choices = formatChoices(pack, day);

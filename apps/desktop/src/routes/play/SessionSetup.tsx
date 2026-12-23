@@ -50,7 +50,7 @@ export function SessionSetupForm({ pack, program, initial, beta, currentDeck, cu
   const [last] = useState(() => saved(key));
   const local = useProfile(s => s.decks[pack.game]) ?? [];
   const pick = useProfile(s => s.picks[pack.game]);
-  const decks = [...pack.decks, ...local];
+  const decks = [...local, ...pack.decks];
   const rules = useDeckRules(pack);
   const [choices, setChoices] = useState<Release[]>(initial ? [{ manifest: initial.manifest, beta: !!beta }] : []);
   const ids = useMemo(() => sessionFormatIds(pack), [pack]);
@@ -116,7 +116,7 @@ export function SessionSetupForm({ pack, program, initial, beta, currentDeck, cu
   const valid = (d: typeof decks[number]) => !rules?.rules || !deckWarnings(pack, formatRules(pack, rules.rules, m?.format ?? undefined), d).length;
   const available = decks.filter(valid);
   const submitted = deck === "submitted" && currentDeck;
-  const deckId = submitted ? deck : available.find(d => d.id === deck)?.id ?? available[0]?.id ?? "";
+  const deckId = submitted ? deck : available.find(d => d.id === deck)?.id ?? (available.find(d => !local.includes(d)) ?? available[0])?.id ?? "";
   const ownPreview = submitted && typeof submitted !== "string" ?
     { id: "submitted", name: "Submitted list", cards: submitted.cards } : decks.find(d => d.id === deckId);
   const app = program?.id;

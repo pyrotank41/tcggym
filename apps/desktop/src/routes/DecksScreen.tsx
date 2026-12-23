@@ -1,28 +1,37 @@
 import "./deck-studio.css";
-import { formatRules, today, useFormat } from "../lib/formats.ts";
+import { formatGroups, formatRules, shortFormat, useFormat } from "../lib/formats.ts";
 import { localId } from "../lib/localId.ts";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import type { CardInfo, DeckRulesInfo, LocalDeck, PackInfo } from "@tcggym/engine-client";
 import { useProfile, useServices } from "../app/context.tsx";
-import { CardFace, CardBack } from "../components/CardFace.tsx";
+import { CardFace } from "../components/CardFace.tsx";
 import { CardTile, DeckRow, type BanMark } from "../components/deck/CardTile.tsx";
 import { FilterBar } from "../components/deck/FilterBar.tsx";
 import { copyText } from "../lib/clipboard.ts";
 import { DeckShowcase } from "../components/DeckShowcase.tsx";
-import { StarterDecks, type StarterView } from "../components/deck/StarterDecks.tsx";
+import { DeckTile } from "../components/deck/DeckTile.tsx";
 import { ImportDeckSheet } from "../components/deck/ImportDeck.tsx";
 import { PreviewPanel } from "../components/Preview.tsx";
 import { PackInfoScreen } from "./PackInfoScreen.tsx";
-import { Button, Card, ErrorNote, Page } from "../components/Ui.tsx";
+import { Button, ErrorNote, Page } from "../components/Ui.tsx";
 import {
-  DECK_NAME_MAX, DEFAULT_FILTERS, addBlockReason, deckCode, deckCards, savedNameProblem, unusedDeckName, deckProgress, deckWarnings, exportDeck, filterCards, isPlayable, parseDeck, setOf, shortDeckName, sortDeckEntries, swapLeader, withFixed,
+  DECK_NAME_MAX, DEFAULT_FILTERS, addBlockReason, deckCards, savedNameProblem, unusedDeckName, deckProgress, deckWarnings, exportDeck, filterCards, isPlayable, parseDeck, setOf, shortDeckName, sortDeckEntries, swapLeader, withFixed,
   type Filters,
 } from "../lib/decks.ts";
-import { otherReadyMade, starterFormats } from "../lib/starters.ts";
+import { includedDecks } from "../lib/includedDecks.ts";
 import { EMPTY_DECKS, field, FormatNotes, useDeckRules, useSelectedPack } from "./GameHub.tsx";
 
+declare module "@tanstack/react-router" {
+  /** Open this deck in the builder, or a copy of it if it came with the game. */
+  interface HistoryState { editDeck?: { id: string; format?: string } }
+}
+
+/** "Standard", as the play screens call it. */
+const formatTitle = (pack: PackInfo, id?: string | null) => pack.formats?.find((f) => f.id === id)?.name?.replace(/ Regulation/, "");
 const BATCH = 60;
+/** The library grid's columns (deck-tile.css). */
+const COLUMNS = 4;
 const makeId = () => `local-${localId()}`;
 const distinct = (values: string[]) => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 const list = (names: string[]) => names.length > 4 ? `${names.slice(0, 4).join(", ")} and ${names.length - 4} more` : names.join(", ");
@@ -346,30 +355,13 @@ function Editor({ pack, rules, format, initial, back, requestLeave, onDirty }: {
     </div>
     <button type="button" className={`deck-fab ${progress.complete ? "deck-fab-ok" : ""}`} onClick={() => setDrawer(true)}>Deck {counter}</button>
     {notice && <p role="status" className="deck-toast">{notice}</p>}
-    {showing && <DeckShowcase pack={pack} deck={draft} rules={rules} onClose={() => setShowing(false)} />}
+    {showing && <DeckShowcase pack={pack} deck={draft} rules={rules} formatLabel={formatTitle(pack, format ?? rules.official_format)} others={savedDecks} onClose={() => setShowing(false)} />}
     {previewOpen && details && <div className="deck-modal" onClick={() => setPreviewOpen(false)}>
       <section role="dialog" aria-modal="true" aria-label="Large card preview" className="deck-modal-inner studio-expanded" onKeyDown={(e) => { if (e.key === "Escape") setPreviewOpen(false); }} onClick={(e) => e.stopPropagation()}>
         <div className="mb-2 flex justify-end"><Button autoFocus onClick={() => setPreviewOpen(false)}>Close preview</Button></div>{details}
       </section>
     </div>}
   </>;
-}
-
-const ShowDeck = ({ deck, show }: { deck: LocalDeck; show(): void }) =>
-  <button type="button" className="deck-show" aria-haspopup="dialog" aria-label={`Show whole deck: ${deck.name}`} title="Show whole deck" onClick={show}>Show</button>;
-
-function SavedDeck({ deck, pack, rules, open, show }: { deck: LocalDeck; pack: PackInfo; rules: DeckRulesInfo; open(): void; show(): void }) {
-  const leader = deck.cards.map(([id]) => pack.cards.find((c) => c.id === id)).find((c) => c && c.kind === rules.leader_kind);
-  const progress = deckProgress(pack, rules, deck);
-  const warnings = deckWarnings(pack, rules, deck);
-  return <li className="deck-showable"><button type="button" className="deck-saved" onClick={open}>
-    {leader ? <span className="deck-saved-leader"><CardFace pack={pack} info={leader} size="fill" hideText /></span> : <span className="deck-saved-leader deck-saved-empty" aria-hidden="true">?</span>}
-    <span className="deck-saved-text"><b>{deck.name}</b><small>{leader ? leader.name : "Choose a Leader"}</small>
-      {warnings.length > 0 && <small className="text-bad">{warnings.slice(0, 2).join(" · ")}{warnings.length > 2 ? ` · +${warnings.length - 2} more` : ""}</small>}
-    </span>
-    {progress.current !== progress.target && <span className="deck-saved-count" aria-label={`${progress.current} of ${progress.target} cards`}>{progress.current} / {progress.target}</span>}
-    {warnings.length > 0 && <span className="deck-badge" title={warnings[0]}>Needs attention</span>}
-  </button><ShowDeck deck={deck} show={show} /></li>;
 }
 
 export function DecksScreen() {
@@ -380,11 +372,13 @@ export function DecksScreen() {
   const rules = useMemo(() => loaded?.rules && pack
     ? { ...loaded, rules: formatRules(pack, loaded.rules, format ?? loaded.rules.official_format ?? undefined) } : loaded, [loaded, pack, format]);
   const decks = useProfile((s) => pack ? s.decks[pack.game] ?? EMPTY_DECKS : EMPTY_DECKS);
-  const day = today();
-  const starters = useMemo(() => pack && loaded?.rules ? starterFormats(pack, loaded.rules, day) : [], [pack, loaded, day]);
-  const readyMade = useMemo(() => pack && loaded?.rules ? otherReadyMade(pack, loaded.rules, starters) : [], [pack, loaded, starters]);
-  // "(...)" notes on ready-made names are shown once below the list; a "[CODE]" product code is shown on each deck.
-  const notes = new Set(readyMade.map(({ name }) => name.slice(shortDeckName(name).length).trim()).filter((note) => note.startsWith("(")));
+  const formatLabel = pack ? formatTitle(pack, format ?? rules?.rules?.official_format) : undefined;
+  const included = useMemo(() => pack && loaded?.rules ? includedDecks(pack, loaded.rules, format) : [], [pack, loaded, format]);
+  // The format switch: the usual formats, plus another one if the builder was left in it.
+  const groups = formatGroups(pack);
+  const formats = [...groups.main, ...groups.all.filter((c) => c.id === format && !groups.main.includes(c))];
+  // "(...)" notes on included names are shown once below the list; a "[CODE]" product code is shown on each deck.
+  const notes = new Set(included.map(({ name }) => name.slice(shortDeckName(name).length).trim()).filter((note) => note.startsWith("(")));
   const storageError = useProfile((s) => s.storageError);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<LocalDeck | null>(null);
@@ -393,12 +387,9 @@ export function DecksScreen() {
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<string | null>(null);
   const [browsingCards, setBrowsingCards] = useState(false);
-  const [showing, setShowing] = useState<LocalDeck | null>(null);
-  const [starterView, setStarterView] = useState<StarterView>({ all: false });
-  // A starter copy opens in the format it was picked from; leaving puts the library's own format back.
-  const [returnFormat, setReturnFormat] = useState<string | null>(null);
+  const [showing, setShowing] = useState<{ deck: LocalDeck; readyMade: boolean } | null>(null);
+  const [all, setAll] = useState(false);
   const leave = () => {
-    if (returnFormat !== null) { choose(returnFormat); setReturnFormat(null); }
     setQuery(""); setEditing(null); setDirty(false); setAsking(false);
   };
   const requestLeave = () => dirty ? setAsking(true) : leave();
@@ -415,31 +406,29 @@ export function DecksScreen() {
     const title = [deck.name, leader?.name, leader?.id, ...(leader?.colors ?? [])].join(" ").toLowerCase();
     return query.trim().toLowerCase().split(/\s+/).every((term) => title.includes(term));
   };
-  const template = (deck: LocalDeck, missing: string[] = []) => {
-    if (!pack || !matches(deck)) return null;
-    const leader = captain(deck);
-    const warning = rules?.rules && deckWarnings(pack, rules.rules, deck)[0];
-    return <li key={deck.id} className="deck-showable">
-      <button type="button" aria-label={`Build from ${deck.name}`} disabled={!!missing.length}
-        className="studio-template" title={missing.length ? `This pack lacks ${missing.join(", ")}.` : deck.name}
-        onClick={() => setEditing({ id: makeId(), name: unusedDeckName(shortDeckName(deck.name), decks), cards: deck.cards })}>
-        <span className="studio-cover">{leader ? <CardFace pack={pack} info={leader} size="fill" hideText /> : <CardBack size="fill" />}</span>
-        <span><b>{shortDeckName(deck.name)}</b>
-          {leader && <small>{deckCode(deck.name) ? `${deckCode(deck.name)} · ` : ""}{leader.id} · {leader.colors.join(" / ")}</small>}
-          <small className={warning ? "text-bad" : undefined}>{missing.length ? `Missing ${missing.join(", ")}` : warning ?? "Build from this deck"}</small>
-        </span>
-      </button>
-      <ShowDeck deck={deck} show={() => setShowing(deck)} />
-    </li>;
+  /** Opens the builder on a deck, or on a new copy of one that came with the game. */
+  const edit = (deck: LocalDeck, readyMade: boolean, inFormat?: string) => {
+    if (inFormat) choose(inFormat);
+    setShowing(null);
+    setEditing(readyMade ? { id: makeId(), name: unusedDeckName(shortDeckName(deck.name), decks), cards: deck.cards.map(([id, count]) => [id, count]) } : deck);
   };
-  const editCopy = (deck: LocalDeck, starterFormat: string) => {
-    setReturnFormat(format ?? "");
-    choose(starterFormat);
-    setEditing({ id: makeId(), name: unusedDeckName(shortDeckName(deck.name), decks), cards: deck.cards.map(([id, count]) => [id, count]) });
-  };
+  // "Edit" in a deck opened elsewhere leads here once.
+  const asked = useLocation({ select: (l) => l.state.editDeck });
+  const answered = useRef<typeof asked>(undefined);
+  useEffect(() => {
+    if (!asked || answered.current === asked || !pack || !rules?.rules) return;
+    answered.current = asked;
+    const own = decks.find((d) => d.id === asked.id);
+    const deck = own ?? pack.decks.find((d) => d.id === asked.id);
+    if (deck) edit(deck, !own, asked.format);
+    void nav({ to: "/hub", search: { tab: "decks" }, replace: true });
+  });
   const searching = !!query.trim();
-  const starterMatch = starters.some((f) => f.all.some(({ deck }) => matches(deck)));
-  const hasMatch = decks.some(matches) || readyMade.some(matches) || starterMatch;
+  const own = decks.filter(matches);
+  // Own decks are always all there. The included ones fill their last row and one more, until asked for the rest.
+  const room = own.length ? COLUMNS + (COLUMNS - own.length % COLUMNS) % COLUMNS : COLUMNS * 2;
+  const found = included.filter(matches);
+  const shown = all || searching ? found : found.slice(0, room);
   return <Page title={browsingCards ? "Browse cards" : editing ? "Deck builder" : "Decks"}>
     <ErrorNote message={rules?.error ?? (storageError ? "Local storage is unavailable. Changes will last until you close this window." : null)} />
     {editing && <div className="deck-builder-bar">
@@ -460,30 +449,31 @@ export function DecksScreen() {
     {!pack ? <p className="text-muted">Choose a game to build a deck.</p> : browsingCards ? <PackInfoScreen compact onBack={() => setBrowsingCards(false)} /> : !rules?.rules ? (rules?.error ? null : <p role="status" className="text-muted">Loading deck rules…</p>) : editing ?
       <Editor format={format} pack={pack} rules={rules.rules} initial={editing} back={leave} requestLeave={requestLeave} onDirty={setDirty} /> : <>
         <div className="library-head">
-          <h2 id="own-decks-title">Your decks</h2>
+          <input type="search" className={field} aria-label="Find decks" placeholder="Search decks" value={query} onChange={(e) => setQuery(e.target.value)} />
+          {formats.length > 1 && <div role="group" aria-label="Format" className="library-formats">
+            {formats.map((c) => <button key={c.id} type="button" aria-pressed={c.id === format} onClick={() => choose(c.id)}>{shortFormat(c.label)}</button>)}
+          </div>}
           <div className="library-tools">
             <button type="button" className="library-link" onClick={() => setBrowsingCards(true)}>Browse cards</button>
             <Button onClick={() => { setImported(null); setImporting(true); }}>Import deck</Button>
             <Button kind="primary" onClick={() => setEditing({ id: makeId(), name: unusedDeckName("New deck", decks), cards: [...rules.rules!.fixed_cards] })}>New deck</Button>
           </div>
         </div>
-        <div className="studio-library">
-          <input type="search" className={field} aria-label="Find decks" placeholder="Search by deck, Leader or colour" value={query} onChange={(e) => setQuery(e.target.value)} />
-        </div>
         {imported && <p role="status" className="text-sm text-good">Saved {imported} to your decks.</p>}
         {importing && <ImportDeckSheet pack={pack} rules={rules.rules!} onClose={() => setImporting(false)}
           onSaved={(deck) => { setImporting(false); setQuery(""); setImported(deck.name); }} />}
-        {searching && !hasMatch && <div className="studio-empty"><p>No decks match your search.</p><Button onClick={() => setQuery("")}>Clear search</Button></div>}
-        {!decks.length && !searching && <p className="gym-sub">Start a new deck to pick cards, or import a list from OPTCG Sim or a deck site. You can also edit a copy of a deck below.</p>}
-        {searching && hasMatch && !decks.some(matches) && <p className="gym-sub">None of your decks match.</p>}
-        {decks.some(matches) && <ul aria-labelledby="own-decks-title" className="deck-saved-list">{decks.filter(matches).map((deck) => <SavedDeck key={deck.id} deck={deck} pack={pack} rules={rules.rules!} open={() => setEditing(deck)} show={() => setShowing(deck)} />)}</ul>}
-        {starters.length > 0 && (!searching || starterMatch) && <StarterDecks pack={pack} rules={loaded!.rules!} formats={starters} view={starterView} onView={setStarterView}
-          searching={searching} matches={matches} own={decks} onEditCopy={editCopy} />}
-        {readyMade.some(matches) && <Card title="Ready-made decks">
-          <ul className="studio-templates">{readyMade.map((deck) => template(deck))}</ul>
-          {[...notes].map((note) => <p key={note} className="mt-3 text-sm text-muted">{note.replace(/^\(|\)$/g, "")}</p>)}
-        </Card>}
-        {showing && <DeckShowcase pack={pack} deck={showing} rules={rules.rules} onClose={() => setShowing(null)} />}
+        {searching && !own.length && !found.length && <div className="studio-empty" role="status"><p>No decks match your search.</p><Button onClick={() => setQuery("")}>Clear search</Button></div>}
+        {!decks.length && !searching && <p className="gym-sub">{included.length ? "Pick a deck to see its cards, and edit a copy to make it yours. Or start with New deck or Import deck." : "No decks yet. Start with New deck or Import deck."}</p>}
+        {own.length + shown.length > 0 && <ul role="list" aria-label="Decks" className="deck-tiles">
+          {own.map((deck) => <DeckTile key={deck.id} deck={deck} pack={pack} rules={rules.rules!} byId={catalog} onOpen={() => setShowing({ deck, readyMade: false })} />)}
+          {shown.map((deck) => <DeckTile key={deck.id} deck={deck} pack={pack} rules={rules.rules!} byId={catalog} readyMade onOpen={() => setShowing({ deck, readyMade: true })} />)}
+        </ul>}
+        {!searching && included.length > room && <button type="button" className="library-more" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show ${included.length - room} more decks`} <span aria-hidden="true">{all ? "↑" : "↓"}</span>
+        </button>}
+        {shown.length > 0 && [...notes].map((note) => <p key={note} className="mt-3 text-sm text-muted">{note.replace(/^\(|\)$/g, "")}</p>)}
+        {showing && <DeckShowcase pack={pack} deck={showing.deck} readyMade={showing.readyMade} rules={rules.rules} formatLabel={formatLabel} others={decks}
+          onClose={() => setShowing(null)} onEdit={() => edit(showing.deck, showing.readyMade)} />}
       </>}
   </Page>;
 }

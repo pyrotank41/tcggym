@@ -337,8 +337,6 @@
 .deck-pick > label select { width: 100%; min-width: 0; }
 .gym-shell .deck-pick > .preview-deck, .sheet .deck-pick > .preview-deck { min-height: 40px; flex: none; }
 .friend-editor.hub-form > .deck-pick { flex: 2 1 240px; }
-/* Leave room for two rows of cards above the footer on short laptop screens. */
-.deck-pick .sheet.deck-viewer { max-width: 132vh; }
 
 .session-room .friend-history > .gym-sub { margin: 4px 0 12px; }
 .history-game { display: flex; align-items: center; gap: 18px; border-top: 1px solid var(--border); padding: 14px 0; }

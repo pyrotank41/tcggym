@@ -1949,7 +1949,7 @@ it("previews either same-named saved list without entering a program session", a
     const viewer = within(screen.getByRole("dialog", { name: "Dawn" }));
     const first = FAKE_PACK.decks[i]!.cards[0]![0];
     const card = FAKE_PACK.cards.find(c => c.id === first)!;
-    expect(await viewer.findByRole("button", { name: "Inspect " + card.name })).toBeVisible();
+    expect(await viewer.findByRole("button", { name: new RegExp("^" + card.name + ", ") })).toBeVisible();
     await userEvent.keyboard("{Escape}");
     expect(mine).toHaveValue("local-" + i);
     expect(client.entered).not.toHaveBeenCalled();

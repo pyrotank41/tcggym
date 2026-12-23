@@ -8,7 +8,6 @@ import { CardFace } from "../CardFace.tsx";
 import { CardReader } from "../Preview.tsx";
 import { Sheet } from "../Sheet.tsx";
 import { Button } from "../Ui.tsx";
-import "../deck-viewer.css";
 import "./import-deck.css";
 
 const short = (label: string) => label.replace(/ · Current$/, "");
@@ -91,7 +90,7 @@ export function ImportDeckSheet({ pack, rules, onClose, onSaved, initialText = "
           <strong>{leader ? leader.name : "No Leader"}</strong>
           {progress && <span>{progress.current} / {progress.target} cards</span>}
         </p>
-        <div data-testid="import-legal" className={`deck-viewer-legal ${allowed.length ? "" : "is-bad"}`}>
+        <div data-testid="import-legal" className={`import-legal ${allowed.length ? "" : "is-bad"}`}>
           {allowed.length > 0 && <p>Allowed in {allowed.map((f) => f.label).join(", ")}.</p>}
           {blocked.length > 0 && <ul>{blocked.map((f) => <li key={f.id}>Not allowed in {f.label}: {f.problems[0]}{f.problems.length > 1 ? ` (and ${f.problems.length - 1} more)` : ""}</li>)}</ul>}
           {blocked.length > 0 && <p className="import-note">You can still save it. It's greyed out where it isn't allowed.</p>}
@@ -103,7 +102,7 @@ export function ImportDeckSheet({ pack, rules, onClose, onSaved, initialText = "
               title={`${card.name} (${card.id})`} onClick={() => setReading(card.id)}>
               <span className="import-face">
                 <CardFace info={card} pack={pack} size="fill" hideText />
-                <b className="deck-viewer-count">×{count}</b>
+                <b className="import-count">×{count}</b>
               </span>
               <span className="import-card-name">{card.name}</span><small>{card.id}</small>
             </button>

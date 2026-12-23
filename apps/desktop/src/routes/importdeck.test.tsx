@@ -61,23 +61,16 @@ describe("Import deck on the Decks tab", () => {
     expect(sheet.getByText(/Alternate art read as the regular card: TS01-001_p1 → TS01-001/)).toBeVisible();
     expect(within(sheet.getByRole("list", { name: "Cards read" })).getAllByRole("listitem")).toHaveLength(4);
     expect(sheet.getByRole("heading", { name: "Deck preview" })).toBeVisible();
-    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-      configurable: true, value(this: HTMLDialogElement) { this.open = true; },
-    });
-    try {
-      await userEvent.click(sheet.getByRole("button", { name: "Inspect Red One ×2" }));
-      const card = screen.getByRole("dialog", { name: "Red One" });
-      expect(card).toHaveTextContent("TS01-002");
-      fireEvent(card, new Event("close"));
-    } finally {
-      Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-    }
+    await userEvent.click(sheet.getByRole("button", { name: "Inspect Red One ×2" }));
+    const card = screen.getByRole("dialog", { name: "Red One" });
+    expect(card).toHaveTextContent("TS01-002");
+    fireEvent(card, new Event("close"));
     expect(services.profile.getState().decks[FAKE_PACK.game] ?? []).toHaveLength(0);
     expect(sheet.getByLabelText("Deck name")).toHaveValue("Sunset Red");
     await userEvent.click(sheet.getByRole("button", { name: "Save deck" }));
     expect(screen.queryByRole("dialog", { name: "Import deck" })).toBeNull();
     expect(screen.getByRole("status")).toHaveTextContent("Saved Sunset Red to your decks.");
-    expect(screen.getByRole("button", { name: /^(?!Show whole deck).*Sunset Red/ })).toHaveTextContent("Old Red rotated out of Standard Regulation");
+    expect(screen.getByRole("button", { name: /Sunset Red/ })).toHaveTextContent("Old Red rotated out of Standard Regulation");
     const saved = services.profile.getState().decks[FAKE_PACK.game]!;
     expect(saved.map((d) => [d.name, d.cards])).toEqual([["Sunset Red", [["TS01-001", 1], ["TS01-002", 2], ["TS01-003", 2], ["TS02-004", 1]]]]);
   });
@@ -93,7 +86,7 @@ describe("Import deck on the Decks tab", () => {
     expect(sheet.getByRole("button", { name: "Save deck" })).toBeDisabled();
     await userEvent.type(sheet.getByLabelText("Deck name"), "Too many");
     await userEvent.click(sheet.getByRole("button", { name: "Save deck" }));
-    expect(screen.getByRole("button", { name: /^(?!Show whole deck).*Too many/ })).toHaveTextContent("Red One has a 2-copy limit.");
+    expect(screen.getByRole("button", { name: /Too many/ })).toHaveTextContent("Red One has a 2-copy limit.");
   });
 
   it("Cancel, ✕ and Esc close it without saving", async () => {
@@ -151,18 +144,19 @@ describe("Ready-made decks from the game's data", () => {
     renderApp({ client: new WithStarter() });
     await enterTestGame();
     await userEvent.click(screen.getByRole("link", { name: "Decks" }));
-    const template = await screen.findByRole("button", { name: "Build from Sample Crew [TS-01]" });
+    const template = await screen.findByRole("button", { name: /^View Sample Crew/ });
     expect(template).toHaveTextContent("Sample Crew");
-    expect(template).toHaveTextContent("TS-01 · TS01-001");
+    expect(template).toHaveTextContent("TS-01 · Red Captain");
     expect(template).toHaveTextContent("Old Red rotated out of Standard Regulation");
     expect(screen.queryByText("[TS-01]")).toBeNull();
     await userEvent.click(template);
+    await userEvent.click(screen.getByRole("button", { name: "Edit a copy" }));
     expect(screen.getByRole("heading", { name: "Card pool" })).toBeVisible();
     expect(screen.getByLabelText("Deck name")).toHaveValue("Sample Crew");
   });
 
-  it("is greyed where it isn't allowed and can be copied from the deck viewer", async () => {
-    const { services } = renderApp({ client: new WithStarter() });
+  it("is greyed where it isn't allowed and can still be edited as a copy", async () => {
+    renderApp({ client: new WithStarter() });
     await enterTestGame();
     await openPlayMode("solo");
     await userEvent.click(within(screen.getByRole("region", { name: "Pick a format" })).getByRole("button", { name: /^Standard/ }));
@@ -170,11 +164,12 @@ describe("Ready-made decks from the game's data", () => {
     await userEvent.click(await screen.findByRole("button", { name: /^Show decks not allowed in Standard/ }));
     const row = within(list).getByRole("button", { name: /^Sample Crew/ });
     await waitFor(() => expect(row).toHaveAttribute("aria-disabled", "true"));
-    expect(row).toHaveTextContent("Ready-made · TS-01");
+    expect(row).toHaveTextContent("TS-01");
     expect(row).toHaveTextContent("Not allowed in Standard");
     await userEvent.click(within(list).getByRole("button", { name: "View cards of Sample Crew" }));
-    await userEvent.click(screen.getByRole("button", { name: "Copy to your decks" }));
-    expect(services.profile.getState().decks[FAKE_PACK.game]!.map((d) => d.name)).toEqual(["Sample Crew"]);
+    expect(screen.queryByRole("button", { name: "Use this deck" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Edit a copy" }));
+    expect(await screen.findByLabelText("Deck name")).toHaveValue("Sample Crew");
   });
 });
 

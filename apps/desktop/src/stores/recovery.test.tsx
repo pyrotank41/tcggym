@@ -48,7 +48,7 @@ it("retries a failed load and waits for Resume with the previous clocks and undo
   await screen.findByRole("button", { name: "Retry" });
   expect(interrupted()).toBe(info.id);
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByRole("dialog", { name: "Match recovered" });
+  await screen.findByRole("dialog", { name: "Match recovered" }, { timeout: 10_000 }); // the first test also loads the game screen
   expect(client.loadHub).toHaveBeenCalledTimes(2);
   expect(client.loadHub).toHaveBeenCalledWith(info.id);
   const state = services.game.getState;

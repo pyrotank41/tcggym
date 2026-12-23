@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import type { LocalDeck, PackInfo } from "@tcggym/engine-client";
-import { DeckViewer } from "../../components/DeckViewer.tsx";
+import { DeckShowcase } from "../../components/DeckShowcase.tsx";
 import { Button } from "../../components/Ui.tsx";
 import { formatRules } from "../../lib/formats.ts";
 import { useDeckRules } from "../GameHub.tsx";
@@ -29,7 +29,7 @@ function DeckPreview({ pack, deck, format, opponent = false }: PreviewProps) {
   return <>
     <Button className="preview-deck" aria-haspopup="dialog" aria-label={opponent ? "Preview opponent’s deck" : "Preview your deck"}
       onClick={() => setOpen(true)}>Preview</Button>
-    {open && <DeckViewer pack={pack} deck={deck} others={[]}
+    {open && <DeckShowcase pack={pack} deck={deck} readyMade={pack.decks.some((d) => d === deck)}
       rules={loaded?.rules && formatRules(pack, loaded.rules, format ?? undefined)}
       formatLabel={pack.formats?.find(f => f.id === format)?.name}
       onClose={() => setOpen(false)} />}

@@ -59,14 +59,15 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   const saved = useProfile(s => s.decks[pack.game]);
   const ids = new Set(pack.cards.map(c => c.id));
   const local = (saved ?? []).filter(d => d.cards.every(([id]) => ids.has(id)));
-  const options = [...pack.decks, ...local];
+  const options = [...local, ...pack.decks];
+  const first = (pack.decks[0] ?? local[0])?.id ?? "";
   function submission(id: string): RoomDeck {
     const custom = local.find(d => d.id === id);
     return custom ? { cards: custom.cards } : id;
   }
   const hosted = import.meta.env.VITE_TCGGYM_ONLINE === "1";
   const [address, setAddress] = useState(hosted ? "https://tcggym-rooms.fly.dev" : "127.0.0.1:8787");
-  const [deck, setDeck] = useState(rematch?.deck ?? (options.some(d => d.id === initialDeck) ? initialDeck! : options[0]?.id ?? ""));
+  const [deck, setDeck] = useState(rematch?.deck ?? (options.some(d => d.id === initialDeck) ? initialDeck! : first));
   // The admitted board is a room snapshot, not the installed game used to select a referee.
   const beta = isBetaFormat(selectedGame, format);
   const programs = usePrograms(opponent || rematch || programCode ? selectedGame : undefined, beta ? "beta" : "main");
@@ -386,7 +387,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   function edit() {
     if (!room || !status || !current || status.started || busy) return;
     setReadyOnJoin(false);
-    setDraft(options.some(d => d.id === selected) ? selected : options[0]?.id ?? "");
+    setDraft(options.some(d => d.id === selected) ? selected : first);
     setTimer(current);
     if (friend && status.ready[room.seat]) void confirm("pause");
     else setEditing(true);

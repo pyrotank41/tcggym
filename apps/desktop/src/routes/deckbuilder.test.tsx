@@ -286,9 +286,10 @@ describe("deck studio controls", () => {
     await enterTestGame();
     await userEvent.click(screen.getByRole("link", { name: "Decks" }));
     await userEvent.type(await screen.findByRole("searchbox", { name: "Find decks" }), "unknown deck");
-    expect(screen.queryByRole("button", { name: /^Build from / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^View / })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
-    await userEvent.click(screen.getAllByRole("button", { name: /^Build from / })[0]!);
+    await userEvent.click(screen.getAllByRole("button", { name: /^View / })[0]!);
+    await userEvent.click(screen.getByRole("button", { name: "Edit a copy" }));
     expect(screen.getByRole("heading", { name: "Deck builder" })).toBeVisible();
   });
 

@@ -7,11 +7,12 @@ import { PLAY_MODE_INFO, type PlayModeId } from "../../app/nav.ts";
 import { ComingSoon } from "../../components/ComingSoon.tsx";
 import { CardBack, CardFace } from "../../components/CardFace.tsx";
 import { LeaderMark } from "../../components/LeaderMark.tsx";
-import { DeckViewer } from "../../components/DeckViewer.tsx";
+import { DeckShowcase } from "../../components/DeckShowcase.tsx";
 import { ImportDeckSheet } from "../../components/deck/ImportDeck.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
-import { deckCode, deckWarnings, leaderOf, shortDeckName } from "../../lib/decks.ts";
-import { formatGroups, formatRules } from "../../lib/formats.ts";
+import { deckWarnings, includedLabel, leaderOf, shortDeckName } from "../../lib/decks.ts";
+import { includedDecks } from "../../lib/includedDecks.ts";
+import { formatGroups, formatRules, shortFormat } from "../../lib/formats.ts";
 import { localId } from "../../lib/localId.ts";
 import { listingText } from "../../lib/listing.ts";
 import { roundLabels, roundSettings } from "../../lib/matchTimer.ts";
@@ -39,27 +40,18 @@ export const CLOCK_LABEL: Record<Clock, string> = { off: "Untimed", championship
 /** Untimed is Off; the timed option uses the referee's 30-minute preset (30 minutes plus 5 minutes extra time). */
 export const clockSettings = (clock: Clock) => roundSettings({ preset: clock, minutes: "30" });
 
-const short = (label: string) => label.replace(/ · Current$/, "").replace(/ Regulation/, "");
-
-/** Every deck the player may pick: the game's ready-made decks, then their own. */
-function useDeckOptions(pack: PackInfo) {
-  const own = useProfile((s) => s.decks[pack.game] ?? EMPTY_DECKS);
-  return useMemo(() => {
-    const ready: LocalDeck[] = pack.decks;
-    return { ready, own, all: [...ready, ...own] };
-  }, [pack.decks, own]);
-}
-
 interface DeckRow { deck: LocalDeck; ready: boolean; leader?: CardInfo; problems: string[] }
 
+/** Every deck the player may pick, in the deck library's order: their own, then the ones that came with the game. */
 function useDeckRows(pack: PackInfo, rules: DeckRulesInfo | undefined, format: string | undefined): DeckRow[] {
-  const { ready, all } = useDeckOptions(pack);
+  const own = useProfile((s) => s.decks[pack.game] ?? EMPTY_DECKS);
   const catalog = useMemo(() => new Map(pack.cards.map((card) => [card.id, card])), [pack]);
-  return useMemo(() => all.map((deck) => {
+  return useMemo(() => {
     const applied = rules && formatRules(pack, rules, format);
-    return { deck, ready: ready.includes(deck), leader: applied ? leaderOf(deck, catalog, applied) : undefined,
-      problems: applied ? deckWarnings(pack, applied, deck) : [] };
-  }), [all, ready, catalog, pack, rules, format]);
+    const row = (deck: LocalDeck, ready: boolean) => ({ deck, ready, leader: applied ? leaderOf(deck, catalog, applied) : undefined,
+      problems: applied ? deckWarnings(pack, applied, deck) : [] });
+    return [...own.map((deck) => row(deck, false)), ...(rules ? includedDecks(pack, rules, format) : pack.decks).map((deck) => row(deck, true))];
+  }, [own, catalog, pack, rules, format]);
 }
 
 const deckLabel = (row: DeckRow) => row.ready ? shortDeckName(row.deck.name) : row.deck.name;
@@ -110,7 +102,7 @@ export function DeckList({ pack, rows, selected, formatName, onPick, onView, lab
               {row.leader ? <CardFace pack={pack} info={row.leader} size="fill" hideText /> : <CardBack size="fill" />}
             </span> : <LeaderMark pack={pack} card={row.leader} />}
             <strong>{deckLabel(row)}</strong>
-            <span className="text-muted">{row.leader ? row.leader.name : row.ready ? "Ready-made" : "Your deck"}{row.ready && row.leader ? " · Ready-made" : ""}{row.ready && deckCode(row.deck.name) ? ` · ${deckCode(row.deck.name)}` : ""}</span>
+            <span className="text-muted">{[row.ready ? includedLabel(row.deck) : undefined, row.leader?.name].filter(Boolean).join(" · ") || "Your deck"}</span>
             {blocked && <span className="deck-restriction">{tip}</span>}
           </button>
           {onView && <button type="button" className="play-view" onClick={() => onView(row)} aria-label={`View cards of ${deckLabel(row)}`}>View cards</button>}
@@ -232,7 +224,7 @@ function Flow({ mode, pack, opponent, inRoom, onRoomChange }: { inRoom: boolean;
   const [locked, setLocked] = useState<{ format: string; code: string } | null>(null);
   const [moreFormats, setMoreFormats] = useState(() => groups.more.some((c) => c.id === format));
   const rows = useDeckRows(pack, rules?.rules, format);
-  const formatName = format ? short(groups.all.find((c) => c.id === format)?.label ?? format) : "Open";
+  const formatName = format ? shortFormat(groups.all.find((c) => c.id === format)?.label ?? format) : "Open";
   const mine = rows.find((row) => row.deck.id === deckId);
   const rememberedRow = rows.find((row) => row.deck.id === remembered?.deckId);
   // The remembered deck isn't allowed here: say so, and pre-select nothing.
@@ -311,9 +303,9 @@ function Flow({ mode, pack, opponent, inRoom, onRoomChange }: { inRoom: boolean;
     </div>
     {importing && rules?.rules && <ImportDeckSheet pack={pack} rules={rules.rules} onClose={() => setImporting(false)}
       onSaved={(deck) => { setImporting(false); setImported(deck.name); setDeckId(deck.id); }} />}
-    {viewing && <DeckViewer pack={pack} deck={viewing.deck} rules={rules?.rules && formatRules(pack, rules.rules, format)} formatLabel={formatName}
-      others={rows.map((r) => r.deck)} readyMade={viewing.ready} onClose={() => setViewing(null)}
-      onEdit={() => { setViewing(null); void nav({ to: "/hub", search: { tab: "decks" } }); }}
+    {viewing && <DeckShowcase pack={pack} deck={viewing.deck} rules={rules?.rules && formatRules(pack, rules.rules, format)} formatLabel={formatName}
+      others={rows.filter((r) => !r.ready).map((r) => r.deck)} readyMade={viewing.ready} onClose={() => setViewing(null)}
+      onEdit={() => { setViewing(null); void nav({ to: "/hub", search: { tab: "decks" }, state: { editDeck: { id: viewing.deck.id, format } } }); }}
       onUse={viewing.problems.length ? undefined : () => { setViewing(null); pickDeck(viewing); }} />}
   </>;
 }

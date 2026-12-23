@@ -5,7 +5,7 @@ import type {
 } from "@tcggym/engine-client";
 import { useAccount, useProfile, useServices } from "../../app/context.tsx";
 import { Button } from "../../components/Ui.tsx";
-import { DeckViewer } from "../../components/DeckViewer.tsx";
+import { DeckShowcase } from "../../components/DeckShowcase.tsx";
 import { LeaderMark } from "../../components/LeaderMark.tsx";
 import { loadApps, showsFor, type AppListing } from "../../lib/apps.ts";
 import { initials } from "../../stores/account.ts";
@@ -167,7 +167,7 @@ function Breakdown({ pack, rows, title }: { pack: PackInfo; rows: OpponentRecord
         <strong>{score(r)}{other(r) && <small>{other(r)}</small>}</strong><span className="stats-muted">{rate(r)}</span>
       </div>;
     })}
-    {deck && <DeckViewer pack={pack} deck={deck} others={[]} onClose={() => inspect(undefined)} />}
+    {deck && <DeckShowcase pack={pack} deck={deck} onClose={() => inspect(undefined)} />}
     {rows.length > 4 && <button className="stats-link" onClick={() => expand(!all)}>{all ? "Show less" : "Show all " + rows.length}</button>}
   </section>;
 }

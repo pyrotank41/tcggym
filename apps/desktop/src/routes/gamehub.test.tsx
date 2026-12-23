@@ -176,12 +176,13 @@ describe("visual deck builder", () => {
     renderApp({ client: new Rotating() });
     await enterTestGame();
     await userEvent.click(screen.getByRole("link", { name: "Decks" }));
-    const ash = await screen.findByRole("button", { name: "Build from Ash" });
+    const ash = await screen.findByRole("button", { name: /^View Ash/ });
     expect(screen.queryByRole("combobox", { name: "Format" })).toBeNull();
     expect(within(ash).getByText(/F-005 rotated out/)).toBeVisible();
-    const moss = screen.getByRole("button", { name: "Build from Moss" });
+    const moss = screen.getByRole("button", { name: /^View Moss/ });
     expect(within(moss).queryByText(/Legal in/)).toBeNull();
     await userEvent.click(ash);
+    await userEvent.click(screen.getByRole("button", { name: "Edit a copy" }));
     expect(await screen.findByText(/F-005 rotated out of Standard Regulation on 2021-04-01/)).toBeVisible();
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Format" }), "extra-2021-04-01");
     expect(screen.queryByText(/F-005 rotated out/)).toBeNull();
@@ -191,7 +192,8 @@ describe("visual deck builder", () => {
     renderApp();
     await enterTestGame();
     await userEvent.click(screen.getByRole("link", { name: "Decks" }));
-    await userEvent.click((await screen.findAllByRole("button", { name: /^Build from / }))[0]!);
+    await userEvent.click((await screen.findAllByRole("button", { name: /^View / }))[0]!);
+    await userEvent.click(screen.getByRole("button", { name: "Edit a copy" }));
     const preview = screen.getByRole("region", { name: "Card preview" }).parentElement;
     expect(preview).toHaveClass("deck-hover-preview");
     const cards = within(screen.getByRole("list", { name: "Deck cards" }));
@@ -224,7 +226,7 @@ describe("visual deck builder", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save deck" }));
     expect(screen.getByText("Deck saved")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Back to decks" }));
-    expect(screen.getByRole("button", { name: /^(?!Show whole deck).*My practice list/ })).toHaveTextContent(/\d+ \/ \d+/);
+    expect(screen.getByRole("button", { name: /My practice list/ })).toHaveTextContent(/\d+ \/ \d+/);
   });
 });
 

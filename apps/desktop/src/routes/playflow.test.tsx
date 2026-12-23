@@ -86,13 +86,13 @@ describe("play flow", () => {
     expect(app.services.profile.getState().picks.fake).toEqual({ format: "extra-2021-04-01", deckId: "ash" });
   });
 
-  it("opens the deck viewer from View cards and right-click, and closes it on a click outside", async () => {
+  it("opens the deck viewer from View cards and right-click, and closes it again", async () => {
     await openMode("solo");
     await userEvent.click(screen.getByRole("button", { name: /^Standard/ }));
     await screen.findByRole("region", { name: "Pick a deck" });
     await userEvent.click(screen.getByRole("button", { name: "View cards of Ash" }));
     expect(await screen.findByRole("dialog", { name: "Ash" })).toBeInTheDocument();
-    fireEvent.mouseDown(screen.getByTestId("sheet-backdrop"));
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     fireEvent.contextMenu(deckButton("Moss"));
     expect(await screen.findByRole("dialog", { name: "Moss" })).toBeInTheDocument();

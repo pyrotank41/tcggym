@@ -65,7 +65,7 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
     if (chatOpen && chatLog.current) chatLog.current.scrollTop = chatLog.current.scrollHeight;
   }, [chatOpen, view?.content_version]);
   const paused = busy || !!view?.next || offline;
-  const decks = [...pack.decks, ...(local ?? [])];
+  const decks = [...(local ?? []), ...pack.decks];
   const deckId = typeof selected === "string" ? selected :
     local?.find(d => JSON.stringify(d.cards) === JSON.stringify(selected?.cards))?.id;
   const deckName = decks.find(d => d.id === deckId)?.name ?? (selected ? "Submitted list" : "Loading deck…");

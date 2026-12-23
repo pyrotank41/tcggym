@@ -911,16 +911,6 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 .deck-step:hover { border-color: var(--accent); background: var(--accent-soft); }
 .deck-step[aria-disabled="true"] { opacity: .35; cursor: not-allowed; }
 .deck-toast { position: fixed; z-index: 99; left: 50%; bottom: 4.5rem; transform: translateX(-50%); max-width: min(92vw, 34rem); padding: .55rem .9rem; border-radius: .6rem; background: var(--accent); color: var(--accent-text); font-size: .88rem; font-weight: 650; box-shadow: 0 6px 20px #0006; }
-.deck-saved-list { display: grid; gap: .5rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); }
-.deck-saved { display: flex; align-items: center; gap: .6rem; width: 100%; padding: .5rem; border: 1px solid var(--border); border-radius: .6rem; text-align: left; cursor: pointer; }
-.deck-saved:hover { border-color: var(--accent); }
-.deck-saved-leader { flex: 0 0 2.6rem; aspect-ratio: 5 / 7; border-radius: .25rem; overflow: hidden; }
-.deck-saved-empty { display: grid; place-items: center; background: var(--surface-2); color: var(--muted); }
-.deck-saved-text { display: grid; flex: 1; min-width: 0; }
-.deck-saved-text b, .deck-saved-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.deck-saved-text small { color: var(--muted); }
-.deck-saved-text .deck-formats, .studio-template .deck-formats { white-space: normal; overflow-wrap: anywhere; }
-.deck-saved-count { font-weight: 800; font-variant-numeric: tabular-nums; }
 @media (min-width: 721px) and (min-height: 561px) {
   .deck-side { position: sticky; top: 1rem; max-height: calc(100dvh - 9.5rem); overflow-y: auto; align-content: start; }
   .deck-hover-preview { height: clamp(9rem, 26vh, 16rem); overflow-y: auto; }

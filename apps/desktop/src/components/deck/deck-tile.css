@@ -1,0 +1,14 @@
+.deck-tiles { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-top: 14px; }
+.deck-tile {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; height: 100%; padding: 12px 10px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--surface); text-align: center;
+}
+.deck-tile:hover { border-color: var(--accent); background: var(--accent-soft); }
+.deck-tile:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.deck-tile-art { width: min(80%, 117px); aspect-ratio: 5/7; margin-bottom: 4px; }
+.deck-tile strong, .deck-tile small { max-width: 100%; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.deck-tile strong { font-size: 13px; line-height: 1.3; }
+.deck-tile small { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.deck-tile .deck-tile-problem { color: var(--bad); }
+.deck-tile .deck-tile-problem[data-unfinished] { color: var(--text); }
+@media (max-width: 600px) { .deck-tiles { grid-template-columns: repeat(2,minmax(0,1fr)); } }

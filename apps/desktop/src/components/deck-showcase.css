@@ -6,24 +6,33 @@
 }
 .showcase[open] { display: flex; align-items: stretch; gap: var(--pad); }
 .showcase::backdrop { background: var(--bg); }
-.showcase-big { flex: none; align-self: flex-start; width: min(33vw, (100dvh - 2 * var(--pad)) * 5 / 7); }
+.showcase-side { flex: none; width: min(33vw, (100dvh - 2 * var(--pad) - 72px) * 5 / 7); display: flex; flex-direction: column; gap: 12px; }
 .showcase-big > section { aspect-ratio: 5 / 7; }
 .showcase-big > [hidden] { display: none; }
 .showcase-deck { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: clamp(8px, 1.6vh, 20px); }
-.showcase-head { display: flex; align-items: baseline; gap: 14px; min-height: 40px; }
+.showcase-head { position: relative; display: flex; align-items: baseline; gap: 14px; min-height: 40px; }
 .showcase-head h2 {
   min-width: 0; font: 700 clamp(24px, 2vw, 38px)/1.1 var(--display);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .showcase-head p { flex: none; color: var(--muted); font-size: clamp(13px, 1vw, 18px); }
-/* The buttons are for setting up, not for the video: they leave after a moment and come back at the top of the window. */
-.showcase-controls { display: flex; flex: none; gap: 4px; margin-left: auto; }
-.showcase-controls button { min-height: 36px; padding: 0 12px; border-radius: 8px; color: var(--muted); font-size: 13px; font-weight: 600; }
-.showcase-controls button:hover { color: var(--text); background: var(--surface-2); }
+/* Over the title, so that a long name shows in full once the buttons are gone. */
+.showcase-controls { position: absolute; right: 0; top: 50%; translate: 0 -50%; display: flex; gap: 4px; padding-left: 12px; background: var(--bg); }
+.showcase-controls button { min-height: 36px; padding: 0 12px; border-radius: 8px; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.showcase-controls button:hover:enabled { color: var(--text); background: var(--surface-2); }
+.showcase-controls button:disabled { opacity: .5; }
 .showcase-controls button[aria-pressed=true] { color: var(--text); background: var(--accent-soft); }
-.showcase-controls, .showcase-camera { animation: showcase-leave .2s ease-out 4s forwards; }
-.showcase-head:hover .showcase-controls, .showcase:has(.showcase-head:hover) .showcase-camera { animation: none; }
-.showcase-controls:has(:focus-visible) { animation: none; }
+.showcase-controls button[data-main], .showcase-controls button[data-main]:hover { color: var(--accent-text); background: var(--accent); }
+.showcase :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.showcase-notes { min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: 4px; color: var(--muted); font-size: clamp(12px, .8vw, 15px); line-height: 1.45; }
+.showcase-notes ul { margin: 0 0 0 18px; list-style: disc; }
+.showcase-notes .showcase-bad { color: var(--bad); }
+.showcase-notes textarea { width: 100%; }
+.showcase-empty { color: var(--muted); font-size: 15px; }
+/* Buttons and notes are for setting up, not for the video: they leave after a moment and come back at the top of the
+   window, over the notes or with the Tab key. An unfinished deck keeps them. */
+.showcase-leaves { animation: showcase-leave .2s ease-out 6s forwards; }
+.showcase:is([data-stay], :has(.showcase-head:hover), :has(.showcase-notes:hover), :has(.showcase-leaves :focus-visible)) .showcase-leaves { animation: none; }
 @keyframes showcase-leave { to { opacity: 0; } }
 .showcase-stage { position: relative; flex: 1; min-height: 0; margin: 0; }
 .showcase-stage > li { position: absolute; }
@@ -48,5 +57,5 @@
 }
 @media (max-aspect-ratio: 1/1) {
   .showcase[open] { flex-direction: column; }
-  .showcase-big { width: min(60vw, 40dvh * 5 / 7); }
+  .showcase-side { width: min(60vw, 40dvh * 5 / 7); }
 }

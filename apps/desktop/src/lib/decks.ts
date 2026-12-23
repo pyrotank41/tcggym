@@ -387,6 +387,8 @@ export function deckNameProblem(name: string): string | null {
 }
 /** A ready-made deck's product code, written at the end of its name in brackets: "Straw Hat Crew [ST-01]" gives "ST-01". */
 export const deckCode = (name: string) => /\[([A-Za-z0-9-]+)\]\s*$/.exec(name)?.[1];
+/** The quiet label that tells a deck that came with the game from the player's own. */
+export const includedLabel = (deck: LocalDeck) => deckCode(deck.name) ?? "Included";
 /** A short valid name from a long one (for example a ready-made deck's description): drops "(...)" notes and trims to fit. */
 export function shortDeckName(name: string): string {
   const clean = name.replace(CONTROL, " ").replace(/\s*[([].*$/, "").replace(/\s+/g, " ").trim() || name.replace(CONTROL, " ").replace(/\s+/g, " ").trim() || "New deck";
@@ -419,4 +421,19 @@ export function deckOptionName(deck: LocalDeck, decks: LocalDeck[]) {
   const key = nameKey(deck.name);
   const matches = decks.filter(d => nameKey(d.name) === key);
   return matches.length < 2 ? deck.name : deck.name + " · " + (matches.findIndex(d => d.id === deck.id) + 1) + " of " + matches.length;
+}
+
+const totals = (deck: LocalDeck) => {
+  const m = new Map<string, number>();
+  for (const [id, n] of deck.cards) m.set(id, (m.get(id) ?? 0) + n);
+  return m;
+};
+
+/** Card count changes from `other` to `deck`: positive = this deck has more. Sorted by card id, zero changes omitted. */
+export function deckDifference(deck: LocalDeck, other: LocalDeck): { id: string; change: number }[] {
+  const a = totals(deck);
+  const b = totals(other);
+  return [...new Set([...a.keys(), ...b.keys()])].sort()
+    .map((id) => ({ id, change: (a.get(id) ?? 0) - (b.get(id) ?? 0) }))
+    .filter((d) => d.change !== 0);
 }

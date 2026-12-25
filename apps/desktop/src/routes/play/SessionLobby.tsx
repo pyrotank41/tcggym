@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { roomFailure } from "../../lib/roomUpdates.ts";
 import type { RoomStatus } from "@tcggym/engine-client";
 import { useAccount, useLibrary, useProfile, useServices } from "../../app/context.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
+import { retrying } from "../../components/Connection.tsx";
 import { Sheet } from "../../components/Sheet.tsx";
 import { DeckMark } from "../../components/LeaderMark.tsx";
 import { SessionScore } from "./SessionScore.tsx";
@@ -54,7 +54,7 @@ export function SessionLobby({ lobby, status, busy, error, leave, accept, editDe
   const summary = status && m && { manifest: m, timer: status.clock.timer, rewind: !!status.rewind,
     rewind_limit: status.rewind_limit === undefined ? status.rewind ? 2 : 0 : status.rewind_limit,
     post_game_reveal: status.post_game_reveal ?? true };
-  const title = error ? (roomFailure(error) === "retry" || error === "Reconnecting…" ? "Reconnecting…" : "") : !status ? "Connecting…" : status.started ? "Starting the game…" :
+  const title = error ? (retrying(error) ? "Reconnecting…" : "") : !status ? "Connecting…" : status.started ? "Starting the game…" :
     opponent ? replyText(reply, opponent.name) : !paired ? "Waiting for a friend…" : status.peer_away ? "Reconnecting…" :
       guest && !ready ? "Check your deck, then press Play" : ready ? "Waiting for " + peer + " to press Play" : "Friend joined · Ready to start";
   return <section className="friend-room session-room" aria-label="Session">
@@ -94,8 +94,7 @@ export function SessionLobby({ lobby, status, busy, error, leave, accept, editDe
       {status?.lobby_ms !== undefined && status.lobby_ms <= 120000 && !declined && <div className="session-warning" role="status">
         Session closes in {Math.ceil(status.lobby_ms / 1000)} seconds <Button onClick={stay} disabled={busy}>Stay in session</Button>
       </div>}
-      <ErrorNote message={error} />
-      {error && <Button onClick={refresh}>Try again</Button>}
+      {error && !retrying(error) && <><ErrorNote message={error} /><Button onClick={refresh}>Try again</Button></>}
     </div>
     <section className="gym-panel friend-history"><h3>Games in this session</h3><div><span>Your games will appear here.</span></div></section>
     {edit && canEdit && summary && <Sheet title="Edit setup" className="setup-dialog" onClose={() => setEdit(false)}>

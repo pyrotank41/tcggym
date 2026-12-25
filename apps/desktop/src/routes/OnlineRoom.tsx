@@ -18,6 +18,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { PackInfo, RoomAdmission, RoomDeck, RoomPreview, RoomStatus, RoomTimer } from "@tcggym/engine-client";
 import { useProfile, useServices } from "../app/context.tsx";
 import { Button, Card, ErrorNote } from "../components/Ui.tsx";
+import { SeatEnded } from "../components/Connection.tsx";
 import { PlayStatus } from "./play/PlayStatus.tsx";
 
 type Rematch = { room: RoomAdmission; deck: string; back(): void };
@@ -361,10 +362,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   };
 
   if (background) return null;
-  if (room && closed) return <section className="friend-room">
-    <h2 role="status">{closed}</h2>
-    <Button onClick={leave}>Back to Play</Button>
-  </section>;
+  if (room && closed) return <SeatEnded reason={closed} onBack={leave} />;
   const programRewind = pack.supports_rewind && client.rewindRoom && <>
     <label className="rewind-option">
       <input type="checkbox" checked={rewind} disabled={busy || !!queued} onChange={e => setRewind(e.target.checked)} />

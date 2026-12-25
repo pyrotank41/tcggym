@@ -2020,6 +2020,8 @@ it.each([true, false])("connection recovery keeps retrying a live game without b
   const read = vi.spyOn(client, "snapshot").mockRejectedValue(new Error(accountsDown));
   await act(() => game.getState().pollRoom());
   expect(game.getState().error).toBe(accountsDown);
+  expect(screen.getByText("Connection lost. Reconnecting…")).toBeVisible();
+  expect(screen.queryByText(accountsDown)).toBeNull();
   vi.useFakeTimers();
   try {
     await act(async () => { game.setState({ snapshot: { ...client.position, status: "waiting-for-opponent" } }); });

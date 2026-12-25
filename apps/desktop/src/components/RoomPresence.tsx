@@ -76,12 +76,12 @@ function RestoreNotice({ unavailable, owner }: { unavailable: number; owner: str
   };
   return <>
     <button type="button" className="room-presence" onClick={() => setOpen(true)}>Couldn’t reopen your room. Leave room…</button>
-    {open && <Sheet title="Leave room?" onClose={() => setOpen(false)} actions={<>
+    {open && createPortal(<Sheet title="Leave room?" onClose={() => setOpen(false)} actions={<>
       <Button onClick={() => setOpen(false)}>Cancel</Button>
       <Button kind="danger" onClick={leave}>Leave room</Button>
     </>}>
       <p>Leaving ends the session and concedes any game in progress.</p>
-    </Sheet>}
+    </Sheet>, document.body)}
   </>;
 }
 

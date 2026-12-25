@@ -10,6 +10,7 @@ import { ChatInput, ChatLine } from "../../components/RoomChat.tsx";
 import { Sheet } from "../../components/Sheet.tsx";
 import { DeckMark } from "../../components/LeaderMark.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
+import { SeatEnded } from "../../components/Connection.tsx";
 import { SessionScore } from "./SessionScore.tsx";
 import type { Lobby } from "../../stores/room.ts";
 import { clockName, Invitation, rewindCount } from "./FriendRoom.tsx";
@@ -231,11 +232,7 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
     setError(null);
     setEditing(undefined);
   }
-  if (lost) return <section className="friend-room">
-    <PlayStatus state="unavailable">{lost}</PlayStatus>
-    <p>Your completed games are in Stats.</p>
-    <Button onClick={() => void close()}>Back to Play</Button>
-  </section>;
+  if (lost) return <SeatEnded reason={lost} onBack={() => void close()} />;
   const leaveDialog = visible && editing === "leave" && <Sheet title="Leave this session?" onClose={cancel} actions={<>
     <Button onClick={cancel}>Stay</Button>
     <Button kind="danger" onClick={() => void act({ kind: "leave" })}>Leave session</Button>

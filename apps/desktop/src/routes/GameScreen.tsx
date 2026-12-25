@@ -35,6 +35,7 @@ import { tide } from "../prints/tide.ts";
 import { GinHandover, GinTable } from "../components/gin/GinTable.tsx";
 import { isGinPack } from "../components/gin/ginView.ts";
 import { Button, ErrorNote } from "../components/Ui.tsx";
+import { SeatEnded, SeatProblem } from "../components/Connection.tsx";
 import { PROGRAM_LEVELS } from "../stores/profile.ts";
 
 /** A file the player chose is named; a replay kept in the app's own list is not shown by its internal id. */
@@ -70,10 +71,8 @@ export function GameScreen() {
   const gin = useGame((s) => isGinPack(s.pack));
   const nav = useNavigate();
   const lost = useGame(s => s.snapshot?.online && s.snapshot.status !== "over" && lostSeat(s.error));
-  if (lost) return <main className="friend-room">
-    <h2 role="status">{lost}</h2>
-    <p>Your completed games are in Stats.</p>
-    <Button onClick={() => { void game.getState().leave(); void nav({ to: "/hub" }); }}>Back to Play</Button>
+  if (lost) return <main>
+    <SeatEnded reason={lost} onBack={() => { void game.getState().leave(); void nav({ to: "/hub" }); }} />
   </main>;
   if (handover) {
     const player = handover.handover + 1;
@@ -488,8 +487,9 @@ function VisibleGame() {
           rulesMarkdown={pack.rules_markdown ?? ""}
           status={[programName, time].filter(Boolean).join(" · ") || undefined}
           side={<>
-            <ErrorNote message={error} onClose={() => game.getState().clearError()} />
-            {error && snapshot.online && !over && <Button disabled={busy} onClick={() => void game.getState().reconnect()}>Reconnect to match</Button>}
+            {snapshot.online && !over
+              ? <SeatProblem message={error} busy={busy} retry={() => void game.getState().reconnect()} onClose={() => game.getState().clearError()} />
+              : <ErrorNote message={error} onClose={() => game.getState().clearError()} />}
             <LogPanel navigation={rewind.navigation} log={log} {...chat} viewer={view.viewer} pack={pack} collapsible />
             {finishedSession && controls}
             {over ? matchControls : sessionButtons}
@@ -512,8 +512,9 @@ function VisibleGame() {
             <h1 className="text-lg font-semibold">Rotate your device to play</h1>
           </section>
           <div className="game-board-screen relative flex h-full min-h-0 w-full flex-col gap-1 overflow-hidden">
-            <ErrorNote message={error} onClose={() => game.getState().clearError()} />
-            {error && snapshot.online && !over && !review && <Button disabled={busy} onClick={() => void game.getState().reconnect()}>Reconnect to match</Button>}
+            {snapshot.online && !over && !review
+              ? <SeatProblem message={error} busy={busy} retry={() => void game.getState().reconnect()} onClose={() => game.getState().clearError()} />
+              : <ErrorNote message={error} onClose={() => game.getState().clearError()} />}
             <div className="min-h-0 flex-1">
               <Table key={rewind.active ? "rewind" : review ? "history" : "live"}
                 view={view}
@@ -561,8 +562,9 @@ function VisibleGame() {
       <RewindNotice live={liveGame} />
       {confirmSkip}
       <Banner view={view} pack={pack} status={statusText} onEndPhase={endPhase} pending={snapshot.observation.pending} ending={snapshot.observation.ending ?? false} />
-      <ErrorNote message={error} onClose={() => game.getState().clearError()} />
-            {error && snapshot.online && !over && <Button disabled={busy} onClick={() => void game.getState().reconnect()}>Reconnect to match</Button>}
+      {snapshot.online && !over
+        ? <SeatProblem message={error} busy={busy} retry={() => void game.getState().reconnect()} onClose={() => game.getState().clearError()} />
+        : <ErrorNote message={error} onClose={() => game.getState().clearError()} />}
       <div className="grid min-h-0 flex-1 gap-2 lg:grid-cols-[minmax(0,1fr)_300px]">
         <div className="flex min-h-0 flex-col gap-2">
           {prompt}

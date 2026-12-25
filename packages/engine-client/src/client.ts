@@ -46,7 +46,7 @@ export interface EngineClient extends Partial<HubCommands> {
   sessionCatalog?(pack: string, beta: boolean): Promise<RoomManifest[]>;
   stayLobby?(id: number): Promise<RoomStatus>;
   leaveLobby?(id: number): Promise<void>;
-  abandonRoom?(id: number, revision: number): Promise<GameSnapshot>;
+  abandonRoom?(id: number, revision: number): Promise<GameSnapshot | void>;
   sendRoomMessage?(id: number, messageId: number, text: string, name?: string): Promise<void>;
   roomStatus?(id: number): Promise<RoomStatus>;
   roomWait?(id: number): Promise<{ board?: GameSnapshot; lobby?: RoomStatus } | null>;

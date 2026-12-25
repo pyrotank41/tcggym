@@ -10,13 +10,12 @@ export function LeaveConfirm() {
   const failed = useGame((s) => s.autosave === "failed");
   const to = useGame((s) => (!s.snapshot || s.snapshot.hub || s.snapshot.online ? "/hub" : "/"));
   const session = useGame(s => !!s.snapshot?.online?.session_id);
-  const busy = useGame(s => s.busy);
   const nav = useNavigate();
   if (!open) return null;
   if (session) return <Sheet title="Leave session?" onClose={game.getState().dismissLeave}
     actions={<>
       <Button onClick={game.getState().dismissLeave}>Keep playing</Button>
-      <Button kind="danger" disabled={busy} onClick={async () => {
+      <Button kind="danger" onClick={async () => {
         if (await game.getState().abandonSession()) void nav({ to: "/hub" });
       }}>Leave session</Button>
     </>}>

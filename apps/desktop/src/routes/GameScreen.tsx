@@ -1,3 +1,4 @@
+import { lostSeat } from "../lib/roomUpdates.ts";
 import { PaymentPanel, useDonPayment } from "../components/DonPayment.tsx";
 import { usesSharedPlaymat } from "../lib/shared-playmat.ts";
 import { ReportProblem } from "../components/ReportProblem.tsx";
@@ -68,6 +69,12 @@ export function GameScreen() {
   const savedAs = useGame((s) => s.savedAs);
   const gin = useGame((s) => isGinPack(s.pack));
   const nav = useNavigate();
+  const lost = useGame(s => s.snapshot?.online && s.snapshot.status !== "over" && lostSeat(s.error));
+  if (lost) return <main className="friend-room">
+    <h2 role="status">{lost}</h2>
+    <p>Your completed games are in Stats.</p>
+    <Button onClick={() => { void game.getState().leave(); void nav({ to: "/hub" }); }}>Back to Play</Button>
+  </main>;
   if (handover) {
     const player = handover.handover + 1;
     return <main className="handover">
@@ -296,6 +303,10 @@ function VisibleGame() {
       void nav({ to: "/hub" });
     } else if (await game.getState().tryLeave() === "left") void nav({ to: back });
   };
+  const concede = async () => {
+    await game.getState().concede();
+    if (snapshot.online && !game.getState().snapshot) void nav({ to: "/hub" });
+  };
   const rematch = () => game.getState().rematch();
 
   const result = roundResult ?? outcome;
@@ -357,7 +368,7 @@ function VisibleGame() {
           </Button>}
           {confirmConcede ? (
             <div className="flex gap-1.5">
-              <Button kind="danger" onClick={() => (setConfirmConcede(false), game.getState().concede())}>
+              <Button kind="danger" onClick={() => (setConfirmConcede(false), concede())}>
                 Yes, concede
               </Button>
               <Button onClick={() => setConfirmConcede(false)}>Keep playing</Button>
@@ -400,7 +411,7 @@ function VisibleGame() {
               <Button autoFocus onClick={() => concedeDialog.current?.close()}>Keep playing</Button>
               <Button kind="danger" onClick={() => {
                 concedeDialog.current?.close();
-                void game.getState().concede();
+                void concede();
               }}>Concede</Button>
             </div>
           </dialog>}

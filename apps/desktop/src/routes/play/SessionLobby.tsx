@@ -58,7 +58,7 @@ export function SessionLobby({ lobby, status, busy, error, leave, accept, editDe
       guest && !ready ? "Check your deck, then press Play" : ready ? "Waiting for " + peer + " to press Play" : "Friend joined · Ready to start";
   return <section className="friend-room session-room" aria-label="Session">
     <header className="play-flow-head"><h2>{opponent ? "Play " + opponent.name : "Play a friend"}</h2><span className="gym-sub">Session</span>
-      <button className="friend-leave" disabled={busy || status?.started} onClick={leave}>Leave session</button></header>
+      <button className="friend-leave" disabled={busy || (status?.started && !error)} onClick={leave}>Leave session</button></header>
     <div className="gym-panel friend-summary">
       {inviting ? <section className="session-invite" aria-label="Invite your friend">
         <h3>Send this code to your friend</h3>

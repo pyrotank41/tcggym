@@ -19,6 +19,7 @@ use tokio_tungstenite::{
 struct Socket {
     stream: WebSocketStream<reqwest::Upgraded>,
     view: View,
+    heard: Instant,
 }
 const HEARTBEAT: Duration = Duration::from_millis(2300);
 
@@ -191,6 +192,7 @@ async fn subscribe(client: &reqwest::Client, url: &str, key: &Key) -> Option<(So
     let mut stream = Socket {
         stream,
         view: View::default(),
+        heard: Instant::now(),
     };
     stream
         .stream
@@ -213,6 +215,7 @@ async fn receive(socket: &mut Socket, revision: Option<u64>) -> Option<SeatUpdat
     }
     loop {
         let message = socket.stream.next().await?.ok()?;
+        socket.heard = Instant::now();
         // tungstenite queues the pong on read and flushes on the next read.
         if message.is_ping() {
             continue;
@@ -254,12 +257,14 @@ async fn listen(
         let update = if let Some(stream) = &mut socket {
             match timeout(HEARTBEAT, receive(stream, revision)).await {
                 Ok(Some(update)) => Some(update),
-                Ok(None) => {
+                // A quiet lobby sends pings without a board. A silent network
+                // sends neither. Discard its socket before the next read.
+                Err(_) if stream.heard.elapsed() < HEARTBEAT => None,
+                Ok(None) | Err(_) => {
                     socket = None;
-                    retry = Instant::now() + Duration::from_secs(3);
+                    retry = Instant::now();
                     None
                 }
-                Err(_) => None,
             }
         } else if Instant::now() >= retry {
             match timeout(Duration::from_millis(750), subscribe(&client, &url, &key)).await {

@@ -1,3 +1,4 @@
+import { leaveSeat, lostSeat } from "../lib/roomUpdates.ts";
 import { disarm, interrupted, recoverySlot } from "../lib/recovery.ts";
 import { EXTRA_MS, resultAtLimit, trackRound, type RoundResult } from "../lib/round.ts";
 import { deepEqual } from "@tanstack/react-router";
@@ -125,6 +126,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
       }, Math.max(1, Math.ceil(until)));
     });
     let run = 0;
+    let readNumber = 0;
     const recovery = recoverySlot(client, () => {
       const { snapshot, handover, clock, allowUndo } = get();
       return { snapshot: snapshot ?? handover, clock, allowUndo };
@@ -422,25 +424,24 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
     return {
       autosave: "saved", confirmLeave: false,
       async abandonSession() {
-        const { snapshot, busy } = get();
-        if (busy || !snapshot?.online?.session_id || snapshot.status === "over" || !client.abandonRoom) return false;
-        const token = run;
+        const { snapshot } = get();
+        if (!snapshot?.online || snapshot.status === "over") return false;
+        const token = ++run;
         set({ busy: true, confirmLeave: false });
-        try {
-          await client.abandonRoom(snapshot.game_id, snapshot.online.revision);
-          if (token !== run) return false;
-          await get().leave();
-          return true;
-        } catch (e) {
-          if (token === run) set({ busy: false, error: msg(e) });
-          return false;
-        }
+        if (!lostSeat(get().error)) await leaveSeat(client.abandonRoom?.(snapshot.game_id, snapshot.online.revision));
+        if (token !== run) return false;
+        void get().leave();
+        return true;
       },
       async tryLeave() {
         const s = get().snapshot;
         if (s?.online?.session_id && s.status !== "over") {
           set({ confirmLeave: true });
           return "asked";
+        }
+        if (s?.online && s.status !== "over") {
+          await get().abandonSession();
+          return "left";
         }
         if (await get().autosaved()) {
           await get().leave();
@@ -498,12 +499,13 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
         // so the answer and clock are reachable without a manual reconnect.
         if (!s?.online || busy || s.status === "over") return;
         const proposalRace = s.online.rewind && (s.online.take_back?.pending || error?.startsWith("Room full or position changed"));
-        if (error && !proposalRace) return;
+        if (lostSeat(error) || (error && !proposalRace)) return;
         const token = run;
+        const read = ++readNumber;
         try {
           const latest = pushed?.game_id === s.game_id ? pushed : await client.snapshot(s.game_id);
           // A poll may race a gesture. Never apply its reply to a newer board.
-          if (run !== token || get().busy || get().snapshot !== s || !latest.online ||
+          if (read !== readNumber || run !== token || get().busy || get().snapshot !== s || !latest.online ||
               latest.online.revision < s.online.revision) return;
           if (error && proposalRace) set({ error: null });
           if (latest.online.revision === s.online.revision && latest.status !== "over") {
@@ -525,7 +527,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
           show(latest);
           await advance(token);
         } catch (e) {
-          if (run === token && !get().busy && get().snapshot === s) set({ error: msg(e) });
+          if (read === readNumber && run === token && !get().busy && get().snapshot === s) set({ error: msg(e) });
         }
       },
       pause() {
@@ -730,8 +732,13 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
         const token = ++run;
         set({ busy: true, error: null });
         try {
-          const update = await (s.online ? client.concede(s.game_id, s.online.revision) : client.concede(s.game_id));
-          if (token !== run) return;
+          const request = s.online ? client.concede(s.game_id, s.online.revision) : client.concede(s.game_id);
+          const update = s.online && !s.online.session_id ? await leaveSeat(request) : await request;
+          if (token === run && !update) {
+            await get().abandonSession();
+            return;
+          }
+          if (token !== run || !update) return;
           show(update, false);
           await finish(update);
         } catch (e) {
@@ -809,14 +816,17 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
         const s = get().snapshot;
         if (get().busy || get().paused || get().roundResult || !s?.online || s.status === "over") return;
         const token = run;
-        set({ busy: true, error: null });
+        const read = ++readNumber;
+        const current = () => token === run && read === readNumber && get().snapshot === s && !get().busy;
         try {
           const latest = await client.snapshot(s.game_id);
-          if (token !== run) return;
+          if (!current() || !latest.online || latest.online.revision < s.online.revision) return;
+          set({ error: null });
           show(latest, false);
-          await advance(token);
+          // A lost acknowledgement is never permission to repeat a choice.
+          if (latest.status === "over") await finish(latest);
         } catch (error) {
-          if (token === run) set({ busy: false, error: msg(error) });
+          if (current()) set({ error: msg(error) });
         }
       },
       clearError: () => set({ error: null }),

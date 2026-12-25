@@ -1955,3 +1955,194 @@ it("previews either same-named saved list without entering a program session", a
     expect(client.entered).not.toHaveBeenCalled();
   }
 });
+
+const disconnected = "Can't reach online play right now. Check your connection. Offline play still works.";
+const accountsDown = "Cannot reach TCGgym accounts. Try again or play offline.";
+const expired = "Room unavailable or expired.";
+const replaced = "Room access denied or seat replaced.";
+
+async function liveSeat(session: boolean) {
+  const client = Object.assign(new RoomClient(), { abandonRoom: vi.fn(async (): Promise<GameSnapshot> => client.position) });
+  const app = renderApp({ client });
+  await enterTestGame();
+  await client.enterRoom("", FAKE_PACK.pack_id, client.setup.own_deck);
+  if (session) client.position.online!.session_id = "SESSION";
+  await act(async () => {
+    await app.services.game.getState().openRoom(client.position, FAKE_PACK);
+    await app.router.navigate({ to: "/game" });
+  });
+  return { app, client, game: app.services.game };
+}
+
+async function waitingSeat() {
+  const client = Object.assign(new RoomClient(), { leaveLobby: vi.fn(async () => {}) });
+  client.setup = { ...client.setup, joined: [true, false], programs: [null, null], session_id: "SESSION" };
+  const app = renderApp({ client });
+  await enterTestGame();
+  const admission = await client.enterRoom("", FAKE_PACK.pack_id, client.setup.own_deck);
+  await act(async () => {
+    app.services.room.setState({ lobby: { admission, status: client.setup, pack: FAKE_PACK, modern: true,
+      invitation: admission.code, automatic: false, deck: FAKE_PACK.decks[0]!.id } });
+    await app.router.navigate({ to: "/room" });
+  });
+  return { app, client };
+}
+
+async function onlineAgain() {
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+}
+
+async function leaveFromMenu(session: boolean) {
+  const label = session ? "session" : "room";
+  fireEvent.click(screen.getByTitle(session ? "Session menu" : "Room menu"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Leave " + label + "…" }));
+  const button = within(screen.getByRole("dialog")).getByRole("button", { name: "Leave " + label });
+  expect(button).toBeEnabled();
+  await act(async () => { fireEvent.click(button); });
+}
+
+it.each([true, false])("connection recovery reads again without replaying a move (session %s)", async session => {
+  const { client, game } = await liveSeat(session);
+  const failure = session ? accountsDown : disconnected;
+  const choose = vi.spyOn(client, "choose").mockRejectedValue(new Error(failure));
+  const read = vi.spyOn(client, "snapshot").mockRejectedValue(new Error(failure));
+  await act(() => game.getState().choose(client.position.observation.view.legal_choices[0]!));
+  expect(game.getState().error).toBe(failure);
+  read.mockResolvedValue({ ...client.position, online: { ...client.position.online!, revision: 3 } });
+  await onlineAgain();
+  expect(game.getState().snapshot?.online?.revision).toBe(3);
+  expect(game.getState().error).toBeNull();
+  expect(choose).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])("connection recovery keeps retrying a live game without browser events (session %s)", async session => {
+  const { client, game } = await liveSeat(session);
+  const read = vi.spyOn(client, "snapshot").mockRejectedValue(new Error(accountsDown));
+  await act(() => game.getState().pollRoom());
+  expect(game.getState().error).toBe(accountsDown);
+  vi.useFakeTimers();
+  try {
+    await act(async () => { game.setState({ snapshot: { ...client.position, status: "waiting-for-opponent" } }); });
+    await act(() => vi.advanceTimersByTimeAsync(8500));
+    expect(read.mock.calls.length).toBeGreaterThanOrEqual(3);
+    read.mockResolvedValue(client.position);
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    expect(game.getState().error).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([true, false])("connection recovery lets a disconnected player leave (session %s)", async session => {
+  const { client, game, app } = await liveSeat(session);
+  client.abandonRoom.mockRejectedValue(new Error(disconnected));
+  vi.spyOn(client, "concede").mockRejectedValue(new Error(disconnected));
+  vi.spyOn(client, "snapshot").mockRejectedValue(new Error(disconnected));
+  await leaveFromMenu(session);
+  expect(game.getState().snapshot).toBeNull();
+  expect(app.router.state.location.pathname).toBe("/hub");
+});
+
+it("connection recovery allows leaving during a pending reconnect and discards its reply", async () => {
+  const { client, game } = await liveSeat(true);
+  let resolve!: (board: GameSnapshot) => void;
+  vi.spyOn(client, "snapshot").mockReturnValue(new Promise(done => { resolve = done; }));
+  act(() => { game.setState({ error: disconnected }); void game.getState().reconnect(); });
+  await leaveFromMenu(true);
+  await act(async () => resolve(client.position));
+  expect(game.getState().snapshot).toBeNull();
+});
+
+it.each([[expired, "This session has ended."], [replaced, "This seat is open somewhere else."]] as const)(
+  "connection recovery stops for %s and returns to Play", async (failure, message) => {
+    const { client, game, app } = await liveSeat(true);
+    vi.spyOn(client, "snapshot").mockRejectedValue(new Error(failure));
+    await act(() => game.getState().pollRoom());
+    expect(screen.getByText(message)).toBeVisible();
+    expect(screen.queryByText("Reconnect to match")).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByText("Back to Play")); });
+    expect(app.router.state.location.pathname).toBe("/hub");
+    expect(game.getState().snapshot).toBeNull();
+    expect(client.abandonRoom).not.toHaveBeenCalled();
+  });
+
+it.each(["lobby", "between games"])("connection recovery resumes %s on network return", async phase => {
+  const { app, client } = phase === "lobby" ? await waitingSeat() : await completedSession();
+  const read = "sessionRead" in client ? client.sessionRead : vi.spyOn(client, "roomStatus");
+  read.mockRejectedValueOnce(new Error(accountsDown));
+  await onlineAgain();
+  expect(app.services.room.getState().failed).toBe(true);
+  await onlineAgain();
+  expect(app.services.room.getState().failed).toBe(false);
+});
+
+it.each(["lobby", "between games"])("connection recovery leaves offline from %s", async phase => {
+  const { app, client } = phase === "lobby" ? await waitingSeat() : await completedSession();
+  if ("sessionAct" in client) client.sessionAct.mockRejectedValue(new Error(accountsDown));
+  else client.leaveLobby.mockRejectedValue(new Error(disconnected));
+  fireEvent.click(screen.getByRole("button", { name: "Leave session" }));
+  if ("sessionAct" in client) fireEvent.click(within(screen.getByRole("dialog")).getByText("Leave session"));
+  await act(async () => {});
+  expect(app.services.room.getState().lobby).toBeNull();
+  expect(app.router.state.location.pathname).toBe("/hub");
+});
+
+it.each(["lobby", "between games"])("connection recovery stops for a replaced seat in %s", async phase => {
+  const { app, client } = phase === "lobby" ? await waitingSeat() : await completedSession();
+  const read = "sessionRead" in client ? client.sessionRead : vi.spyOn(client, "roomStatus");
+  read.mockRejectedValue(new Error(replaced));
+  await onlineAgain();
+  expect(screen.getByText("This seat is open somewhere else.")).toBeVisible();
+  await act(async () => { fireEvent.click(screen.getByText("Back to Play")); });
+  expect(app.services.room.getState().lobby).toBeNull();
+  expect(app.router.state.location.pathname).toBe("/hub");
+});
+
+it("connection recovery retries failed startup restore without another online event", async () => {
+  const restoreRoom = vi.fn(async () => null).mockRejectedValueOnce(new Error(accountsDown));
+  const app = renderApp({ client: Object.assign(new RoomClient(), { restoreRoom }) });
+  await enterTestGame();
+  vi.useFakeTimers();
+  try {
+    await act(async () => { app.services.account.setState({ status: eligible }); });
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(restoreRoom).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(["lobby", "between games"])("connection recovery keeps reading through an outage in %s", async phase => {
+  const { app, client } = phase === "lobby" ? await waitingSeat() : await completedSession();
+  const read = "sessionRead" in client ? client.sessionRead : vi.spyOn(client, "roomStatus");
+  read.mockRejectedValueOnce(new Error(disconnected)).mockRejectedValueOnce(new Error(accountsDown));
+  vi.useFakeTimers();
+  try {
+    await onlineAgain();
+    expect(app.services.room.getState().failed).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    expect(app.services.room.getState().failed).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    expect(app.services.room.getState().failed).toBe(false);
+    if ("sessionAct" in client) expect(client.sessionAct).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
+it("connection recovery bounds the wait for an unanswered departure", async () => {
+  const { client, game } = await liveSeat(true);
+  client.abandonRoom.mockImplementation(() => new Promise(() => {}));
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      void game.getState().abandonSession();
+      await vi.advanceTimersByTimeAsync(2050);
+    });
+    expect(game.getState().snapshot).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+it("connection recovery leaves a room after an unknown error without repeating the failed action", async () => {
+  const { client, game } = await liveSeat(false);
+  const read = vi.spyOn(client, "snapshot").mockRejectedValue(new Error("Unsupported operation."));
+  await act(() => game.getState().pollRoom());
+  await onlineAgain();
+  expect(read).toHaveBeenCalledOnce();
+  await leaveFromMenu(false);
+  expect(game.getState().snapshot).toBeNull();
+});

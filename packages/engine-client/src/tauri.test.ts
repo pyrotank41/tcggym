@@ -115,3 +115,26 @@ it("scopes history to a pack and routes replay actions to the recorded channel",
   await c.downloadReplay("code","path",false);
   expect(invoke.lastCall()).toEqual(["online_room", { action: { type: "download", code: "code", beta: false, dest: "path" } }]);
 });
+
+it("only retries delivery of a recorded leave on a timer and network return", async () => {
+  invoke.mockReset();
+  const events = new EventTarget();
+  vi.stubGlobal("window", events);
+  vi.useFakeTimers();
+  try {
+    reply = async () => {
+      if (calls.length === 2 || calls.length === 3) throw new Error("Offline");
+    };
+    await new TauriClient().abandonRoom(0x100000000, 5);
+    await vi.advanceTimersByTimeAsync(4000);
+    events.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(calls).toEqual([
+      ["online_room", { action: { type: "abandon", id: 0x100000000, revision: 5 } }],
+      ...Array(3).fill(["online_room", { action: { type: "flush_leave" } }]),
+    ]);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

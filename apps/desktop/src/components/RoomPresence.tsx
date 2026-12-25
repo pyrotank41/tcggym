@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { nextRoomRead, type SeatUpdate } from "../lib/roomUpdates.ts";
+import { leaveSeat, lostSeat, nextRoomRead, onRoomWake, retryMs, roomFailure, type SeatUpdate } from "../lib/roomUpdates.ts";
 import { copyText } from "../lib/clipboard.ts";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useAccount, useGame, useRoom, useServices } from "../app/context.tsx";
@@ -15,6 +15,7 @@ function useRoomPhase() {
   const playing = useGame(onlineTable);
   const proposal = useGame(s => !!s.snapshot?.online?.take_back?.pending);
   const error = useGame(s => !!s.error || (!proposal && !!s.snapshot?.online?.clock?.paused));
+  const lost = useGame(s => lostSeat(s.error));
   const phase = useRoom(({ lobby, failed }) => {
     if (!lobby || lobby.ended) return null;
     if (lobby.between) return failed || lobby.away ? "Reconnecting" : "Waiting";
@@ -27,6 +28,7 @@ function useRoomPhase() {
     if (status?.joined.every(Boolean)) return "Waiting to start";
     return lobby.opponent || lobby.programCode || lobby.onDevice ? "Waiting for app" : "Waiting for friend";
   });
+  if (playing && lost) return "Ended";
   if (playing) return error ? "Reconnecting" : proposal ? "Rewind" : "Playing";
   return phase;
 }
@@ -53,10 +55,11 @@ function useReturn() {
 
 export function RoomPill() {
   const phase = useRoomPhase();
+  const atGame = useRouterState({ select: s => s.location.pathname === "/game" });
   const lobby = useRoom(s => s.lobby?.pack);
   const table = useGame(s => onlineTable(s) ? s.pack : null);
   const pack = table ?? lobby;
-  return phase ? <RoomControl phase={phase} unofficial={pack?.unofficial} name={pack ? displayName(pack) : ""} /> : null;
+  return phase && !(atGame && phase === "Ended") ? <RoomControl phase={phase} unofficial={pack?.unofficial} name={pack ? displayName(pack) : ""} /> : null;
 }
 
 function RoomControl({ name, phase, unofficial }: { name: string; phase: string; unofficial: boolean | undefined }) {
@@ -69,7 +72,7 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
   const between = useRoom(s => !!s.lobby?.between);
   const guest = useRoom(s => s.lobby?.admission.seat === 1);
   const label = session || liveSession ? "session" : "room";
-  const starting = useRoom(s => !!s.lobby?.status?.started);
+  const starting = useRoom(s => !!s.lobby?.status?.started && !s.failed);
   const here = playing ? path === "/game" : attached || path === "/room";
   const code = useRoom(({ lobby }) => {
     const status = lobby?.status;
@@ -92,7 +95,6 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
 
   const { room, game, client } = useServices();
   const nav = useNavigate();
-  const busy = useGame(s => s.busy);
   const id = useId();
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<"first" | "last" | null>(null);
@@ -130,17 +132,18 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
     }
     if (room.getState().lobby?.between) {
       const id = room.getState().lobby!.admission.game_id;
-      try {
-        await client.sessionAct!(id, { kind: "leave" }, false);
-        room.getState().clear(id);
-        if (game.getState().snapshot?.game_id === id) await game.getState().leave();
-        else await client.closeGame(id);
-        void nav({ to: "/hub" });
-      } catch { room.setState({ failed: true }); }
+      await leaveSeat(client.sessionAct!(id, { kind: "leave" }, false));
+      room.getState().clear(id);
+      if (game.getState().snapshot?.game_id === id) void game.getState().leave();
+      else void client.closeGame(id).catch(() => {});
+      void nav({ to: "/hub" });
       return;
     }
-    if (playing && onlineTable(game.getState())) void game.getState().concede();
-    else if (!playing && !room.getState().lobby?.status?.started) room.getState().lobby?.leave?.();
+    if (playing && onlineTable(game.getState())) {
+      if (game.getState().busy || game.getState().error) await game.getState().abandonSession();
+      else await game.getState().concede();
+      if (!game.getState().snapshot) void nav({ to: "/hub" });
+    } else if (!playing && !starting) room.getState().lobby?.leave?.();
   };
   return <div className="room-control">
     <button type="button" className="room-presence" ref={trigger}
@@ -184,7 +187,7 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
       onClose={() => setConfirming(false)}
       actions={<>
         <Button onClick={() => setConfirming(false)}>Cancel</Button>
-        <Button kind="primary" disabled={busy} onClick={leave}>Leave {label}</Button>
+        <Button kind="primary" onClick={leave}>Leave {label}</Button>
       </>}>
       <p>{liveSession ? "Leaving concedes this game and ends the session for both players." :
         between ? "Leaving ends the session for both players. Your score and replays stay in Stats." :
@@ -198,7 +201,6 @@ export function RoomConflict({ local }: { local: boolean }) {
   const { room, client, game } = useServices();
   const nav = useNavigate();
   const back = useReturn();
-  const busy = useGame(s => s.busy);
   const live = useGame(s => !!s.snapshot?.online?.session_id && onlineTable(s));
   const waiting = useRoom(s => !!(s.lobby?.between || s.lobby?.status?.session_id));
   const label = live || waiting ? "session" : "room";
@@ -211,17 +213,18 @@ export function RoomConflict({ local }: { local: boolean }) {
     const seat = room.getState().lobby?.admission;
     if (seat) {
       const held = room.getState().lobby;
-      if (held?.between && !held.ended) await client.sessionAct!(seat.game_id, { kind: "leave" }, false);
-      else if (held?.status?.session_id && !held.opponent && !held.status.started) await client.leaveLobby!(seat.game_id);
+      if (held?.between && !held.ended) await leaveSeat(client.sessionAct!(seat.game_id, { kind: "leave" }, false));
+      else if (!held?.between && !held?.onDevice) await leaveSeat(held?.status?.started
+        ? client.abandonRoom?.(seat.game_id, 0) : client.leaveLobby?.(seat.game_id));
       room.getState().clear(seat.game_id);
-      if (game.getState().snapshot?.game_id === seat.game_id) await game.getState().leave();
-      else await client.closeGame(seat.game_id);
-    } else if (onlineTable(game.getState())) await game.getState().leave();
+      if (game.getState().snapshot?.game_id === seat.game_id) void game.getState().leave();
+      else void client.closeGame(seat.game_id).catch(() => {});
+    } else if (onlineTable(game.getState())) await game.getState().abandonSession();
   };
   return <Sheet className="room-conflict" title={"You're already in a " + label}
     onClose={() => void nav({ to: "/hub", replace: true })}
     actions={<>
-      <Button disabled={busy} onClick={() => void leave().catch(e => setError(String(e)))}>Leave {label}</Button>
+      <Button onClick={() => void leave().catch(e => setError(String(e)))}>Leave {label}</Button>
       <Button kind="primary" onClick={back}>Return to {label}</Button>
     </>}>
     {error && <p role="alert">{error}</p>}
@@ -232,7 +235,7 @@ export function RoomConflict({ local }: { local: boolean }) {
 
 // Keep the same live seat while browsing.
 export function RoomHost() {
-  const { client, room, game, account } = useServices();
+  const { client, room, game, account, platform } = useServices();
   const user = useAccount(s => s.status?.public_id);
   const attempted = useRef<string | undefined>(undefined);
   const path = useRouterState({ select: s => s.location.pathname });
@@ -243,20 +246,22 @@ export function RoomHost() {
   const nav = useNavigate();
   useEffect(() => {
     if (active === null) return;
-    let stopped = false;
+    let generation = 0;
     const poll = async (update?: SeatUpdate) => {
-      const { snapshot, error } = game.getState();
-      if (snapshot?.online?.session_id && error && /connection|reach online play|having trouble|busy right now/i.test(error))
-        await game.getState().reconnect();
+      const current = ++generation;
+      const { error } = game.getState();
+      if (lostSeat(error)) return;
+      if (roomFailure(error) === "retry") await game.getState().reconnect();
       else await game.getState().pollRoom(update?.board);
-      if (!stopped) cancel = schedule();
+      if (current === generation) cancel = schedule();
     };
     const schedule = () => {
       const retry = !!game.getState().error;
-      return nextRoomRead(client, active, retry ? 4000 : every, poll, retry);
+      return nextRoomRead(client, active, retry ? retryMs : every, poll, retry);
     };
     let cancel = schedule();
-    return () => { stopped = true; cancel(); };
+    const unsubscribe = onRoomWake(() => { cancel(); void poll(); });
+    return () => { generation++; cancel(); unsubscribe(); };
   }, [client, game, active, every]);
   useEffect(() => {
     if (!user) {
@@ -264,6 +269,8 @@ export function RoomHost() {
       return;
     }
     if (!client.restoreRoom) return;
+    let retry: ReturnType<typeof setTimeout>;
+    let stopped = false;
     const restore = async () => {
       const held = room.getState();
       if (attempted.current === user || held.lobby || held.connecting || held.restoring || onlineTable(game.getState())) return;
@@ -284,15 +291,24 @@ export function RoomHost() {
           invitation: status.invite ?? "", automatic: !!status.session_id && admission.seat === 0,
           programCode: !status.session_id && !!(status.program_id || status.programs.some(Boolean) || status.invite_status),
         } });
-      } catch {
-        // A connection failure cannot establish that the old seat has expired.
+      } catch (e) {
+        if (stopped || account.getState().status?.public_id !== user) return;
         attempted.current = undefined;
+        if (roomFailure(e) === "retry") retry = setTimeout(restore, retryMs);
       } finally { room.setState({ restoring: false }); }
     };
     void restore();
-    window.addEventListener("online", restore);
-    return () => window.removeEventListener("online", restore);
+    const unsubscribe = onRoomWake(() => { clearTimeout(retry); void restore(); });
+    return () => { stopped = true; clearTimeout(retry); unsubscribe(); };
   }, [client, user, room, game, account]);
+  const failed = useAccount(s => s.checkFailed);
+  useEffect(() => {
+    if (!failed || !platform.account) return;
+    const check = () => void platform.account!({ type: "status" }).catch(() => {});
+    const retry = setInterval(check, retryMs);
+    const unsubscribe = onRoomWake(check);
+    return () => { clearInterval(retry); unsubscribe(); };
+  }, [failed, platform]);
   useEffect(() => {
     if (atRoom && !lobby) void nav({ to: active === null ? "/hub" : "/game", replace: true });
   }, [atRoom, lobby, active, nav]);

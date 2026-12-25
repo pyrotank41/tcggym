@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { onlineTable, type Lobby } from "../stores/room.ts";
 import { SessionLobby } from "./play/SessionLobby.tsx";
 import { FriendRoom, RewindLimit, rewindCount } from "./play/FriendRoom.tsx";
-import { nextRoomRead, type SeatUpdate } from "../lib/roomUpdates.ts";
+import { leaveSeat, lostSeat, nextRoomRead, onRoomWake, retryMs, roomFailure, type SeatUpdate } from "../lib/roomUpdates.ts";
 import { copyText } from "../lib/clipboard.ts";
 import { isBetaFormat } from "../lib/formats.ts";
 import { ProgramWait } from "./play/ProgramWait.tsx";
@@ -88,16 +88,19 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [queued, setQueued] = useState<Queued | null>(null);
+  const closed = lostSeat(error);
+  const [reconnecting, setReconnecting] = useState(false);
   // Hand the existing seat to the shell on navigation. Only an explicit departure
   // closes it. Carry the confirmed deck and readiness, never an unfinished edit.
   useLayoutEffect(() => {
     if (!room) return;
-    session.setState({ attached: !resumed, failed: !!error, lobby: {
+    session.setState({ attached: !resumed, failed: !!error || reconnecting, lobby: {
+      ended: !!closed,
       modern: resumed?.modern, admission: room, pack: selectedGame, format, deck, invitation, status,
       automatic: readyOnJoin, programCode, onDevice, opponent, deckAllowed,
       leave: () => { leave(); rematch?.back(); },
     } });
-  }, [session, room, status, readyOnJoin, deck, invitation, error]);
+  }, [session, room, status, readyOnJoin, deck, invitation, error, reconnecting, closed]);
   useLayoutEffect(() => {
     if (!room || resumed) return;
     return () => {
@@ -198,12 +201,15 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
     }
   }
 
-  const closed = !!status?.session_id && !!error && /unavailable or expired|seat replaced/.test(error);
+  const [wake, setWake] = useState(0);
+  const signed = useRef<RoomAdmission | null>(null);
   useEffect(() => {
-    if (!room || !status?.session_id || !error || closed || busy || !/connection|reach online play|having trouble|busy right now/i.test(error)) return;
-    const retry = setTimeout(() => setError(null), 4000);
-    return () => clearTimeout(retry);
-  }, [room, status?.session_id, error, closed, busy]);
+    if (!room || closed || busy || (error && roomFailure(error) !== "retry")) return;
+    const retry = () => { if (error) setReconnecting(true); setError(null); setWake(n => n + 1); };
+    const timer = error ? setTimeout(retry, retryMs) : undefined;
+    const unsubscribe = onRoomWake(retry);
+    return () => { clearTimeout(timer); unsubscribe(); };
+  }, [room, error, closed, busy]);
 
   const invited = opponent?.id;
   const appName = opponent?.name;
@@ -217,16 +223,18 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
         let setup = update?.lobby ?? await client.roomStatus!(id);
         if (stopped || pending.current !== room) return;
         // Only Start on a named app has already confirmed the opponent and terms.
-        if (invited && !setup.started && setup.joined.every(Boolean) && !setup.ready[seat]) {
+        if (invited && signed.current !== room && !setup.started && setup.joined.every(Boolean) && !setup.ready[seat]) {
           if (setup.program_id !== invited) throw new Error("The invited app couldn't join this room.");
+          signed.current = room;
           setup = setup.session_id ? await client.readyRoom!(id, setup.generation, invited) : await client.readyRoom!(id, setup.generation);
           if (stopped || pending.current !== room) return;
         }
         if (setup.invite) setInvitation(setup.invite);
         setStatus(setup);
-        if (setup.invite_status?.state === "declined") return;
+        if (setup.invite_status?.state === "declined") { setReconnecting(false); return; }
         const position = setup.started ? update?.board ?? await client.roomPosition!(id) : null;
         if (stopped || pending.current !== room) return;
+        setReconnecting(false);
         // Keep the seat connected while browsing. Never replace local practice in the background.
         const table = game.getState();
         const browsing = library.getState().pack;
@@ -256,7 +264,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
     }
     void read(room.game_id);
     return () => { stopped = true; cancel?.(); };
-  }, [room, error, busy, client, game, nav, invited, appName, selectedGame.pack_id, format, deck, session, background, library]);
+  }, [room, wake, error, busy, client, game, nav, invited, appName, selectedGame.pack_id, format, deck, session, background, library]);
 
   const own = status?.own_deck;
   const selected = typeof own === "string" ? own : local.find(d => JSON.stringify(d.cards) === JSON.stringify(own?.cards))?.id ?? deck;
@@ -302,26 +310,25 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   }, [automatic, room, status, paired, busy, error, editing]);
 
   const leave = async () => {
-    if (!closed && room && friend && status?.session_id && !status.started && client.leaveLobby) {
+    if (!closed && room && !onDevice && (status?.started ? client.abandonRoom : client.leaveLobby)) {
+      pending.current = null;
       setBusy(true);
-      try { await client.leaveLobby(room.game_id); }
-      catch (e) {
-        if (!String(e).includes("unavailable or expired")) { setBusy(false); setError(String(e)); return; }
-      }
+      await leaveSeat(status?.started ? client.abandonRoom?.(room.game_id, 0) : client.leaveLobby?.(room.game_id));
     }
     setReadyOnJoin(false);
     // A cancelled create may still return an admission. Close it in enter().
     entry.current++;
-    if (pending.current) void client.closeGame(pending.current.game_id);
+    if (room) void client.closeGame(room.game_id).catch(() => {});
     pending.current = null;
     if (room) session.getState().clear(room.game_id);
     setRoom(null);
     setStatus(null);
+    setReconnecting(false);
     setQueued(null);
     setBusy(false);
     setEditing(false);
     setError(null);
-    if (resumed) void nav({ to: "/hub" });
+    if (resumed || closed) void nav({ to: "/hub" });
   };
 
   const retry = async () => {
@@ -342,6 +349,10 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   };
 
   if (background) return null;
+  if (room && closed) return <section className="friend-room">
+    <h2 role="status">{closed}</h2>
+    <Button onClick={leave}>Back to Play</Button>
+  </section>;
   const programRewind = pack.supports_rewind && client.rewindRoom && <>
     <label className="rewind-option">
       <input type="checkbox" checked={rewind} disabled={busy || !!queued} onChange={e => setRewind(e.target.checked)} />
@@ -418,8 +429,9 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
     <p>This room plays {formatName}, and your deck isn't allowed there.</p>
     <Button onClick={() => { const joined = code; leave(); onDeckNotAllowed!(roomFormat!, joined); }}>Pick another deck</Button>
   </div>;
-  if (room && resumed?.modern && !closed) {
-    return <SessionLobby lobby={selectedProgram ? { ...resumed, opponent: selectedProgram } : resumed} status={status} busy={busy} error={error} leave={leave}
+  const problem = error ?? (reconnecting ? "Reconnecting…" : null);
+  if (room && resumed?.modern) {
+    return <SessionLobby lobby={selectedProgram ? { ...resumed, opponent: selectedProgram } : resumed} status={status} busy={busy} error={problem} leave={leave}
       accept={() => void confirm("ready")} editDeck={edit} refresh={() => setError(null)}
       editor={changing ? <div className="friend-editor hub-form">{editorFields}
         <Button onClick={() => setEditing(false)}>Cancel</Button>
@@ -432,10 +444,6 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
       }} />;
   }
   if (room && friend) {
-    if (closed) return <section className="friend-room">
-      <h2 role="status">This session has closed.</h2>
-      <Button onClick={leave}>Back to Play</Button>
-    </section>;
     return <FriendRoom stay={async () => {
       if (busy || !client.stayLobby) return;
       setBusy(true);
@@ -448,7 +456,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
       busy={busy} automatic={automatic} canEditClock={canEditClock} mismatch={mismatch}
       editor={editorFields} edit={edit} cancel={() => setEditing(false)}
       apply={() => void confirm("apply")} ready={() => paired ? void confirm("ready") : setReadyOnJoin(true)}
-      error={error} reconnect={() => setError(null)} details={details} leave={leave} />;
+      error={problem} reconnect={() => setError(null)} details={details} leave={leave} />;
   }
 
   const content = <>
@@ -491,7 +499,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
         </div>)}
       </>}
       {error && <Button onClick={() => setError(null)}>Reconnect to match</Button>}
-      {!status?.started && <Button disabled={busy} onClick={() => { leave(); rematch?.back(); }}>Leave room</Button>}
+      {(!status?.started || problem) && <Button disabled={busy} onClick={() => { leave(); rematch?.back(); }}>Leave room</Button>}
     </div> : <>
       {!onDevice && !programCode && <p className="gym-sub">Create a room and send your friend the code. Creating or joining a room marks you ready.</p>}
       <details className="room-options" open={onDevice || !hosted}>

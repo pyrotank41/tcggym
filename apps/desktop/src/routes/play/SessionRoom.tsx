@@ -1,3 +1,4 @@
+import { leaveSeat, lostSeat, onRoomWake, retryMs, roomFailure } from "../../lib/roomUpdates.ts";
 import { SessionHistory } from "./SessionHistory.tsx";
 import { DeckPicker } from "./DeckPreview.tsx";
 import { deckOptionName } from "../../lib/decks.ts";
@@ -46,7 +47,7 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [queuedOffer, setQueuedOffer] = useState<string>();
-  const [lost, setLost] = useState(false);
+  const [lost, setLost] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const previous = useRef<SessionView | undefined>(undefined);
   const moving = useRef(false);
@@ -99,7 +100,9 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
         if (next.offer || next.ending) setEditing(e => e === "setup" || next.ending ? undefined : e);
         previous.current = next;
         setView(next);
+        if (next.ending && room.getState().failed) setLost("This session has ended.");
         setOffline(false);
+        setError(old => roomFailure(old) === "retry" ? null : old);
         room.setState(s => s.lobby && { failed: false, lobby: { ...s.lobby, ended: !!next.ending, away: !next.present } } || {});
         if (next.ending) return;
         if (next.next) {
@@ -111,25 +114,31 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
               deck: deckId ?? "", format: next.setup.manifest.format ?? undefined }, failed: false });
             void nav({ to: "/room" });
             return;
-          } catch (e) { setError("Couldn’t open the next game. Trying again… " + message(e)); }
+          } catch (e) {
+            if (lostSeat(e)) throw e;
+            setError("Couldn’t open the next game. Trying again… " + message(e));
+          }
           finally { moving.current = false; }
         }
         timeout = setTimeout(read, next.offer || next.next ? 1800 : 4600 + Math.random() * 600);
       } catch (e) {
         if (stopped || !current()) return;
-        if (/unavailable or expired|seat replaced|Room closed/.test(message(e))) {
-          setLost(true);
+        const reason = lostSeat(e);
+        if (reason) {
+          setLost(reason);
           room.setState(s => s.lobby ? { lobby: { ...s.lobby, ended: true } } : {});
           return;
         }
         setOffline(true);
         room.setState({ failed: true });
-        timeout = setTimeout(read, 4000);
+        timeout = setTimeout(read, retryMs);
       }
     };
-    if (!busy && !ended) void read();
-    return () => { stopped = true; clearTimeout(timeout); };
-  }, [id, busy, refresh, ended, client, room, nav]);
+    if (busy || ended || lost) return;
+    void read();
+    const unsubscribe = onRoomWake(() => { if (!moving.current) setRefresh(n => n + 1); });
+    return () => { stopped = true; clearTimeout(timeout); unsubscribe(); };
+  }, [id, busy, refresh, ended, lost, client, room, nav]);
 
   function offerGame(setup: SessionView["setup"], deck: RoomDeck, beta: boolean, opponentDeck?: RoomDeck) {
     return act({ kind: "offer", setup, deck, ...(program && { share_record: true }),
@@ -137,10 +146,12 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
   }
 
   async function act(change: SessionAction, target = false) {
-    if (busy || !view || !current()) return false;
+    if (busy || (!view && change.kind !== "leave") || !current()) return false;
     setBusy(true); setError(null); setNotice("");
     try {
-      await client.sessionAct!(id, change, target, change.kind === "accept" ? offer?.setup.manifest : undefined);
+      const request = client.sessionAct!(id, change, target, change.kind === "accept" ? offer?.setup.manifest : undefined);
+      if (change.kind === "leave") await leaveSeat(request);
+      else await request;
       if (!current()) return false;
       setEditing(undefined);
       setQueuedOffer(undefined);
@@ -148,20 +159,26 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
       return true;
     } catch (e) {
       if (change.kind === "accept" && message(e).includes("in the queue")) setQueuedOffer(change.offer);
-      else setError(message(e));
+      else {
+        // A lost reply is not another invitation to accept the offer.
+        if (change.kind === "accept") setQueuedOffer(undefined);
+        const reason = lostSeat(e);
+        if (reason) setLost(reason);
+        else setError(message(e));
+      }
       return false;
     } finally { setBusy(false); }
   }
   useEffect(() => {
-    if (!queued || !offer || !selected || busy || ended) return;
+    if (!queued || !offer || !selected || busy || ended || lost || offline) return;
     const timer = setTimeout(() => void act({ kind: "accept", offer: offer.id, deck: selected }, offer.beta), 20000);
     return () => clearTimeout(timer);
-  }, [queued, offer?.id, selected, busy, ended]);
+  }, [queued, offer?.id, selected, busy, ended, lost, offline]);
 
   async function close() {
     room.getState().clear(id);
-    if (game.getState().snapshot?.game_id === id) await game.getState().leave();
-    else await client.closeGame(id);
+    if (game.getState().snapshot?.game_id === id) void game.getState().leave();
+    else void client.closeGame(id).catch(() => {});
     void nav({ to: "/hub" });
   }
   async function watch(g: SessionGame) {
@@ -201,12 +218,19 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
     setEditing(undefined);
   }
   if (lost) return <section className="friend-room">
-    <PlayStatus state="unavailable">This seat is no longer available.</PlayStatus>
+    <PlayStatus state="unavailable">{lost}</PlayStatus>
     <p>Your completed games are in Stats.</p>
     <Button onClick={() => void close()}>Back to Play</Button>
   </section>;
+  const leaveDialog = visible && editing === "leave" && <Sheet title="Leave this session?" onClose={cancel} actions={<>
+    <Button disabled={busy} onClick={cancel}>Stay</Button>
+    <Button kind="danger" disabled={busy} onClick={() => void act({ kind: "leave" })}>Leave session</Button>
+  </>}>
+    <p>This ends the session for both of you. Your score and replays will still be in Stats.</p>
+  </Sheet>;
   if (!view) return <section className="friend-room"><PlayStatus>{offline ? "Reconnecting…" : "Getting the score…"}</PlayStatus>
-    {offline && <Button onClick={() => setRefresh(n => n + 1)}>Try again</Button>}</section>;
+    {offline && <Button onClick={() => setRefresh(n => n + 1)}>Try again</Button>}
+    <Button disabled={busy} onClick={() => setEditing("leave")}>Leave session</Button>{leaveDialog}</section>;
   const currentSetup = offer?.setup ?? view.setup;
   const last = view.games[0];
   const playAgain = program ? "Play again" : "Offer rematch";
@@ -230,7 +254,7 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
   return <section className="friend-room session-room" aria-label={program ? "Program session" : "Friend session"}>
     <header className="play-flow-head">
       <h2>{program ? "Play " + program.name : "Play a friend"}</h2><span className="gym-sub">{ended ? "Final score" : "In a session"}</span>
-      <button className="friend-leave" type="button" disabled={busy || !!view.next}
+      <button className="friend-leave" type="button" disabled={busy}
         onClick={() => ended ? void close() : setEditing("leave")}>{ended ? "Back to Play" : "Leave session"}</button>
     </header>
     <div className="gym-panel friend-summary">
@@ -297,14 +321,12 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
           return ok;
         }} />
     </Sheet>}
-    {visible && (editing === "deck" || editing === "leave") && <Sheet title={editing === "leave" ? "Leave this session?" : "Change deck"}
-      className={editing === "deck" ? "setup-dialog" : ""} onClose={cancel} actions={<>
-        <Button disabled={busy} onClick={cancel}>{editing === "leave" ? "Stay" : "Cancel"}</Button>
-        {editing === "leave" ? <Button kind="danger" disabled={busy} onClick={() => void act({ kind: "leave" })}>Leave session</Button> :
-          <Button kind="primary" onClick={() => setEditing(undefined)}>Use deck</Button>}
-      </>}>
-      {editing === "leave" ? <p>This ends the session for both of you. Your score and replays will still be in Stats.</p> :
-        <div className="session-form"><div className="session-row"><strong>Your deck</strong>{deckSelect}</div></div>}
+    {leaveDialog}
+    {visible && editing === "deck" && <Sheet title="Change deck" className="setup-dialog" onClose={cancel} actions={<>
+      <Button disabled={busy} onClick={cancel}>Cancel</Button>
+      <Button kind="primary" onClick={() => setEditing(undefined)}>Use deck</Button>
+    </>}>
+      <div className="session-form"><div className="session-row"><strong>Your deck</strong>{deckSelect}</div></div>
       <ErrorNote message={error} onClose={() => setError(null)} />
     </Sheet>}
   </section>;

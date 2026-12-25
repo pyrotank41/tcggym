@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { nextRoomRead, type SeatUpdate } from "./roomUpdates.ts";
+import { nextRoomRead, roomFailure, type SeatUpdate } from "./roomUpdates.ts";
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
@@ -40,4 +40,18 @@ it("bounds a stalled stream, skips it during reconnect, and never repeats a time
   await vi.advanceTimersByTimeAsync(1000);
   expect(read).toHaveBeenCalledTimes(2);
   expect(roomWait).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["Cannot reach TCGgym accounts. Try again or play offline.", "retry"],
+  ["Can't reach online play right now. Check your connection. Offline play still works.", "retry"],
+  ["Online play is having trouble right now. Offline play still works.", "retry"],
+  ["Online play is busy right now. Try again in a minute.", "retry"],
+  ["Room unavailable or expired.", "This session has ended."],
+  ["Room closed.", "This session has ended."],
+  ["Room access denied or seat replaced.", "This seat is open somewhere else."],
+  ["An unrelated connection setting", null],
+])("classifies the native reply %s", (message, expected) => {
+  expect(roomFailure(new Error(message!))).toBe(expected);
+  expect(roomFailure("Error: " + message)).toBe(expected);
 });

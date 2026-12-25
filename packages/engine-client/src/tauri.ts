@@ -17,6 +17,25 @@ function room<T>(type: string, fields: Record<string, unknown>) {
   return call<T>("online_room", { action: { type, ...fields } });
 }
 
+// The native command replaces the restore credential with a pending leave.
+// Retrying this drain can only act on the signed-in account's marked seat.
+async function leave(type: string, fields: Record<string, unknown>) {
+  await room<void>(type, fields);
+  const flush = async () => {
+    try { await room<void>("flush_leave", {}); }
+    catch {
+      const retry = () => {
+        clearTimeout(timer);
+        window.removeEventListener("online", retry);
+        void flush();
+      };
+      const timer = setTimeout(retry, 4000);
+      window.addEventListener("online", retry);
+    }
+  };
+  void flush();
+}
+
 /** The native backend: Tauri commands that call the Rust engine in-process. */
 export class TauriClient implements EngineClient {
   loadPack(source: PackSource) {
@@ -72,6 +91,7 @@ export class TauriClient implements EngineClient {
   newSession(id: number, deck: RoomDeck, name?: string) { return room<RoomAdmission>("new_session", { id, deck, name }); }
   sessionRead(id: number, beta: boolean, known?: number) { return room<SessionView>("session_read", { id, beta, known }); }
   sessionAct(id: number, change: SessionAction, beta: boolean, manifest?: RoomManifest) {
+    if (change.kind === "leave") return leave("session_act", { id, change, beta });
     return room<void>("session_act", { id, change, beta, manifest });
   }
   sessionNext(id: number, next: string, beta: boolean, manifest: RoomManifest) {
@@ -79,8 +99,8 @@ export class TauriClient implements EngineClient {
   }
   sessionCatalog(pack: string, beta: boolean) { return room<RoomManifest[]>("session_catalog", { pack, beta }); }
   stayLobby(id: number) { return room<RoomStatus>("stay_lobby", { id }); }
-  leaveLobby(id: number) { return room<void>("leave_lobby", { id }); }
-  abandonRoom(id: number, revision: number) { return room<GameSnapshot>("abandon", { id, revision }); }
+  leaveLobby(id: number) { return leave("leave_lobby", { id }); }
+  abandonRoom(id: number, revision: number) { return leave("abandon", { id, revision }); }
   sendRoomMessage(id: number, messageId: number, text: string, name?: string) {
     return room<void>("message", { id, message_id: messageId, text, name });
   }

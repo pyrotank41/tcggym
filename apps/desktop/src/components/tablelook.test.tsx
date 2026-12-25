@@ -323,3 +323,9 @@ describe("glass appearance", () => {
     expect(createSettingsStore().getState().glass).toEqual({ enabled: true, mat: 25, panels: 73, blur: 32, rim: 0 });
   });
 });
+
+it("switches transitions off with Reduce Motion instead of making every property transition", () => {
+  // WebKit keeps the old board size when a tiny duration makes widths and columns transition.
+  expect(css).toMatch(/\*::after \{\s*animation-duration: 0\.001ms !important;[^}]*transition: none !important;/);
+  expect(css).not.toContain("transition-duration: 0.001ms");
+});

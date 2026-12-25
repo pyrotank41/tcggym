@@ -110,7 +110,8 @@ button:disabled {
   *::before,
   *::after {
     animation-duration: 0.001ms !important;
-    transition-duration: 0.001ms !important;
+    /* Not a tiny duration: that makes every property transition, and WebKit then keeps the board's old sizes. */
+    transition: none !important;
   }
 }
 

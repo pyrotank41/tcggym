@@ -55,10 +55,13 @@ function useReturn() {
 
 export function RoomPill() {
   const phase = useRoomPhase();
+  const notice = useRoom(s => s.notice);
+  const { room } = useServices();
   const atGame = useRouterState({ select: s => s.location.pathname === "/game" });
   const lobby = useRoom(s => s.lobby?.pack);
   const table = useGame(s => onlineTable(s) ? s.pack : null);
   const pack = table ?? lobby;
+  if (notice && !phase) return <button type="button" className="room-presence" title="Dismiss" onClick={() => room.setState({ notice: undefined })}>{notice}</button>;
   return phase && !(atGame && phase === "Ended") ? <RoomControl phase={phase} unofficial={pack?.unofficial} name={pack ? displayName(pack) : ""} /> : null;
 }
 
@@ -73,6 +76,7 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
   const guest = useRoom(s => s.lobby?.admission.seat === 1);
   const label = session || liveSession ? "session" : "room";
   const starting = useRoom(s => !!s.lobby?.status?.started && !s.failed);
+  const localStart = useRoom(s => !!s.lobby?.onDevice) && starting && !playing;
   const here = playing ? path === "/game" : attached || path === "/room";
   const code = useRoom(({ lobby }) => {
     const status = lobby?.status;
@@ -100,7 +104,7 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
   const [open, setOpen] = useState<"first" | "last" | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [copied, setCopied] = useState<boolean | null>(null);
-  // A waiting-room confirmation must never turn into a concession.
+  // Ask again if the game starts while the confirmation is open.
   useLayoutEffect(() => {
     setOpen(null);
     setConfirming(false);
@@ -132,8 +136,8 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
     }
     if (room.getState().lobby?.between) {
       const id = room.getState().lobby!.admission.game_id;
-      await leaveSeat(client.sessionAct!(id, { kind: "leave" }, false));
       room.getState().clear(id);
+      await leaveSeat(client.sessionAct!(id, { kind: "leave" }, false));
       if (game.getState().snapshot?.game_id === id) void game.getState().leave();
       else void client.closeGame(id).catch(() => {});
       void nav({ to: "/hub" });
@@ -143,7 +147,7 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
       if (game.getState().busy || game.getState().error) await game.getState().abandonSession();
       else await game.getState().concede();
       if (!game.getState().snapshot) void nav({ to: "/hub" });
-    } else if (!playing && !starting) room.getState().lobby?.leave?.();
+    } else if (!playing && !localStart) room.getState().lobby?.leave?.();
   };
   return <div className="room-control">
     <button type="button" className="room-presence" ref={trigger}
@@ -180,8 +184,8 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
         {copied ? "Code copied" : "Copy room code"}
       </button>}
       {code && copied === false && <span role="status">Select the code to copy it.</span>}
-      <button type="button" role="menuitem" tabIndex={-1} aria-disabled={starting && !playing}
-        onClick={() => { if (!starting || playing) { dismiss(); setConfirming(true); } }}>Leave {label}…</button>
+      <button type="button" role="menuitem" tabIndex={-1} aria-disabled={localStart}
+        onClick={() => { if (!localStart) { dismiss(); setConfirming(true); } }}>Leave {label}…</button>
     </div>}
     {confirming && createPortal(<Sheet className="room-conflict leave-room-confirm" title={`Leave ${label}?`}
       onClose={() => setConfirming(false)}
@@ -190,7 +194,8 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
         <Button kind="primary" onClick={leave}>Leave {label}</Button>
       </>}>
       <p>{liveSession ? "Leaving concedes this game and ends the session for both players." :
-        between ? "Leaving ends the session for both players. Your score and replays stay in Stats." :
+        between ? "Leaving ends the session for both players. If the next game has started, you concede it." :
+        starting ? "Leaving concedes this game." :
         session ? guest ? "Your seat will reopen under the same code." : "Leaving closes the session and its invitation." :
         playing ? "Leaving concedes this game." : "You’ll give up your seat in this room."}</p>
     </Sheet>, document.body)}
@@ -266,6 +271,7 @@ export function RoomHost() {
   useEffect(() => {
     if (!user) {
       attempted.current = undefined;
+      room.setState({ notice: undefined });
       return;
     }
     if (!client.restoreRoom) return;
@@ -293,14 +299,21 @@ export function RoomHost() {
         } });
       } catch (e) {
         if (stopped || account.getState().status?.public_id !== user) return;
+        const reason = lostSeat(e);
+        if (reason) { room.setState({ notice: reason }); return; }
         attempted.current = undefined;
         if (roomFailure(e) === "retry") retry = setTimeout(restore, retryMs);
-      } finally { room.setState({ restoring: false }); }
+      } finally { room.setState({ restoring: false }); client.flushLeaves?.(); }
     };
     void restore();
     const unsubscribe = onRoomWake(() => { clearTimeout(retry); void restore(); });
     return () => { stopped = true; clearTimeout(retry); unsubscribe(); };
   }, [client, user, room, game, account]);
+  useEffect(() => {
+    const warn = () => room.setState({ notice: "Couldn’t leave an older room. Its seat will expire." });
+    window.addEventListener("room-leave-overflow", warn);
+    return () => window.removeEventListener("room-leave-overflow", warn);
+  }, [room]);
   const failed = useAccount(s => s.checkFailed);
   useEffect(() => {
     if (!failed || !platform.account) return;
@@ -315,10 +328,14 @@ export function RoomHost() {
   useEffect(() => {
     if (!lobby?.ended || atRoom || path === "/game" || path === "/replay") return;
     const id = lobby.admission.game_id;
+    if (!lobby.onDevice) room.setState({ notice: lobby.endReason ?? "This session has ended." });
     room.getState().clear(id);
     if (game.getState().snapshot?.game_id === id) void game.getState().leave();
     else void client.closeGame(id);
   }, [atRoom, path, lobby?.ended, lobby?.admission.game_id, client, room, game]);
+  useEffect(() => {
+    if (active !== null || lobby) room.setState({ notice: undefined });
+  }, [active, !!lobby, room]);
   if (!lobby) return null;
   return <div style={atRoom ? undefined : { display: "none" }} className="game-page">
     <main className="game-page-body play-body" data-tab="play">

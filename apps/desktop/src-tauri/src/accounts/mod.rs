@@ -151,6 +151,10 @@ impl Accounts {
         Ok(self.room_session().await?.map(|(access, _)| access))
     }
 
+    pub(crate) async fn room_owner(&self) -> Option<String> {
+        self.session.lock().await.as_ref().and_then(|session| session.owner.clone())
+    }
+
     pub(crate) async fn room_session(&self) -> Res<Option<(String, Option<String>)>> {
         #[cfg(debug_assertions)]
         if PROJECT.is_none()

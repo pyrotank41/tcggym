@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { roomFailure } from "../../lib/roomUpdates.ts";
 import type { RoomStatus } from "@tcggym/engine-client";
 import { useAccount, useLibrary, useProfile, useServices } from "../../app/context.tsx";
 import { Button, ErrorNote } from "../../components/Ui.tsx";
@@ -53,12 +54,12 @@ export function SessionLobby({ lobby, status, busy, error, leave, accept, editDe
   const summary = status && m && { manifest: m, timer: status.clock.timer, rewind: !!status.rewind,
     rewind_limit: status.rewind_limit === undefined ? status.rewind ? 2 : 0 : status.rewind_limit,
     post_game_reveal: status.post_game_reveal ?? true };
-  const title = error ? "Reconnecting…" : !status ? "Connecting…" : status.started ? "Starting the game…" :
+  const title = error ? (roomFailure(error) === "retry" || error === "Reconnecting…" ? "Reconnecting…" : "") : !status ? "Connecting…" : status.started ? "Starting the game…" :
     opponent ? replyText(reply, opponent.name) : !paired ? "Waiting for a friend…" : status.peer_away ? "Reconnecting…" :
       guest && !ready ? "Check your deck, then press Play" : ready ? "Waiting for " + peer + " to press Play" : "Friend joined · Ready to start";
   return <section className="friend-room session-room" aria-label="Session">
     <header className="play-flow-head"><h2>{opponent ? "Play " + opponent.name : "Play a friend"}</h2><span className="gym-sub">Session</span>
-      <button className="friend-leave" disabled={busy || (status?.started && !error)} onClick={leave}>Leave session</button></header>
+      <button className="friend-leave" onClick={leave}>Leave session</button></header>
     <div className="gym-panel friend-summary">
       {inviting ? <section className="session-invite" aria-label="Invite your friend">
         <h3>Send this code to your friend</h3>
@@ -97,13 +98,18 @@ export function SessionLobby({ lobby, status, busy, error, leave, accept, editDe
       {error && <Button onClick={refresh}>Try again</Button>}
     </div>
     <section className="gym-panel friend-history"><h3>Games in this session</h3><div><span>Your games will appear here.</span></div></section>
-    {edit && canEdit && summary && <Sheet title="Edit setup" className="setup-dialog" onClose={() => !saving && setEdit(false)}>
+    {edit && canEdit && summary && <Sheet title="Edit setup" className="setup-dialog" onClose={() => setEdit(false)}>
+      {saving && <Button onClick={leave}>Leave session</Button>}
       <SessionSetupForm pack={pack} initial={summary} currentDeck={custom} beta={beta} action="Save setup" busy={saving} error={problem}
         cancel={() => setEdit(false)} submit={async choice => {
           setSaving(true);
           try {
             const updated = await client.editSession!(admission.game_id, status!.generation, choice.setup, choice.beta, choice.deck);
-            if (room.getState().lobby?.admission.game_id !== admission.game_id) return false;
+            if (room.getState().lobby?.admission.game_id !== admission.game_id) {
+              await client.leaveLobby?.(updated.game_id).catch(() => {});
+              void client.closeGame(updated.game_id);
+              return false;
+            }
             room.setState({ lobby: { ...lobby, admission: updated, deck: choice.deckId, format: choice.setup.manifest.format ?? undefined,
               invitation: updated.code, status: null, automatic: true } });
             setEdit(false);

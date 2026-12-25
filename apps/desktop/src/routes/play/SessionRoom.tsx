@@ -52,7 +52,8 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
   const previous = useRef<SessionView | undefined>(undefined);
   const moving = useRef(false);
   const deckLoaded = useRef(false);
-  const current = () => room.getState().lobby?.admission.game_id === id;
+  const leaving = useRef(false);
+  const current = () => !leaving.current && room.getState().lobby?.admission.game_id === id;
   const offer = view?.offer;
   const sent = offer?.from === seat;
   const queued = !!offer && queuedOffer === offer.id;
@@ -109,7 +110,11 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
           moving.current = true;
           try {
             const admission = await client.sessionNext!(id, next.next, next.beta, next.setup.manifest);
-            if (!current()) { await client.closeGame(admission.game_id); return; }
+            if (!current()) {
+              await leaveSeat(client.leaveLobby?.(admission.game_id));
+              void client.closeGame(admission.game_id);
+              return;
+            }
             room.setState({ lobby: { admission, pack, modern: true, opponent: lobby.opponent, invitation: next.id, automatic: false, status: null,
               deck: deckId ?? "", format: next.setup.manifest.format ?? undefined }, failed: false });
             void nav({ to: "/room" });
@@ -126,7 +131,7 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
         const reason = lostSeat(e);
         if (reason) {
           setLost(reason);
-          room.setState(s => s.lobby ? { lobby: { ...s.lobby, ended: true } } : {});
+          room.setState(s => s.lobby ? { lobby: { ...s.lobby, ended: true, endReason: reason } } : {});
           return;
         }
         setOffline(true);
@@ -146,16 +151,20 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
   }
 
   async function act(change: SessionAction, target = false) {
-    if (busy || (!view && change.kind !== "leave") || !current()) return false;
+    if (!current() || ((busy || !view) && change.kind !== "leave")) return false;
+    if (change.kind === "leave") leaving.current = true;
     setBusy(true); setError(null); setNotice("");
     try {
       const request = client.sessionAct!(id, change, target, change.kind === "accept" ? offer?.setup.manifest : undefined);
-      if (change.kind === "leave") await leaveSeat(request);
-      else await request;
+      if (change.kind === "leave") {
+        await leaveSeat(request);
+        await close();
+        return true;
+      }
+      await request;
       if (!current()) return false;
-      setEditing(undefined);
+      setEditing(old => old === "leave" ? old : undefined);
       setQueuedOffer(undefined);
-      if (change.kind === "leave") await close();
       return true;
     } catch (e) {
       if (change.kind === "accept" && message(e).includes("in the queue")) setQueuedOffer(change.offer);
@@ -186,7 +195,9 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
     try {
       const s = game.getState().snapshot;
       const opened = s?.game_id === id && g.code === view?.games[0]?.code && await replay.getState().openRoom(s, lobby.pack);
-      if (opened || await replay.getState().open({ kind: "history", code: g.code, beta: g.beta })) void nav({ to: "/replay" });
+      const available = opened || await replay.getState().open({ kind: "history", code: g.code, beta: g.beta });
+      if (!current()) return;
+      if (available) void nav({ to: "/replay" });
       else setError(replay.getState().error ?? "Replay unavailable.");
     } finally { setBusy(false); }
   }
@@ -202,7 +213,11 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
     setBusy(true);
     try {
       const admission = await client.newSession!(id, selected, settings.getState().chatName || undefined);
-      if (!current()) { await client.closeGame(admission.game_id); return; }
+      if (!current()) {
+        await leaveSeat(client.leaveLobby?.(admission.game_id));
+        void client.closeGame(admission.game_id);
+        return;
+      }
       room.setState({ lobby: { admission, pack, modern: true, opponent: program, invitation: admission.code, automatic: !program, status: null,
         deck: deckId ?? "", format: view.setup.manifest.format ?? undefined } });
       if (game.getState().snapshot?.game_id === id) await game.getState().leave();
@@ -212,7 +227,7 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
   }
 
   function cancel() {
-    if (busy) return;
+    if (busy && editing !== "leave") return;
     if (beforeEdit && (editing === "deck" || editing === "setup")) setSelected(beforeEdit);
     setError(null);
     setEditing(undefined);
@@ -223,14 +238,14 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
     <Button onClick={() => void close()}>Back to Play</Button>
   </section>;
   const leaveDialog = visible && editing === "leave" && <Sheet title="Leave this session?" onClose={cancel} actions={<>
-    <Button disabled={busy} onClick={cancel}>Stay</Button>
-    <Button kind="danger" disabled={busy} onClick={() => void act({ kind: "leave" })}>Leave session</Button>
+    <Button onClick={cancel}>Stay</Button>
+    <Button kind="danger" onClick={() => void act({ kind: "leave" })}>Leave session</Button>
   </>}>
-    <p>This ends the session for both of you. Your score and replays will still be in Stats.</p>
+    <p>This ends the session for both of you. If the next game has started, you concede it. Your score and replays will still be in Stats.</p>
   </Sheet>;
   if (!view) return <section className="friend-room"><PlayStatus>{offline ? "Reconnecting…" : "Getting the score…"}</PlayStatus>
     {offline && <Button onClick={() => setRefresh(n => n + 1)}>Try again</Button>}
-    <Button disabled={busy} onClick={() => setEditing("leave")}>Leave session</Button>{leaveDialog}</section>;
+    <Button onClick={() => setEditing("leave")}>Leave session</Button>{leaveDialog}</section>;
   const currentSetup = offer?.setup ?? view.setup;
   const last = view.games[0];
   const playAgain = program ? "Play again" : "Offer rematch";
@@ -254,7 +269,7 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
   return <section className="friend-room session-room" aria-label={program ? "Program session" : "Friend session"}>
     <header className="play-flow-head">
       <h2>{program ? "Play " + program.name : "Play a friend"}</h2><span className="gym-sub">{ended ? "Final score" : "In a session"}</span>
-      <button className="friend-leave" type="button" disabled={busy}
+      <button className="friend-leave" type="button"
         onClick={() => ended ? void close() : setEditing("leave")}>{ended ? "Back to Play" : "Leave session"}</button>
     </header>
     <div className="gym-panel friend-summary">
@@ -313,6 +328,7 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
       <p>{description(currentSetup.manifest)}</p><p>Rules {currentSetup.manifest.rules_version} · Catalog {currentSetup.manifest.catalog}</p>
     </details><span>{ended ? "You can find these games in Stats." : program ? "Choose Edit next game to change your opponent’s deck." : "Your friend can change decks too."}</span></div>
     {visible && editing === "setup" && <Sheet title={"Next game with " + peer} className="setup-dialog" onClose={cancel}>
+      {busy && <Button onClick={() => setEditing("leave")}>Leave session</Button>}
       <SessionSetupForm pack={pack} program={program} currentDeck={selected} currentOpponentDeck={programDeck} initial={view.setup} beta={view.beta}
         cancel={cancel} busy={busy} blocked={paused || !view.present} action={playAgain} error={error}
         submit={async c => {

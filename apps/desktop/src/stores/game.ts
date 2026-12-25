@@ -1,4 +1,4 @@
-import { leaveSeat, lostSeat } from "../lib/roomUpdates.ts";
+import { leaveSeat, lostSeat, roomFailure, waitForRoomReply } from "../lib/roomUpdates.ts";
 import { disarm, interrupted, recoverySlot } from "../lib/recovery.ts";
 import { EXTRA_MS, resultAtLimit, trackRound, type RoundResult } from "../lib/round.ts";
 import { deepEqual } from "@tanstack/react-router";
@@ -312,13 +312,19 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
       return true;
     }
 
-    const submit = (s: GameSnapshot, choice: Choice) => s.hub && client.chooseHub
-      ? client.chooseHub(s.game_id, choice) : s.online ? client.choose(s.game_id, choice, s.online.revision) : client.choose(s.game_id, choice);
+    let submitted: { id: number; revision: number } | undefined;
+    const submit = (s: GameSnapshot, choice: Choice) => {
+      if (s.online) submitted = { id: s.game_id, revision: s.online.revision };
+      return s.hub && client.chooseHub ? client.chooseHub(s.game_id, choice)
+        : s.online ? client.choose(s.game_id, choice, s.online.revision) : client.choose(s.game_id, choice);
+    };
 
     async function refreshAfterFailure(id: number, token: number) {
       try {
         const latest = await client.snapshot(id);
-        if (token === run) show(latest, false);
+        const current = get().snapshot;
+        if (token === run && current?.game_id === id && latest.online &&
+          latest.online.revision >= (current.online?.revision ?? 0)) show(latest, false);
       } catch {
         // The existing reconnect action can retry this read, never the gesture.
       }
@@ -341,7 +347,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
           if (s.status === "your-move") {
             // Submit through the normal path so the referee records each automatic choice.
             const choice = automaticPromptChoice(s.observation.view, s.observation.pending, get().pack);
-            if (!choice) break;
+            if (!choice || (s.online && submitted?.id === s.game_id && submitted.revision === s.online.revision)) break;
             const update = await submit(s, choice);
             if (token === run) show(update);
             continue;
@@ -733,7 +739,10 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
         set({ busy: true, error: null });
         try {
           const request = s.online ? client.concede(s.game_id, s.online.revision) : client.concede(s.game_id);
-          const update = s.online && !s.online.session_id ? await leaveSeat(request) : await request;
+          const update = s.online && !s.online.session_id ? await waitForRoomReply(request, 12000).catch(error => {
+            if (!roomFailure(error)) throw error;
+            return undefined;
+          }) : await request;
           if (token === run && !update) {
             await get().abandonSession();
             return;
@@ -825,6 +834,7 @@ export function createGameStore(client: EngineClient, delay: () => number, animM
           show(latest, false);
           // A lost acknowledgement is never permission to repeat a choice.
           if (latest.status === "over") await finish(latest);
+          else if (latest.status === "your-move") await advance(token);
         } catch (error) {
           if (current()) set({ error: msg(error) });
         }

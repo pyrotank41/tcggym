@@ -73,10 +73,12 @@ export function onRoomWake(read: () => void) {
 // Native leaves are recorded locally before delivery. A missing seat or an
 // unreachable older client must never keep the player on the board.
 export async function leaveSeat<T>(request: Promise<T> | undefined) {
+  return await waitForRoomReply(request, 1800).catch(() => undefined);
+}
+
+export async function waitForRoomReply<T>(request: Promise<T> | undefined, wait: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([request, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 1800); })]);
-  } catch {
-    // Closing this local handle is still safe.
+    return await Promise.race([request, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), wait); })]);
   } finally { clearTimeout(timer); }
 }

@@ -656,3 +656,67 @@ async fn published_decks_are_atomic_scoped_and_clearable() {
     beta_task.abort();
     task.abort();
 }
+
+// Exercise the native client's departure against a real session and both channels.
+#[tokio::test]
+#[ignore = "disposable loopback PostgreSQL only"]
+async fn departure_session_transitions() {
+    let (main, beta) = referees().await;
+    let (a, main_task) = listen(&main, 0).await;
+    let (b, beta_task) = listen(&beta, 0).await;
+    let game = main.games().find(|g| g.deck_index("test-red").is_some() && g.deck_index("test-green").is_some()).unwrap();
+    for phase in ["finished", "next", "started", "edited"] {
+        let mut host = Seat::enter_session(&a, game, deck(0), None, None, access(0)).await.unwrap();
+        if phase == "edited" {
+            let generation = host.status().await.unwrap().generation;
+            let mut setup = host.session_read(&a).await.unwrap().setup;
+            setup.timer = Timer::Custom { minutes: 17 };
+            drop(host.edit_session(&a, generation, setup.clone(), deck(0), access(0)).await.unwrap());
+            assert_eq!(host.status().await.unwrap().clock.timer, setup.timer);
+            // The current database locks manifest changes on the same room.
+            // Simulate a stale saved catalog while retaining the real seat proof.
+            host.manifest.catalog.push('x');
+            assert!(host.status().await.unwrap_err().contains("settings changed"));
+            assert_eq!(host.recovered().await.unwrap().1.manifest, setup.manifest);
+            Departure::Lobby.deliver(&host, None, &a, &b).await.unwrap();
+            assert_eq!(host.status().await.unwrap_err(), NO_ROOM);
+            continue;
+        }
+        let guest = Seat::enter_session(&a, game, deck(1), Some(host.code().into()), None, access(1)).await.unwrap();
+        let generation = host.status().await.unwrap().generation;
+        host.ready(generation).await.unwrap();
+        guest.ready(generation).await.unwrap();
+        let seats = [host, guest];
+        if phase == "started" {
+            Departure::Lobby.deliver(&seats[0], None, &a, &b).await.unwrap();
+            assert!(seats[1].read().await.unwrap().unwrap().finished());
+        } else {
+            play(&seats, 1).await;
+            let finished = seats[1].read().await.unwrap().unwrap();
+            if phase == "next" {
+                let mut setup = seats[0].session_read(&a).await.unwrap().setup;
+                assert!(seats[1].session_read(&a).await.unwrap().present);
+                setup.manifest = Manifest::new(&beta.catalogs[0].game);
+                seats[0].session_act(&b, SessionAction::Offer {
+                    share_record: false, program_deck: None, setup: setup.clone(), deck: deck(0),
+                }, access(0)).await.unwrap();
+                let offer = seats[1].session_read(&b).await.unwrap().offer.unwrap();
+                seats[1].session_act(&b, SessionAction::Accept { offer: offer.id, deck: deck(1) }, access(1)).await.unwrap();
+                let next = seats[1].session_read(&a).await.unwrap().next.unwrap();
+                let other = seats[1].session_next(&b, &next, setup.manifest, access(1)).await.unwrap();
+                assert_eq!(Departure::Between.deliver(&seats[0], None, &a, &b).await.unwrap_err(), NEEDS_ACCOUNT);
+                assert!(Departure::Between.deliver(&seats[0], access(1), &a, &b).await.is_err());
+                assert!(!other.read().await.unwrap().unwrap().finished());
+                Departure::Between.deliver(&seats[0], access(0), &a, &b).await.unwrap();
+                assert!(other.read().await.unwrap().unwrap().finished());
+            } else {
+                Departure::Game { revision: 0 }.deliver(&seats[0], access(0), &a, &b).await.unwrap();
+                assert_eq!(seats[1].session_read(&a).await.unwrap().ending.as_deref(), Some("left"));
+            }
+            assert_eq!(seats[1].read().await.unwrap().unwrap().revision, finished.revision);
+        }
+        assert!(seats[1].session_read(&a).await.unwrap().ending.is_some());
+    }
+    main_task.abort();
+    beta_task.abort();
+}

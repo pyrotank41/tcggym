@@ -72,7 +72,7 @@ export function FriendRoom({ room, status, invitation, formatName, deckName, pac
     <header className="play-flow-head">
       <h2>Play a friend</h2>
       <nav className="gym-sub" aria-label="Steps"><span aria-current="step">{status?.session_id ? "In a session" : "In a room"}</span></nav>
-      <button className="friend-leave" type="button" disabled={busy || (started && !error)} onClick={leave}>{status?.session_id ? "Leave session" : "Leave room"}</button>
+      <button className="friend-leave" type="button" onClick={leave}>{status?.session_id ? "Leave session" : "Leave room"}</button>
     </header>
     <div className="gym-panel friend-summary">
       <div className="friend-header">

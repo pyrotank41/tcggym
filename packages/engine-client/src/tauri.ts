@@ -17,23 +17,29 @@ function room<T>(type: string, fields: Record<string, unknown>) {
   return call<T>("online_room", { action: { type, ...fields } });
 }
 
-// The native command replaces the restore credential with a pending leave.
-// Retrying this drain can only act on the signed-in account's marked seat.
+// One retry timer covers all departures, including those recovered at startup.
+// Only native code knows which accounts and seats are waiting.
+let cancelRetry: (() => void) | undefined;
+async function flushLeaves() {
+  cancelRetry?.();
+  try { await room<void>("flush_leave", {}); }
+  catch {
+    if (cancelRetry) return;
+    const retry = () => void flushLeaves();
+    const timer = setTimeout(retry, 4000);
+    window.addEventListener("online", retry);
+    cancelRetry = () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", retry);
+      cancelRetry = undefined;
+    };
+  }
+}
+
 async function leave(type: string, fields: Record<string, unknown>) {
-  await room<void>(type, fields);
-  const flush = async () => {
-    try { await room<void>("flush_leave", {}); }
-    catch {
-      const retry = () => {
-        clearTimeout(timer);
-        window.removeEventListener("online", retry);
-        void flush();
-      };
-      const timer = setTimeout(retry, 4000);
-      window.addEventListener("online", retry);
-    }
-  };
-  void flush();
+  const result = await room<{ overflow: boolean } | null>(type, fields);
+  if (result?.overflow) window.dispatchEvent(new Event("room-leave-overflow"));
+  void flushLeaves();
 }
 
 /** The native backend: Tauri commands that call the Rust engine in-process. */
@@ -81,6 +87,7 @@ export class TauriClient implements EngineClient {
   onlinePrograms(beta = false) { return room<string[]>("programs", { beta, online_only: true }); }
   previewRoom(address: string, code: string) { return room<RoomPreview>("preview_room", { address, code }); }
   rewindRoom(id: number, op: RewindAction) { return room<void>("rewind_room", { id, op }); }
+  flushLeaves() { void flushLeaves(); }
   restoreRoom() { return room<(RoomAdmission & { status: RoomStatus }) | null>("restore", {}); }
   enterRoom(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat = false, selection?: RoomGame, rewind = false, sessionName?: string, rewindLimit?: number | null, reviewedTimer?: RoomTimer) {
     return room<RoomAdmission>("enter", { address, pack, deck, code: code ?? null, has_program_seat: hasProgramSeat, ...(rewind && { rewind, rewind_limit: rewindLimit }), ...(reviewedTimer && { reviewed_timer: reviewedTimer }), ...(selection && { selection }), ...(sessionName !== undefined && { session_name: sessionName }) });

@@ -14,6 +14,7 @@ enum Link {
     Up,
     Closed,
     Silent,
+    Slow,
 }
 
 // An established connection stays black-holed after a network change. Only a
@@ -31,6 +32,11 @@ async fn proxy(server: std::net::SocketAddr) -> (String, watch::Sender<Link>) {
                     return;
                 }
                 let mut peer = TcpStream::connect(server).await.unwrap();
+                if state == Link::Slow {
+                    tokio::time::sleep(Duration::from_millis(3200)).await;
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut peer).await;
+                    return;
+                }
                 if state == Link::Up {
                     tokio::select! {
                         _ = tokio::io::copy_bidirectional(&mut client, &mut peer) => return,
@@ -234,6 +240,7 @@ async fn recovery_offline_leave_survives_restart() {
     let rooms = &pair.players[0].1;
     let seat = rooms.0.lock().await.active[&id].0.clone();
     let saved = StoredSeat {
+        owner: "owner".into(),
         entry: entry.clone(),
         value: "fixture".into(),
     };
@@ -249,9 +256,13 @@ async fn recovery_offline_leave_survives_restart() {
         assert_eq!(saved, "fixture");
         Ok(seat.clone())
     };
-    assert!(departure::drain(entry.clone(), None, decode).await.is_err());
+    let rooms = &pair.players[0].1;
+    let accounts = crate::accounts::Accounts::default();
+    assert!(departure::load(rooms, entry.clone(), "owner", decode).await.unwrap().is_none());
+    assert!(departure::flush(rooms, &accounts).await.is_err());
     pair.link.send_replace(Link::Up);
-    let restore = departure::drain(entry.clone(), None, decode).await.unwrap();
+    departure::flush(rooms, &accounts).await.unwrap();
+    let restore = departure::load(rooms, entry.clone(), "owner", decode).await.unwrap();
     assert!(restore.is_none());
     assert!(!pair.players[0].1.in_room().await);
     assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
@@ -271,6 +282,7 @@ async fn recovery_stale_leave_cannot_touch_another_seat() {
     entry.set_password("new seat").unwrap();
     let rooms = &pair.players[0].1;
     let old = StoredSeat {
+        owner: "owner".into(),
         entry: entry.clone(),
         value: "old seat".into(),
     };
@@ -281,14 +293,165 @@ async fn recovery_stale_leave_cannot_touch_another_seat() {
     assert!(rooms.0.lock().await.live.is_some());
     assert!(pair.run(0, Action::LeaveLobby { id }).await.is_err());
     pair.run(0, Action::Close { id }).await.unwrap();
-    let saved = departure::drain(entry, None, |_| {
+    let saved = departure::load(rooms, entry, "owner", |_| {
         panic!("a normal credential is never a pending departure")
     })
     .await
     .unwrap();
     assert_eq!(saved.as_deref(), Some("new seat"));
+    assert!(rooms.0.lock().await.jobs.is_empty());
     assert_ne!(
         pair.run(1, Action::Read { id }).await.unwrap()["status"],
         "over"
     );
+}
+
+fn mock_slot() -> Arc<keyring::Entry> {
+    Arc::new(keyring::Entry::new_with_credential(Box::<keyring::mock::MockCredential>::default()))
+}
+
+#[tokio::test]
+async fn recovery_unreadable_marker_is_discarded() {
+    let entry = mock_slot();
+    entry.set_password(r#"{"leaving":"Lobby","credential":"broken"}"#).unwrap();
+    assert!(departure::load(&Rooms::default(), entry.clone(), "owner", |_| Err(STORE.into())).await.unwrap().is_none());
+    assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+}
+
+#[tokio::test]
+async fn recovery_starts_delivery_without_an_account_or_a_relaunch() {
+    let pair = Pair::start().await;
+    let id = pair.id;
+    let entry = mock_slot();
+    entry.set_password("fixture").unwrap();
+    pair.players[0].1.0.lock().await.live = Some((id, Some(StoredSeat {owner:"owner".into(), entry, value:"fixture".into()})));
+    pair.run(0, Action::LeaveLobby { id }).await.unwrap();
+    timeout(Duration::from_secs(2), async {
+        while pair.run(1, Action::Read { id }).await.unwrap()["status"] != "over" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("the lobby started while the leave was offline");
+}
+
+#[tokio::test]
+async fn recovery_locked_store_still_delivers_from_memory() {
+    let pair = Pair::start().await;
+    let id = pair.id;
+    let mock = keyring::mock::MockCredential::default();
+    use keyring::credential::CredentialApi;
+    mock.set_password("fixture").unwrap();
+    mock.set_error(keyring::Error::Invalid("mock".into(), "locked".into()));
+    let entry = Arc::new(keyring::Entry::new_with_credential(Box::new(mock)));
+    let rooms = &pair.players[0].1;
+    rooms.0.lock().await.live = Some((id, Some(StoredSeat {owner:"owner".into(), entry:entry.clone(), value:"fixture".into()})));
+    pair.run(0, Action::Abandon { id, revision: 0 }).await.unwrap();
+    assert!(!rooms.in_room().await);
+    assert!(departure::load(rooms, entry, "owner", |_| panic!("already in memory")).await.unwrap().is_none());
+    timeout(Duration::from_secs(2), async {
+        while pair.run(1, Action::Read { id }).await.unwrap()["status"] != "over" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("a locked store must not cancel delivery");
+}
+
+#[tokio::test]
+async fn recovery_slow_working_read() {
+    let pair = Pair::start().await;
+    let id = pair.id;
+    pair.link.send_replace(Link::Closed);
+    let _ = pair.run(0, Action::Read { id }).await;
+    pair.link.send_replace(Link::Slow);
+    assert!(pair.run(0, Action::Read { id }).await.is_ok());
+}
+
+#[tokio::test]
+async fn recovery_slow_background_leave() {
+    let pair = Pair::start().await;
+    let id = pair.id;
+    let entry = mock_slot();
+    let seat = pair.players[0].1.0.lock().await.active[&id].0.clone();
+    entry.set_password(r#"{"leaving":{"Game":{"revision":0}},"credential":"fixture"}"#).unwrap();
+    pair.link.send_replace(Link::Closed);
+    let _ = pair.run(0, Action::Read { id }).await;
+    pair.link.send_replace(Link::Slow);
+    let rooms = Rooms::default();
+    departure::load(&rooms, entry, "owner", |_| Ok(seat.clone())).await.unwrap();
+    departure::flush(&rooms, &crate::accounts::Accounts::default()).await.unwrap();
+    assert_eq!(pair.run(1, Action::Read { id }).await.unwrap()["status"], "over");
+}
+
+#[tokio::test]
+async fn recovery_previous_id_leaves_only_the_successor() {
+    let pair = Pair::start().await;
+    let rooms = &pair.players[0].1;
+    let mut registry = rooms.0.lock().await;
+    let old = pair.id - 1;
+    registry.remember(old, None).await.unwrap();
+    registry.remember(pair.id, None).await.unwrap();
+    drop(registry);
+    departure::queue(rooms, old, Departure::Between).await.unwrap();
+    assert!(!rooms.in_room().await);
+    timeout(Duration::from_secs(2), async {
+        while pair.run(1, Action::Read { id: pair.id }).await.unwrap()["status"] != "over" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_failed_delivery_allows_another_seat_and_survives_restart() {
+    let pair = Pair::start().await;
+    let id = pair.id;
+    let seat = pair.players[0].1.0.lock().await.active[&id].0.clone();
+    let entry = mock_slot();
+    entry.set_password(r#"{"leaving":"Lobby","credential":"old"}"#).unwrap();
+    let other = mock_slot();
+    other.set_password("another account").unwrap();
+    let decode = |_: &str| Ok(seat.clone());
+    let rooms = Rooms::default();
+    pair.link.send_replace(Link::Closed);
+    assert!(departure::load(&rooms, entry.clone(), "owner", decode).await.unwrap().is_none());
+    departure::before_admission(&rooms, "owner", None).await;
+    assert_eq!(rooms.0.lock().await.jobs.len(), 1);
+    departure::save(&entry, "new").await.unwrap();
+    let restarted = Rooms::default();
+    assert_eq!(departure::load(&restarted, entry.clone(), "owner", decode).await.unwrap().as_deref(), Some("new"));
+    assert_eq!(restarted.0.lock().await.jobs.len(), 1);
+    pair.link.send_replace(Link::Up);
+    departure::before_admission(&restarted, "other", None).await;
+    assert_eq!(restarted.0.lock().await.jobs.len(), 1);
+    let signed_out = crate::accounts::Accounts::default();
+    departure::flush(&restarted, &signed_out).await.unwrap();
+    assert_eq!(entry.get_password().unwrap(), "new");
+    assert_eq!(other.get_password().unwrap(), "another account");
+    assert_eq!(pair.run(1, Action::Read { id }).await.unwrap()["status"], "over");
+    // Nothing left to do, so a signed-out app must stop scheduling retries.
+    departure::flush(&restarted, &signed_out).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovery_limits_saved_leaves_and_reports_overflow() {
+    let pair = Pair::start().await;
+    let rooms = &pair.players[0].1;
+    let id = pair.id;
+    let seat = rooms.0.lock().await.active[&id].clone();
+    pair.link.send_replace(Link::Closed);
+    let entry = mock_slot();
+    for index in 0..5 {
+        let value = format!("fixture-{index}");
+        departure::save(&entry, &value).await.unwrap();
+        let mut registry = rooms.0.lock().await;
+        registry.active.insert(id, seat.clone());
+        registry.live = Some((id, Some(StoredSeat { owner: "owner".into(), entry: entry.clone(), value })));
+        drop(registry);
+        let result = departure::queue(rooms, id, Departure::Lobby).await.unwrap();
+        assert_eq!(result["overflow"] == true, index == 4);
+    }
+    assert_eq!(rooms.0.lock().await.jobs.len(), 4);
+    let restarted = Rooms::default();
+    assert!(departure::load(&restarted, entry, "owner", |v| {
+        assert_ne!(v, "fixture-0");
+        Ok(seat.0.clone())
+    }).await.unwrap().is_none());
+    assert_eq!(restarted.0.lock().await.jobs.len(), 4);
 }

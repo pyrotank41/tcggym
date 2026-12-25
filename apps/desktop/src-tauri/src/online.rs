@@ -13,12 +13,12 @@ use tcggym_engine::{Choice, Game};
 use tcggym_server::{SessionAction, Decision, Deck, Manifest, Position, RoomOptions, Seat, Timer, host::LocalRoom};
 
 mod departure;
-use departure::Departure;
+use tcggym_server::Departure;
 
 fn no_rewind() -> Option<u8> { Some(0) }
 
-#[derive(Default)]
-pub struct Rooms(tokio::sync::Mutex<Registry>, tokio::sync::Mutex<()>);
+#[derive(Clone, Default)]
+pub struct Rooms(Arc<tokio::sync::Mutex<Registry>>, Arc<tokio::sync::Mutex<()>>);
 
 impl Rooms {
     pub(crate) async fn in_room(&self) -> bool {
@@ -26,7 +26,9 @@ impl Rooms {
     }
 }
 
+#[derive(Clone)]
 struct StoredSeat {
+    owner: String,
     entry: Arc<keyring::Entry>,
     value: String,
 }
@@ -34,6 +36,8 @@ struct StoredSeat {
 #[derive(Default)]
 struct Registry {
     next: u32,
+    previous: Option<u64>,
+    jobs: Vec<Arc<departure::Job>>,
     // One online seat, independent of the selected game and of completed replay handles.
     live: Option<(u64, Option<StoredSeat>)>,
     local: HashMap<u64, LocalRoom>,
@@ -434,10 +438,6 @@ async fn credential<T: Send + 'static>(
     }
 }
 
-async fn forget(entry: Arc<keyring::Entry>) {
-    let _ = credential(entry, keyring::Entry::delete_credential).await;
-}
-
 impl Registry {
     async fn release(&mut self, id: u64) {
         if self.live.as_ref().is_some_and(|live| live.0 == id) {
@@ -447,14 +447,14 @@ impl Registry {
         }
     }
 
-    async fn remember(&mut self, id: u64, entry: Option<Arc<keyring::Entry>>) -> Res<()> {
-        let saved = if let Some(entry) = entry {
+    async fn remember(&mut self, id: u64, entry: Option<(Arc<keyring::Entry>, String)>) -> Res<()> {
+        let saved = if let Some((entry, owner)) = entry {
             let seat = &self.active.get(&id).ok_or("Room closed.")?.0;
             let value = serde_json::to_string(&seat.credential()?).map_err(|_| STORE)?;
-            let copy = value.clone();
-            credential(entry.clone(), move |e| e.set_password(&copy)).await?.ok_or(STORE)?;
-            Some(StoredSeat { entry, value })
+            departure::save(&entry, &value).await?;
+            Some(StoredSeat { entry, owner, value })
         } else { None };
+        self.previous = self.live.as_ref().map(|live| live.0);
         self.live = Some((id, saved));
         Ok(())
     }
@@ -462,20 +462,27 @@ impl Registry {
 
 // Only an authenticated native session can choose the slot. No seat key crosses IPC.
 async fn restore(s: &AppState, rooms: &Rooms, entry: Arc<keyring::Entry>, saved: String) -> Res<Value> {
-    let seat = Seat::from_credential(serde_json::from_str(&saved).map_err(|_| STORE)?)?;
-    let status = match seat.status().await {
-        Ok(status) => status,
-        Err(e) if e == tcggym_server::NO_ROOM || e == tcggym_server::SEAT_REPLACED => {
-            forget(entry).await;
-            return Ok(Value::Null);
-        }
-        Err(e) => return Err(e),
-    };
-    if status.started && seat.read().await?.is_some_and(|position| position.finished())
-        && (status.session_id.is_none() || seat.session_read(endpoint()).await?.ending.is_some()) {
-        forget(entry).await;
+    let Some(seat) = serde_json::from_str(&saved).ok().and_then(|v| Seat::from_credential(v).ok()) else {
+        let _guard = rooms.0.lock().await;
+        departure::forget_if_current(entry, &saved).await?;
         return Ok(Value::Null);
-    }
+    };
+    let check = async {
+        let (seat, status) = seat.recovered().await?;
+        if status.started && seat.read().await?.is_some_and(|position| position.finished())
+            && (status.session_id.is_none() || seat.session_read(endpoint()).await?.ending.is_some()) {
+            return Err(tcggym_server::NO_ROOM.to_owned());
+        }
+        Ok((seat, status))
+    };
+    let (seat, status) = match check.await {
+        Err(e) if departure::gone(&e) => {
+            let _guard = rooms.0.lock().await;
+            departure::forget_if_current(entry, &saved).await?;
+            return Err(e);
+        }
+        result => result?,
+    };
     let pack = status.manifest.pack_id();
     with_shell(s, |app| app.ensure_pack(pack))?;
     let catalog = RoomCatalog::load(s, pack, Some(&status.manifest), None).await?;
@@ -494,6 +501,10 @@ pub async fn online_room(
     // An explicit departure needs neither a token refresh nor a network lock.
     if matches!(action, Action::SessionAct { change: SessionAction::Leave, .. }) {
         return dispatch(&s, &rooms, action, None).await;
+    }
+    if matches!(action, Action::FlushLeave) {
+        departure::flush(&rooms, &accounts).await?;
+        return Ok(Value::Null);
     }
     if let Action::OpenFinished { id, final_only } = action {
         let seat = {
@@ -536,14 +547,13 @@ pub async fn online_room(
     if !hosted() && !cfg!(debug_assertions) {
         return Err("Test rooms require a development build.".into());
     }
-    if matches!(action, Action::NewSession { .. } | Action::Enter { .. } | Action::Rematch { .. } | Action::Restore | Action::FlushLeave) {
+    if matches!(action, Action::NewSession { .. } | Action::Enter { .. } | Action::Rematch { .. } | Action::Restore) {
         // Serialize admissions across both channels, including simultaneous IPC calls.
         let _guard = rooms.1.lock().await;
         if rooms.0.lock().await.live.is_some() {
-            if matches!(action, Action::FlushLeave) { return Ok(Value::Null); }
             return Err(OCCUPIED.into());
         }
-        if matches!(action, Action::Restore | Action::FlushLeave) && !hosted() {
+        if matches!(action, Action::Restore) && !hosted() {
             return Ok(Value::Null);
         }
         let session = accounts.room_session().await?;
@@ -555,19 +565,20 @@ pub async fn online_room(
         }
         let entry = if hosted() {
             let owner = session.as_ref().and_then(|s| s.1.as_deref()).ok_or(crate::accounts::REQUIRED)?;
-            Some(Arc::new(keyring::Entry::new("org.tcggym.desktop.room", owner).map_err(|_| STORE)?))
-        } else {
-            None
-        };
-        let saved = if let Some(slot) = &entry {
-            departure::drain(slot.clone(), access, |raw| {
-                Ok(Arc::new(Seat::from_credential(serde_json::from_str(raw).map_err(|_| STORE)?)?))
-            }).await?
+            let slot = Arc::new(keyring::Entry::new("org.tcggym.desktop.room", owner).map_err(|_| STORE)?);
+            Some((slot, owner.to_owned()))
         } else { None };
-        if matches!(action, Action::FlushLeave) { return Ok(Value::Null); }
-        let reply = if matches!(action, Action::Restore) {
+        let saved = if let Some((slot, owner)) = &entry {
+            let saved = departure::load(&rooms, slot.clone(), owner, |raw| {
+                Ok(Arc::new(Seat::from_credential(serde_json::from_str(raw).map_err(|_| STORE)?)?))
+            }).await?;
+            departure::before_admission(&rooms, owner, access).await;
+            saved
+        } else { None };
+        let restoring = matches!(action, Action::Restore);
+        let reply = if restoring {
             let Some(saved) = saved else { return Ok(Value::Null) };
-            restore(&s, &rooms, entry.clone().ok_or(STORE)?, saved).await?
+            restore(&s, &rooms, entry.clone().ok_or(STORE)?.0, saved).await?
         } else {
             dispatch(&s, &rooms, action, access).await?
         };
@@ -576,8 +587,9 @@ pub async fn online_room(
             if let Err(error) = registry.remember(id, entry).await {
                 let removed = registry.active.remove(&id);
                 drop(registry);
-                if let Some((seat, _)) = removed {
-                    let _ = seat.cancel_invite().await;
+                if !restoring && let Some((seat, _)) = removed {
+                    let main = endpoint();
+                    let _ = Departure::Lobby.deliver(&seat, access, main, beta_server(main).unwrap_or(main)).await;
                 }
                 return Err(error);
             }
@@ -679,18 +691,8 @@ async fn current_seat(rooms: &Rooms, id: u64) -> Res<(Arc<Seat>, Arc<RoomCatalog
 }
 
 async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&str>) -> Res<Value> {
-    // A vanished network may leave HTTP open for the entire cold-start
-    // timeout. Bound only refreshes, never an admission or a submitted move.
-    let refresh = matches!(action, Action::Read { .. } | Action::Status { .. } | Action::SessionRead { .. });
-    let request = dispatch_inner(s, rooms, action, access);
-    if refresh {
-        tokio::time::timeout(Duration::from_secs(3), request).await.map_err(|_| tcggym_server::TROUBLE)?
-    } else {
-        request.await
-    }
-}
-
-async fn dispatch_inner(s: &AppState, rooms: &Rooms, action: Action, access: Option<&str>) -> Res<Value> {
+    // The seat client bounds each request independently (5 s, or 20 s
+    // for a sleeping beta server). A position and its clock can need both.
     use Action::*;
     match action {
         Programs { beta, online_only } => {
@@ -820,8 +822,12 @@ async fn dispatch_inner(s: &AppState, rooms: &Rooms, action: Action, access: Opt
             let updated = seat.edit_session(server(beta)?, generation, setup, deck, access).await?;
             let moved = updated.code() != seat.code();
             let mut registry = rooms.0.lock().await;
-            let entry = registry.live.as_ref().filter(|(active,_)| *active == id)
-                .ok_or("This session is no longer active.")?.1.as_ref().map(|saved| saved.entry.clone());
+            let Some((_, saved)) = registry.live.as_ref().filter(|(active,_)| *active == id) else {
+                drop(registry);
+                if moved { let _ = updated.leave_lobby().await; }
+                return Err("This session is no longer active.".into());
+            };
+            let entry = saved.as_ref().map(|saved| (saved.entry.clone(), saved.owner.clone()));
             let reply = registry.register(updated, catalog)?;
             let next_id = reply["game_id"].as_u64().ok_or("Missing session ID.")?;
             if let Err(error) = registry.remember(next_id, entry).await {
@@ -844,7 +850,7 @@ async fn dispatch_inner(s: &AppState, rooms: &Rooms, action: Action, access: Opt
             let next=seat.session_next(server(beta)?,&next,manifest,access).await?;
             let mut registry = rooms.0.lock().await;
             let entry=registry.live.as_ref().filter(|(active,_)|*active==id)
-                .ok_or("This session is no longer active.")?.1.as_ref().map(|saved| saved.entry.clone());
+                .ok_or("This session is no longer active.")?.1.as_ref().map(|saved| (saved.entry.clone(), saved.owner.clone()));
             let reply=registry.register(next,next_catalog)?;
             let next_id=reply["game_id"].as_u64().ok_or("Missing room ID.")?;
             if let Err(error)=registry.remember(next_id,entry).await {
@@ -1221,7 +1227,7 @@ mod tests {
     async fn only_the_current_seat_can_remove_its_relaunch_credential() {
         let entry = Arc::new(keyring::Entry::new_with_credential(Box::<keyring::mock::MockCredential>::default()));
         entry.set_password("test seat").unwrap();
-        let saved = StoredSeat { entry: entry.clone(), value: "test seat".into() };
+        let saved = StoredSeat { owner: "owner".into(), entry: entry.clone(), value: "test seat".into() };
         let mut registry = Registry { live: Some((12, Some(saved))), ..Default::default() };
         registry.release(11).await;
         assert_eq!(entry.get_password().unwrap(), "test seat");

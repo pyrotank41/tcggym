@@ -1109,17 +1109,23 @@ impl Seat {
         })
     }
 
-    pub async fn status(&self) -> Result<RoomStatus, String> {
-        let status: RoomStatus = call(
+    async fn current_status(&self) -> Result<RoomStatus, String> {
+        call(
             &self.client,
             &self.endpoint,
             Request::Status {
                 key: self.admission.key.clone(),
             },
         )
-        .await?;
+        .await
+    }
+
+    pub async fn status(&self) -> Result<RoomStatus, String> {
+        let status = self.current_status().await?;
         if status.manifest != self.manifest {
-            return Err(BAD.into());
+            return Err(if status.session_id.is_some() {
+                "Session settings changed. Reopen the app to reconnect, or leave the session."
+            } else { BAD }.into());
         }
         Ok(status)
     }
@@ -1414,7 +1420,7 @@ impl Seat {
     }
 }
 
-fn connection(address: &str) -> Result<(reqwest::Client, String), String> {
+fn room_endpoint(address: &str) -> Result<String, String> {
     let endpoint = if address == HOSTED_ADDRESS || address == BETA_ADDRESS {
         format!("{address}{PATH}")
     } else {
@@ -1425,6 +1431,11 @@ fn connection(address: &str) -> Result<(reqwest::Client, String), String> {
             .ok_or("Use the configured room server or 127.0.0.1 and a port number.")?;
         format!("http://{address}{PATH}")
     };
+    Ok(endpoint)
+}
+
+fn connection(address: &str) -> Result<(reqwest::Client, String), String> {
+    let endpoint = room_endpoint(address)?;
     // Workspace builds unify reqwest features with the desktop updater.
     // Its rustls-no-provider feature requires this even for HTTP clients.
     #[cfg(feature = "desktop-tls")]
@@ -1495,7 +1506,7 @@ async fn send<T: serde::de::DeserializeOwned>(
         .body(body)
         .send()
         .await
-        .map_err(|_| OFFLINE)?;
+        .map_err(|e| if e.is_timeout() && matches!(request, Request::Read { .. }) { TROUBLE } else { OFFLINE })?;
     if !response.status().is_success() {
         if matches!(response.status().as_u16(), 403 | 404)
             && let Some(code) = affinity::seat(&request)

@@ -138,3 +138,27 @@ it("only retries delivery of a recorded leave on a timer and network return", as
     vi.unstubAllGlobals();
   }
 });
+
+it("shares one retry across startup and another leave, then stops when empty", async () => {
+  invoke.mockReset();
+  const events = new EventTarget();
+  vi.stubGlobal("window", events);
+  vi.useFakeTimers();
+  try {
+    let attempts = 0;
+    reply = async () => {
+      if ((calls.at(-1)?.[1] as { action: { type: string } }).action.type === "flush_leave" && ++attempts < 3) throw Error("Offline");
+    };
+    const client = new TauriClient();
+    client.flushLeaves();
+    await vi.advanceTimersByTimeAsync(0);
+    await client.leaveLobby(0x100000000);
+    await vi.advanceTimersByTimeAsync(12000);
+    events.dispatchEvent(new Event("online"));
+    expect(attempts).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

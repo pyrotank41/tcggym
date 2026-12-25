@@ -67,9 +67,9 @@ Update the workspace, app and package versions, lockfiles, seat example and [rel
 ```sh
 git switch main
 git pull --ff-only
-node scripts/release.mjs check . v0.3.11
-git tag -a v0.3.11 -m "TCGgym 0.3.11"
-git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.3.11
+node scripts/release.mjs check . v0.3.12
+git tag -a v0.3.12 -m "TCGgym 0.3.12"
+git push https://github.com/pyrotank41/tcggym.git refs/tags/v0.3.12
 ```
 
 Never move a release tag. Check the Actions run and the draft on [Releases](https://github.com/pyrotank41/tcggym/releases). The Mac disk image (`TCGgym-mac-universal.dmg`) and the Mac ZIP contain the same signed, notarized universal app; the disk image is itself signed, notarized and stapled. Windows ships an x64 NSIS installer without Authenticode. Both updater payloads carry version-bound signatures. Tauri verifies the payload signatures in `latest.json`. The release also includes a detached signature for the manifest.

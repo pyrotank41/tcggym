@@ -63,6 +63,8 @@ const OFFLINE: &str =
 pub const MISMATCH: &str = "Check that the game version, format, deck and move match the room.";
 /// The referee has no such room (404).
 pub const NO_ROOM: &str = "Room unavailable or expired.";
+pub const OPEN_SESSION: &str = "You already have an open session. Return to it or leave it first.";
+const CONFLICT: &str = "Room full or position changed. Read the position again.";
 pub const SEAT_REPLACED: &str = "Room access denied or seat replaced.";
 pub const QUEUED: &str = "Online play is busy right now. You're in the queue; we'll keep trying.";
 pub const BUSY: &str = "Online play is busy right now. Try again in a minute.";
@@ -614,7 +616,7 @@ pub struct Timeout {
 }
 
 /// The engine identity each app version sends to online rooms: (app, without resource variants,
-/// with resource variants). 0.2.0 to 0.3.11 play games without resource variants exactly like the
+/// with resource variants). 0.2.0 to 0.3.12 play games without resource variants exactly like the
 /// 0.1.40 referee (same moves, views and record hashes), so they keep its identity, including
 /// recovery. Games with resource variants (beta formats such as Double DON!!) play the same from
 /// 0.2.3 on, so later versions keep the 0.2.3 identity and meet 0.2.3 players and the beta referee.
@@ -641,6 +643,7 @@ const WIRE_ENGINES: &[(&str, &str, &str)] = &[
     ("0.3.9", "0.1.40", "0.2.3"),
     ("0.3.10", "0.1.40", "0.2.3"),
     ("0.3.11", "0.1.40", "0.2.3"),
+    ("0.3.12", "0.1.40", "0.2.3"),
 ];
 
 fn wire_engine(version: &str, resource_variants: bool) -> &str {
@@ -1414,7 +1417,7 @@ impl Seat {
     }
 }
 
-fn connection(address: &str) -> Result<(reqwest::Client, String), String> {
+fn room_endpoint(address: &str) -> Result<String, String> {
     let endpoint = if address == HOSTED_ADDRESS || address == BETA_ADDRESS {
         format!("{address}{PATH}")
     } else {
@@ -1425,6 +1428,11 @@ fn connection(address: &str) -> Result<(reqwest::Client, String), String> {
             .ok_or("Use the configured room server or 127.0.0.1 and a port number.")?;
         format!("http://{address}{PATH}")
     };
+    Ok(endpoint)
+}
+
+fn connection(address: &str) -> Result<(reqwest::Client, String), String> {
+    let endpoint = room_endpoint(address)?;
     // Workspace builds unify reqwest features with the desktop updater.
     // Its rustls-no-provider feature requires this even for HTTP clients.
     #[cfg(feature = "desktop-tls")]
@@ -1495,7 +1503,7 @@ async fn send<T: serde::de::DeserializeOwned>(
         .body(body)
         .send()
         .await
-        .map_err(|_| OFFLINE)?;
+        .map_err(|e| if e.is_timeout() && matches!(request, Request::Read { .. }) { TROUBLE } else { OFFLINE })?;
     if !response.status().is_success() {
         if matches!(response.status().as_u16(), 403 | 404)
             && let Some(code) = affinity::seat(&request)
@@ -1508,11 +1516,11 @@ async fn send<T: serde::de::DeserializeOwned>(
                 "This referee doesn’t support rewind yet."
             }
             400 if session_entry => SESSION_UNSUPPORTED,
-            423 => "You already have an open session. Return to it or leave it first.",
+            423 => OPEN_SESSION,
             401 => "Online play isn't available for this account. Check your account in Settings.",
             403 => SEAT_REPLACED,
             404 => NO_ROOM,
-            409 => "Room full or position changed. Read the position again.",
+            409 => CONFLICT,
             415 => UNSUPPORTED_GAME,
             422 => MISMATCH,
             425 => QUEUED,
@@ -1549,6 +1557,7 @@ mod endpoint_tests {
         for app in [
             "0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.3.0", "0.3.1", "0.3.2", "0.3.3",
             "0.3.4", "0.3.5", "0.3.6", "0.3.7", "0.3.8", "0.3.9", "0.3.10", "0.3.11",
+            "0.3.12",
         ] {
             assert_eq!(wire_engine(app, false), "0.1.40");
         }
@@ -1569,6 +1578,7 @@ mod endpoint_tests {
         assert_eq!(wire_engine("0.3.9", true), "0.2.3");
         assert_eq!(wire_engine("0.3.10", true), "0.2.3");
         assert_eq!(wire_engine("0.3.11", true), "0.2.3");
+        assert_eq!(wire_engine("0.3.12", true), "0.2.3");
         assert_eq!(wire_engine("9.9.9", false), "9.9.9");
         assert_eq!(wire_engine("9.9.9", true), "9.9.9");
     }

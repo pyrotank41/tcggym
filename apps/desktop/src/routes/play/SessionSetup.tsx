@@ -299,7 +299,7 @@ export function StartSession({ pack, program }: { pack: PackInfo; program?: Prog
         preview ? preview.rewind_limit : choice?.setup.rewind_limit, preview ? preview.timer ?? undefined : choice?.setup.timer);
       // A reply arriving after navigation must not take over another screen.
       if (!mounted.current || owner !== account.getState().status?.public_id) {
-        if (!program) await client.leaveLobby?.(admission.game_id).catch(() => {});
+        await client.leaveLobby?.(admission.game_id).catch(() => {});
         await client.closeGame(admission.game_id);
         return false;
       }
@@ -330,6 +330,7 @@ export function StartSession({ pack, program }: { pack: PackInfo; program?: Prog
       <SessionSetupForm pack={pack} program={program} busy={busy} error={queued ? null : error} blocked={!!queued} waiting={!!queued}
         action={program ? "Start" : "Create session"} cancel={() => void nav({ to: "/hub" })} submit={enter}
         join={program ? undefined : (code, deck) => void enter(undefined, code, deck)} />
+      {busy && <Button onClick={() => { mounted.current = false; void nav({ to: "/hub" }); }}>Cancel</Button>}
       {queued && <PlayStatus className="session-capacity">
         <div><strong>Waiting for a game room</strong>
           <small>We’ll try again automatically every 20 seconds.</small>

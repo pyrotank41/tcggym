@@ -36,7 +36,8 @@ export interface EngineClient extends Partial<HubCommands> {
   onlinePrograms?(beta?: boolean): Promise<string[]>;
   previewRoom?(address: string, code: string): Promise<import("./types.ts").RoomPreview>;
   rewindRoom?(id: number, op: import("./types.ts").RewindAction): Promise<void>;
-  restoreRoom?(): Promise<(RoomAdmission & { status: RoomStatus }) | null>;
+  flushLeaves?(): void;
+  restoreRoom?(): Promise<(RoomAdmission & { status: RoomStatus }) | { unavailable: number; error: string } | null>;
   enterRoom?(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat?: boolean, selection?: RoomGame, rewind?: boolean, sessionName?: string, rewindLimit?: number | null, reviewedTimer?: RoomTimer): Promise<RoomAdmission>;
   editSession?(id: number, generation: number, setup: import("./types.ts").SessionSetup, beta: boolean, deck: RoomDeck): Promise<RoomAdmission>;
   newSession?(id: number, deck: RoomDeck, name?: string): Promise<RoomAdmission>;
@@ -46,7 +47,7 @@ export interface EngineClient extends Partial<HubCommands> {
   sessionCatalog?(pack: string, beta: boolean): Promise<RoomManifest[]>;
   stayLobby?(id: number): Promise<RoomStatus>;
   leaveLobby?(id: number): Promise<void>;
-  abandonRoom?(id: number, revision: number): Promise<GameSnapshot>;
+  abandonRoom?(id: number, revision: number): Promise<GameSnapshot | void>;
   sendRoomMessage?(id: number, messageId: number, text: string, name?: string): Promise<void>;
   roomStatus?(id: number): Promise<RoomStatus>;
   roomWait?(id: number): Promise<{ board?: GameSnapshot; lobby?: RoomStatus } | null>;

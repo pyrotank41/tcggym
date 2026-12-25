@@ -1,4 +1,9 @@
-# TCGgym 0.3.11
+# TCGgym 0.3.12
+
+- If your connection drops, or you close your laptop during an online game, TCGgym now reconnects on its own when you're back. You can leave a room or session even while offline. If it ended while you were away, TCGgym tells you and takes you back to Play.
+- On a Mac with **Reduce motion** turned on, the board now fits the window at every size.
+
+## TCGgym 0.3.11
 
 - Dragging works again. Drag a card from your hand to play it, drag to attack or give DON!!, and drag cards into the order you want when you put them on the top or bottom of your deck.
 - See a whole deck on one screen. Click any deck to show every card with its copies stacked, and point at a card to see it large. Turn on **Camera space** to keep a corner free when you record.

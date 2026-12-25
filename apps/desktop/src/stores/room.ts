@@ -8,6 +8,7 @@ export interface Lobby {
   modern?: boolean;
   between?: boolean;
   ended?: boolean;
+  endReason?: string;
   away?: boolean;
   admission: RoomAdmission;
   pack: PackInfo;
@@ -29,6 +30,7 @@ export interface RoomState {
   connecting: boolean;
   restoring: boolean;
   failed: boolean;
+  notice?: string | { unavailable?: number; owner: string; retry: () => void };
   clear(id: number): void;
 }
 

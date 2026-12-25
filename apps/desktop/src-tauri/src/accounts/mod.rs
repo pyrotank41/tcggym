@@ -151,6 +151,10 @@ impl Accounts {
         Ok(self.room_session().await?.map(|(access, _)| access))
     }
 
+    pub(crate) async fn room_owner(&self) -> Option<String> {
+        self.session.lock().await.as_ref().and_then(|session| session.owner.clone())
+    }
+
     pub(crate) async fn room_session(&self) -> Res<Option<(String, Option<String>)>> {
         #[cfg(debug_assertions)]
         if PROJECT.is_none()
@@ -372,7 +376,8 @@ impl Client {
         {
             return Ok(());
         }
-        *session = None;
+        // Keep the owner on a transient failure. The expired bearer still
+        // cannot be used: every caller must complete restore first.
         if let Some(refresh) = self.credential(Entry::get_password).await? {
             self.exchange(
                 session,
@@ -380,6 +385,8 @@ impl Client {
                 json!({"refresh_token":refresh}),
             )
             .await?;
+        } else {
+            *session = None;
         }
         Ok(())
     }
@@ -722,6 +729,20 @@ mod tests {
             Err(keyring::Error::NoEntry)
         ));
         client.sign_out(&mut session).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn temporary_refresh_failure_preserves_the_signed_in_owner() {
+        let mock = MockCredential::default();
+        mock.set_error(keyring::Error::Invalid("mock".into(), "temporary".into()));
+        let client = Client {
+            entry: Arc::new(Entry::new_with_credential(Box::new(mock))),
+            project: Project::new("test", "sb_publishable_test").unwrap(),
+        };
+        let mut expired = session(Profile::default());
+        expired.as_mut().unwrap().owner = Some("current".into());
+        assert!(client.restore(&mut expired).await.is_err());
+        assert_eq!(expired.unwrap().owner.as_deref(), Some("current"));
     }
 
     #[tokio::test]

@@ -15,7 +15,7 @@ export function ProgramWait({ program, reply, busy, cancel, retry, joined }: {
     return () => clearTimeout(timer);
   }, [reply, joined]);
   const unavailable = reply ? reply.state === "declined" && reply.reason === "unavailable" : !joined && delayed;
-  const close = <Button disabled={busy} onClick={cancel}>{unavailable || reply?.state === "declined" ? "Close" : "Cancel"}</Button>;
+  const close = <Button onClick={cancel}>{unavailable || reply?.state === "declined" ? "Close" : "Cancel"}</Button>;
   if (reply && !unavailable) return <>
     {reply.state === "declined" && <PlayStatus state="unavailable">{program.name} declined the invitation</PlayStatus>}
     <ProgramMessage program={program} reply={reply}>{close}</ProgramMessage>

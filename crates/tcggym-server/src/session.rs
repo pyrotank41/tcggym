@@ -259,6 +259,14 @@ impl Seat {
         })
     }
 
+    fn session_connection(&self, address: &str) -> Result<(reqwest::Client, String), String> {
+        if room_endpoint(address)? == self.endpoint {
+            Ok((self.client.clone(), self.endpoint.clone()))
+        } else {
+            connection(address)
+        }
+    }
+
     pub async fn session_read(&self, address: &str) -> Result<SessionView, String> {
         self.session_changes(address, None).await
     }
@@ -269,9 +277,9 @@ impl Seat {
         address: &str,
         known: Option<i32>,
     ) -> Result<SessionView, String> {
-        let (_, endpoint) = connection(address)?;
+        let (client, endpoint) = self.session_connection(address)?;
         call(
-            &self.client,
+            &client,
             &endpoint,
             Request::SessionRead {
                 known,
@@ -287,7 +295,7 @@ impl Seat {
         action: SessionAction,
         access: Option<&str>,
     ) -> Result<(), String> {
-        let (client, endpoint) = connection(address)?;
+        let (client, endpoint) = self.session_connection(address)?;
         with_access(
             &client,
             &endpoint,
@@ -309,7 +317,7 @@ impl Seat {
         manifest: Manifest,
         access: Option<&str>,
     ) -> Result<Self, String> {
-        let (client, endpoint) = connection(address)?;
+        let (client, endpoint) = self.session_connection(address)?;
         let admission: Admission = with_access(
             &client,
             &endpoint,
@@ -357,5 +365,72 @@ impl Seat {
             },
         )
         .await
+    }
+}
+
+/// Local recovery intent. Never sent on the wire.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Departure {
+    Lobby,
+    Game { revision: u64 },
+    Between,
+}
+
+impl Seat {
+    pub fn on_beta(&self) -> bool {
+        self.hosted_channel() == Ok(true)
+    }
+}
+
+/// Seat reads and withdrawals need no account. Only a rematch claim or a
+/// between-games action can require the original player's bearer.
+pub const NEEDS_ACCOUNT: &str = "Sign in to finish leaving the session.";
+
+impl Departure {
+    pub async fn deliver(self, seat: &Seat, access: Option<&str>, main: &str, beta: &str) -> Result<(), String> {
+        let mut claimed;
+        let mut current = seat;
+        let mut phase = self;
+        loop {
+            if !matches!(phase, Self::Between) {
+                let status = match current.status().await {
+                    Err(e) if matches!(e.as_str(), NO_ROOM | SEAT_REPLACED) && current.code() == seat.code() => return Ok(()),
+                    result => result?,
+                };
+                if !status.started {
+                    if !matches!(phase, Self::Lobby) {
+                        return Err(TROUBLE.into());
+                    }
+                    if current.targeted { return current.cancel_invite().await; }
+                    // A conflict is final unless the deal raced LeaveLobby.
+                    return match current.leave_lobby().await {
+                        Err(e) if e == CONFLICT && !current.status().await?.started => Ok(()),
+                        result => result,
+                    };
+                }
+                let board = current.read().await?.ok_or(TROUBLE)?;
+                if let Self::Game { revision } = phase && board.revision < revision {
+                    return Err(TROUBLE.into());
+                }
+                if !board.finished() {
+                    current.abandon(board.revision).await?;
+                    return Ok(());
+                }
+                if status.session_id.is_none() { return Ok(()); }
+            }
+            // Even a read counts as presence between games.
+            let access = access.ok_or(NEEDS_ACCOUNT)?;
+            let view = match current.session_read(main).await {
+                Err(e) if matches!(e.as_str(), NO_ROOM | SEAT_REPLACED) && current.code() == seat.code() => return Ok(()),
+                result => result?,
+            };
+            if view.ending.is_some() { return Ok(()); }
+            let Some(next) = view.next else {
+                return current.session_act(main, SessionAction::Leave, Some(access)).await;
+            };
+            claimed = current.session_next(if view.beta { beta } else { main }, &next, view.setup.manifest, Some(access)).await?;
+            current = &claimed;
+            phase = Self::Game { revision: 0 };
+        }
     }
 }

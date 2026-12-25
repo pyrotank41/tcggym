@@ -12,10 +12,13 @@ use std::{
 use tcggym_engine::{Choice, Game};
 use tcggym_server::{SessionAction, Decision, Deck, Manifest, Position, RoomOptions, Seat, Timer, host::LocalRoom};
 
+mod departure;
+use tcggym_server::Departure;
+
 fn no_rewind() -> Option<u8> { Some(0) }
 
-#[derive(Default)]
-pub struct Rooms(tokio::sync::Mutex<Registry>, tokio::sync::Mutex<()>);
+#[derive(Clone, Default)]
+pub struct Rooms(Arc<tokio::sync::Mutex<Registry>>, Arc<tokio::sync::Mutex<()>>);
 
 impl Rooms {
     pub(crate) async fn in_room(&self) -> bool {
@@ -23,11 +26,21 @@ impl Rooms {
     }
 }
 
+#[derive(Clone)]
+struct StoredSeat {
+    owner: String,
+    entry: Arc<keyring::Entry>,
+    value: String,
+}
+
 #[derive(Default)]
 struct Registry {
     next: u32,
+    previous: Option<u64>,
+    unavailable: Option<(u64, StoredSeat, Arc<Seat>)>,
+    jobs: Vec<Arc<departure::Job>>,
     // One online seat, independent of the selected game and of completed replay handles.
-    live: Option<(u64, Option<Arc<keyring::Entry>>)>,
+    live: Option<(u64, Option<StoredSeat>)>,
     local: HashMap<u64, LocalRoom>,
     active: HashMap<u64, (Arc<Seat>, Arc<RoomCatalog>)>,
     records: HashMap<u64, tcggym_server::RecordReplay>,
@@ -264,10 +277,14 @@ async fn find_room(
 }
 
 impl Registry {
-    fn register(&mut self, seat: Seat, catalog: Arc<RoomCatalog>) -> Res<Value> {
+    fn next_id(&mut self) -> Res<u64> {
         // Outside local u32 game IDs.
         self.next = self.next.checked_add(1).ok_or("No room IDs left.")?;
-        let id = u32::MAX as u64 + u64::from(self.next);
+        Ok(u32::MAX as u64 + u64::from(self.next))
+    }
+
+    fn register(&mut self, seat: Seat, catalog: Arc<RoomCatalog>) -> Res<Value> {
+        let id = self.next_id()?;
         let board =
             crate::hub::decorate(tcggym_app::pack_info(&catalog.game, false), &catalog.files);
         let reply = json!({"game_id":id,"code":seat.code(),"seat":seat.number(),"board":board});
@@ -330,6 +347,7 @@ pub enum Action {
         has_program_seat: bool,
     },
     Restore,
+    FlushLeave,
     Rematch {
         id: u64,
     },
@@ -425,55 +443,70 @@ async fn credential<T: Send + 'static>(
     }
 }
 
-async fn forget(entry: Arc<keyring::Entry>) {
-    let _ = credential(entry, keyring::Entry::delete_credential).await;
-}
-
 impl Registry {
     async fn release(&mut self, id: u64) {
         if self.live.as_ref().is_some_and(|live| live.0 == id) {
-            if let Some((_, Some(entry))) = self.live.take() {
-                forget(entry).await;
+            if let Some((_, Some(saved))) = self.live.take() {
+                departure::forget_if_current(saved.entry, &saved.value).await.ok();
             }
         }
     }
 
-    async fn remember(&mut self, id: u64, entry: Option<Arc<keyring::Entry>>) -> Res<()> {
-        if let Some(slot) = entry.clone() {
+    async fn remember(&mut self, id: u64, entry: Option<(Arc<keyring::Entry>, String)>) -> Res<()> {
+        let saved = if let Some((entry, owner)) = entry {
             let seat = &self.active.get(&id).ok_or("Room closed.")?.0;
-            let saved = serde_json::to_string(&seat.credential()?).map_err(|_| STORE)?;
-            credential(slot, move |e| e.set_password(&saved)).await?.ok_or(STORE)?;
-        }
-        self.live = Some((id, entry));
+            let value = serde_json::to_string(&seat.credential()?).map_err(|_| STORE)?;
+            departure::save(&entry, &value).await?;
+            Some(StoredSeat { entry, owner, value })
+        } else { None };
+        self.unavailable = None;
+        self.previous = self.live.as_ref().map(|live| live.0);
+        self.live = Some((id, saved));
         Ok(())
     }
 }
 
 // Only an authenticated native session can choose the slot. No seat key crosses IPC.
-async fn restore(s: &AppState, rooms: &Rooms, entry: Arc<keyring::Entry>) -> Res<Value> {
-    let Some(saved) = credential(entry.clone(), keyring::Entry::get_password).await? else {
+async fn restore(s: &AppState, rooms: &Rooms, saved: StoredSeat) -> Res<Value> {
+    let Some(seat) = serde_json::from_str(&saved.value).ok().and_then(|v| Seat::from_credential(v).ok()) else {
+        let _guard = rooms.0.lock().await;
+        departure::forget_if_current(saved.entry, &saved.value).await?;
         return Ok(Value::Null);
     };
-    let seat = Seat::from_credential(serde_json::from_str(&saved).map_err(|_| STORE)?)?;
-    let status = match seat.status().await {
-        Ok(status) => status,
-        Err(e) if e == tcggym_server::NO_ROOM || e == tcggym_server::SEAT_REPLACED => {
-            forget(entry).await;
-            return Ok(Value::Null);
+    let check = async {
+        let status = seat.status().await?;
+        if status.started && seat.read().await?.is_some_and(|position| position.finished())
+            && (status.session_id.is_none() || seat.session_read(endpoint()).await?.ending.is_some()) {
+            return Err(tcggym_server::NO_ROOM.to_owned());
         }
-        Err(e) => return Err(e),
+        let pack = status.manifest.pack_id();
+        with_shell(s, |app| app.ensure_pack(pack))?;
+        let catalog = RoomCatalog::load(s, pack, Some(&status.manifest), None).await?;
+        Ok((catalog, status))
     };
-    if status.started && seat.read().await?.is_some_and(|position| position.finished())
-        && (status.session_id.is_none() || seat.session_read(endpoint()).await?.ending.is_some()) {
-        forget(entry).await;
-        return Ok(Value::Null);
-    }
-    let pack = status.manifest.pack_id();
-    with_shell(s, |app| app.ensure_pack(pack))?;
-    let catalog = RoomCatalog::load(s, pack, Some(&status.manifest), None).await?;
-    let mut reply = rooms.0.lock().await.register(seat, catalog)?;
-    reply["status"] = json!(status);
-    Ok(reply)
+    let checked = check.await;
+    let mut registry = rooms.0.lock().await;
+    let (id, seat, error) = match checked {
+        Ok((catalog, status)) => {
+            let mut reply = registry.register(seat, catalog)?;
+            let id = reply["game_id"].as_u64().ok_or("Missing room ID.")?;
+            let entry = Some((saved.entry.clone(), saved.owner.clone()));
+            if let Err(error) = registry.remember(id, entry).await {
+                (id, registry.active.remove(&id).ok_or("Room closed.")?.0, error)
+            } else {
+                reply["status"] = json!(status);
+                return Ok(reply);
+            }
+        }
+        Err(e) if departure::gone(&e) => {
+            departure::forget_if_current(saved.entry, &saved.value).await?;
+            return Err(e);
+        }
+        Err(e) => (registry.next_id()?, Arc::new(seat), e),
+    };
+    // Keep the original seat for Leave even if its catalog or store failed.
+    registry.unavailable = Some((id, saved, seat));
+    Ok(json!({ "unavailable": id, "error": error }))
 }
 
 #[tauri::command]
@@ -483,6 +516,14 @@ pub async fn online_room(
     accounts: tauri::State<'_, crate::accounts::Accounts>,
     action: Action,
 ) -> Res<Value> {
+    // An explicit departure needs neither a token refresh nor a network lock.
+    if matches!(action, Action::SessionAct { change: SessionAction::Leave, .. }) {
+        return dispatch(&s, &rooms, action, None).await;
+    }
+    if matches!(action, Action::FlushLeave) {
+        departure::flush(&rooms, &accounts).await?;
+        return Ok(Value::Null);
+    }
     if let Action::OpenFinished { id, final_only } = action {
         let seat = {
             let registry = rooms.0.lock().await;
@@ -508,7 +549,7 @@ pub async fn online_room(
         Action::NewSession { .. } | Action::ProgramDecks { .. } | Action::SessionCatalog { .. } | Action::EditSession { .. } | Action::SessionAct { .. } | Action::SessionNext { .. }
         | Action::Message { .. }
         | Action::Programs { .. }
-        | Action::Restore
+        | Action::Restore | Action::FlushLeave
         | Action::PreviewRoom { .. }
         | Action::Enter { .. }
         | Action::History { .. }
@@ -542,14 +583,25 @@ pub async fn online_room(
         }
         let entry = if hosted() {
             let owner = session.as_ref().and_then(|s| s.1.as_deref()).ok_or(crate::accounts::REQUIRED)?;
-            Some(Arc::new(keyring::Entry::new("org.tcggym.desktop.room", owner).map_err(|_| STORE)?))
-        } else {
-            None
-        };
-        let reply = if matches!(action, Action::Restore) {
-            restore(&s, &rooms, entry.clone().ok_or(STORE)?).await?
-        } else {
-            dispatch(&s, &rooms, action, access).await?
+            let slot = Arc::new(keyring::Entry::new("org.tcggym.desktop.room", owner).map_err(|_| STORE)?);
+            Some((slot, owner.to_owned()))
+        } else { None };
+        if let Some((slot, owner)) = &entry {
+            let saved = departure::load(&rooms, slot.clone(), owner, |raw| {
+                Ok(Arc::new(Seat::from_credential(serde_json::from_str(raw).map_err(|_| STORE)?)?))
+            }).await?;
+            departure::before_admission(&rooms, owner, access).await;
+            if matches!(action, Action::Restore) {
+                let Some(value) = saved else { return Ok(Value::Null) };
+                return restore(&s, &rooms, StoredSeat { entry: slot.clone(), owner: owner.clone(), value }).await;
+            }
+        }
+        let reply = match dispatch(&s, &rooms, action, access).await {
+            Err(e) if e == tcggym_server::OPEN_SESSION && let Some((_, owner)) = &entry
+                && departure::pending(&rooms, owner).await => {
+                return Err("Still leaving your last room. Try again in a moment.".into());
+            }
+            result => result?,
         };
         if let Some(id) = reply["game_id"].as_u64() {
             let mut registry = rooms.0.lock().await;
@@ -557,7 +609,8 @@ pub async fn online_room(
                 let removed = registry.active.remove(&id);
                 drop(registry);
                 if let Some((seat, _)) = removed {
-                    let _ = seat.cancel_invite().await;
+                    let main = endpoint();
+                    let _ = Departure::Lobby.deliver(&seat, access, main, beta_server(main).unwrap_or(main)).await;
                 }
                 return Err(error);
             }
@@ -650,7 +703,17 @@ async fn fetch_download(code: &str, beta: Option<bool>, access: &str) -> Res<Vec
     }
 }
 
+async fn current_seat(rooms: &Rooms, id: u64) -> Res<(Arc<Seat>, Arc<RoomCatalog>)> {
+    let registry = rooms.0.lock().await;
+    if registry.live.as_ref().is_none_or(|live| live.0 != id) {
+        return Err("This session is no longer active.".into());
+    }
+    registry.active.get(&id).cloned().ok_or_else(|| "Session closed.".into())
+}
+
 async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&str>) -> Res<Value> {
+    // The seat client bounds each request independently (5 s, or 20 s
+    // for a sleeping beta server). A position and its clock can need both.
     use Action::*;
     match action {
         Programs { beta, online_only } => {
@@ -718,13 +781,10 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
     if let SessionCatalog { pack, beta } = action {
         return Ok(json!(Seat::session_catalog(server(beta)?, &pack, access).await?));
     }
-    let mut registry = rooms.0.lock().await;
-    let lookup = |id| {
-        registry
-            .active
-            .get(&id)
-            .map(|(seat, _)| seat)
-            .ok_or("Room closed.")
+    // Clone the authenticated handle, then release the registry before I/O.
+    // Closing or leaving a seat must not queue behind a dead socket.
+    let lookup = |id| async move {
+        rooms.0.lock().await.active.get(&id).cloned().ok_or("Room closed.")
     };
     let polled = matches!(action, Read { .. });
     let (id, position, pushed) = match action {
@@ -734,6 +794,7 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             })?;
             let game = Arc::new(Game::load(&files).map_err(|e| e.to_string())?);
             let (listener, seat) = LocalRoom::open_with_rewind(files.clone(), deck, rewind_limit).await?;
+            let mut registry = rooms.0.lock().await;
             let mut reply = registry.register(seat, Arc::new(RoomCatalog { game, files }))?;
             let id = reply["game_id"].as_u64().ok_or("Missing room ID.")?;
             reply["address"] = json!(listener.address());
@@ -741,25 +802,28 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             return Ok(reply);
         }
         NewSession { id, deck, name } => {
-            let (old,catalog)=registry.active.get(&id).ok_or("Session closed.")?;
+            let (old,catalog)=lookup(id).await?;
             let summary=old.session_read(endpoint()).await?;
             if summary.ending.is_none() {return Err(OCCUPIED.into())}
-            let catalog=catalog.clone();
+            let program_deck = if summary.program_id.is_some() {
+                old.status().await.ok().and_then(|s| s.program_deck)
+            } else { None };
             let seat=Seat::enter_session_with(server(summary.beta)?,&catalog.game,deck,None,name,access,
-                summary.setup.rewind,summary.setup.rewind_limit,Some(summary.setup.timer),summary.program_id,old.status().await?.program_deck).await?;
-            return registry.register(seat,catalog);
+                summary.setup.rewind,summary.setup.rewind_limit,Some(summary.setup.timer),summary.program_id,program_deck).await?;
+            return rooms.0.lock().await.register(seat,catalog);
         }
         SessionRead { id, beta, known } => {
-            let seat=lookup(id)?;
+            let seat=lookup(id).await?.0;
             let view=match seat.session_changes(server(beta)?,known).await {
                 Err(_) if beta=>seat.session_changes(endpoint(),known).await?,
                 result=>result?,
             };
-            if view.ending.is_some() { registry.release(id).await; }
+            if view.ending.is_some() { rooms.0.lock().await.release(id).await; }
             return Ok(json!(view));
         }
+        SessionAct { id, change: SessionAction::Leave, .. } => return departure::queue(rooms, id, Departure::Between).await,
         SessionAct { id, change, beta, manifest } => {
-            let (seat, current)=registry.active.get(&id).ok_or("Session closed.")?;
+            let (seat, current)=lookup(id).await?;
             let pack=&current.game.manifest.pack_id;
             let pin=match &change {
                 SessionAction::Offer { setup, .. } => Some(&setup.manifest),
@@ -772,38 +836,45 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
                 let game=RoomCatalog::load(s,pack,Some(pin),None).await?;
                 if tcggym_server::beta_format(&game.game)!=beta {return Err("Check the selected format.".into())}
             }
-            seat.session_act(server(beta)?,change.clone(),access).await?;
-            if matches!(change, SessionAction::Leave) {registry.release(id).await;}
+            seat.session_act(server(beta)?,change,access).await?;
             return Ok(Value::Null);
         }
         EditSession {id, generation, setup, beta, deck} => {
-            let entry = registry.live.as_ref().filter(|(active,_)| *active == id)
-                .ok_or("This session is no longer active.")?.1.clone();
-            let (seat, current) = registry.active.get(&id).ok_or("Session closed.")?;
+            let (seat, current) = current_seat(rooms, id).await?;
             let catalog = RoomCatalog::load(s, &current.game.manifest.pack_id, Some(&setup.manifest), None).await?;
             if tcggym_server::beta_format(&catalog.game) != beta { return Err("Check the selected format.".into()); }
             let updated = seat.edit_session(server(beta)?, generation, setup, deck, access).await?;
             let moved = updated.code() != seat.code();
+            let mut registry = rooms.0.lock().await;
+            let Some((_, saved)) = registry.live.as_ref().filter(|(active,_)| *active == id) else {
+                drop(registry);
+                if moved { let _ = updated.leave_lobby().await; }
+                return Err("This session is no longer active.".into());
+            };
+            let entry = saved.as_ref().map(|saved| (saved.entry.clone(), saved.owner.clone()));
             let reply = registry.register(updated, catalog)?;
             let next_id = reply["game_id"].as_u64().ok_or("Missing session ID.")?;
             if let Err(error) = registry.remember(next_id, entry).await {
                 if let Some((new_seat, _)) = registry.active.remove(&next_id) {
+                    drop(registry);
                     if moved { let _ = new_seat.leave_lobby().await; }
                 }
                 return Err(error);
             }
             if let Some((old, _)) = registry.active.remove(&id) {
+                drop(registry);
                 if moved { let _ = old.leave_lobby().await; }
             }
             return Ok(reply);
         }
         SessionNext {id, next, beta, manifest} => {
-            let entry=registry.live.as_ref().filter(|(active,_)|*active==id)
-                .ok_or("This session is no longer active.")?.1.clone();
-            let (seat, current)=registry.active.get(&id).ok_or("Session closed.")?;
+            let (seat, current)=current_seat(rooms, id).await?;
             let next_catalog=RoomCatalog::load(s,&current.game.manifest.pack_id,Some(&manifest),None).await?;
             if tcggym_server::beta_format(&next_catalog.game)!=beta {return Err("Check the game version.".into())}
             let next=seat.session_next(server(beta)?,&next,manifest,access).await?;
+            let mut registry = rooms.0.lock().await;
+            let entry=registry.live.as_ref().filter(|(active,_)|*active==id)
+                .ok_or("This session is no longer active.")?.1.as_ref().map(|saved| (saved.entry.clone(), saved.owner.clone()));
             let reply=registry.register(next,next_catalog)?;
             let next_id=reply["game_id"].as_u64().ok_or("Missing room ID.")?;
             if let Err(error)=registry.remember(next_id,entry).await {
@@ -812,27 +883,24 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             }
             return Ok(reply);
         }
-        StayLobby {id} => return Ok(json!(lookup(id)?.stay_lobby().await?)),
-        LeaveLobby {id} => {
-            lookup(id)?.leave_lobby().await?;
-            return Ok(Value::Null);
-        }
-        ProgramDecks {..} | SessionCatalog {..} | PreviewRoom {..} | Restore | Programs { .. } | Enter { .. } | History { .. } | Download { .. } | OpenFinished { .. } => {
+        StayLobby {id} => return Ok(json!(lookup(id).await?.0.stay_lobby().await?)),
+        LeaveLobby {id} => return departure::queue(rooms, id, Departure::Lobby).await,
+        Abandon {id, revision} => return departure::queue(rooms, id, Departure::Game { revision }).await,
+        ProgramDecks {..} | SessionCatalog {..} | PreviewRoom {..} | Restore | FlushLeave | Programs { .. } | Enter { .. } | History { .. } | Download { .. } | OpenFinished { .. } => {
             return Err("This room request was already handled.".into())
         }
         Rematch { id } => {
-            let (seat, catalog) = registry.active.get(&id).ok_or("Room closed.")?;
-            let catalog = catalog.clone();
+            let (seat, catalog) = lookup(id).await?;
             let seat = seat.rematch(access).await?;
-            return registry.register(seat, catalog);
+            return rooms.0.lock().await.register(seat, catalog);
         }
         Message { id, message_id, text, name } => {
-            if registry.local.contains_key(&id) {
+            if rooms.0.lock().await.local.contains_key(&id) {
                 return Err("Chat is only available in online games.".into());
             }
             let message = tcggym_server::RoomMessage { id: message_id, text, name, action: None };
-            lookup(id)?.show_message(access.ok_or("Sign in to send a message.")?, message).await?;
-            if let Some(last) = registry.clocks.get_mut(&id) {
+            lookup(id).await?.0.show_message(access.ok_or("Sign in to send a message.")?, message).await?;
+            if let Some(last) = rooms.0.lock().await.clocks.get_mut(&id) {
                 last.at -= CLOCK_REFRESH;
             }
             return Ok(Value::Null);
@@ -842,23 +910,25 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             generation,
             program,
         } => {
-            if access.is_none() && !registry.local.contains_key(&id) {
+            if access.is_none() && !rooms.0.lock().await.local.contains_key(&id) {
                 return Err("Sign in before choosing a program.".into());
             }
             return Ok(json!(
-                lookup(id)?
+                lookup(id).await?.0
                     .ready_with_program(generation, program, access)
                     .await?
             ));
         }
         OpenRecord { id } => {
-            if access.is_none() && !registry.local.contains_key(&id) {
+            if access.is_none() && !rooms.0.lock().await.local.contains_key(&id) {
                 return Ok(Value::Null);
             };
-            let (seat, catalog) = registry.active.get(&id).ok_or("Room closed.")?;
+            let (seat, catalog) = lookup(id).await?;
             let record = seat.post_game_record(access).await?;
             let replay = record.rebuild(&catalog.files)?;
             let steps = replay.steps();
+            let mut registry = rooms.0.lock().await;
+            if !registry.active.contains_key(&id) { return Err("Room closed.".into()); }
             registry.records.insert(id, replay);
             return Ok(json!(steps));
         }
@@ -866,6 +936,7 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             if seat > 1 {
                 return Err("Unknown seat.".into());
             }
+            let registry = rooms.0.lock().await;
             let replay = registry.records.get(&id).ok_or("No post-game record.")?;
             let (observation, reveals) = replay.frame(step, seat)?;
             let history = replay.match_logs.as_ref().map(|logs| logs[seat].as_slice());
@@ -878,14 +949,14 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             return Ok(frame);
         }
         RewindRoom { id, op } => {
-            let reply = lookup(id)?.rewind(op, access).await;
-            if let Some(last) = registry.clocks.get_mut(&id) { last.at -= CLOCK_REFRESH; }
+            let reply = lookup(id).await?.0.rewind(op, access).await;
+            if let Some(last) = rooms.0.lock().await.clocks.get_mut(&id) { last.at -= CLOCK_REFRESH; }
             reply?;
             return Ok(Value::Null);
         }
         Wait { .. } => unreachable!("handled before locking the registry"),
-        Status { id } => return Ok(json!(lookup(id)?.status().await?)),
-        Ready { id, generation } => return Ok(json!(lookup(id)?.ready(generation).await?)),
+        Status { id } => return Ok(json!(lookup(id).await?.0.status().await?)),
+        Ready { id, generation } => return Ok(json!(lookup(id).await?.0.ready(generation).await?)),
         Configure {
             id,
             generation,
@@ -893,10 +964,11 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             timer,
         } => {
             return Ok(json!(
-                lookup(id)?.configure_deck(generation, deck, timer).await?
+                lookup(id).await?.0.configure_deck(generation, deck, timer).await?
             ));
         }
         Close { id } => {
+            let mut registry = rooms.0.lock().await;
             registry.release(id).await;
             registry.records.remove(&id);
             registry.clocks.remove(&id);
@@ -909,21 +981,21 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
             }
             return Ok(Value::Null);
         }
-        Read { id } => match lookup(id)?.read().await? {
+        Read { id } => match lookup(id).await?.0.read().await? {
             None => return Ok(Value::Null),
             Some(pos) => (id, pos, None),
         },
-        Choose { id, revision, .. } | Concede { id, revision } | Abandon { id, revision } => {
+        Choose { id, revision, .. } | Concede { id, revision } => {
             let decision = match action {
                 Choose { choice, .. } => Decision::Choose(choice),
-                Concede { .. } => Decision::Concede,
-                _ => Decision::Abandon,
+                _ => Decision::Concede,
             };
-            let (pos, status) = lookup(id)?.play_live(revision, decision).await?;
+            let (pos, status) = lookup(id).await?.0.play_live(revision, decision).await?;
             (id, pos, status)
         }
         Frame { id, step } => {
-            let pos = lookup(id)?.frame(step).await?;
+            let pos = lookup(id).await?.0.frame(step).await?;
+            let registry = rooms.0.lock().await;
             let checkpoint = registry.clocks.get(&id);
             let (log, messages) = timeline(
                 checkpoint.and_then(|c| c.match_log.as_deref()), &pos.reveals,
@@ -938,11 +1010,19 @@ async fn dispatch(s: &AppState, rooms: &Rooms, action: Action, access: Option<&s
     let revision = position.revision;
     // A move may already have its own clock and log. A missed fallback
     // poll must never turn a confirmed move into a retry.
-    let recent = registry.clocks.get(&id).is_some_and(|c| {
+    let recent = rooms.0.lock().await.clocks.get(&id).is_some_and(|c| {
         polled && c.revision == revision && c.at.elapsed() < if c.rewind { Duration::from_millis(650) } else { CLOCK_REFRESH }
     });
-    let status = if pushed.is_some() || recent { pushed } else { lookup(id)?.status().await.ok() };
-    render_position(&mut registry, id, position, status).await
+    let status = if pushed.is_some() || recent { pushed } else {
+        match lookup(id).await?.0.status().await {
+            Err(e) if polled && departure::gone(&e) => return Err(e),
+            result => result.ok(),
+        }
+    };
+    let mut registry = rooms.0.lock().await;
+    if !registry.active.contains_key(&id) { return Err("Room closed.".into()); }
+    let stale = registry.clocks.get(&id).is_some_and(|c| c.revision > revision);
+    render_position(&mut registry, id, position, if stale { None } else { status }).await
 }
 
 // Live frames and recovery reads go through one visibility and rendering path.
@@ -1171,7 +1251,8 @@ mod tests {
     async fn only_the_current_seat_can_remove_its_relaunch_credential() {
         let entry = Arc::new(keyring::Entry::new_with_credential(Box::<keyring::mock::MockCredential>::default()));
         entry.set_password("test seat").unwrap();
-        let mut registry = Registry { live: Some((12, Some(entry.clone()))), ..Default::default() };
+        let saved = StoredSeat { owner: "owner".into(), entry: entry.clone(), value: "test seat".into() };
+        let mut registry = Registry { live: Some((12, Some(saved))), ..Default::default() };
         registry.release(11).await;
         assert_eq!(entry.get_password().unwrap(), "test seat");
         registry.release(12).await;
@@ -1905,3 +1986,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+mod recovery_tests;

@@ -148,6 +148,9 @@
 .play-opponent > .gym-panel:has(.room-options) > h2 { display: none; }
 /* The invitation and the paired waiting state share the same room. */
 .friend-room { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; font-size: 14px; }
+.seat-ended { display: grid; justify-items: center; gap: 12px; max-width: 420px; margin: 0 auto; padding: 18vh 16px 0; text-align: center; }
+.seat-ended h2 { margin: 0; font: 700 28px/1.25 var(--display); }
+.seat-ended p { margin: 0 0 8px; color: var(--muted); }
 .friend-room .play-flow-head { gap: 16px; }
 .friend-room .play-flow-head h2 { font-size: 28px; }
 .friend-room .gym-sub, .friend-foot, .friend-header { font-size: 13px; color: var(--muted); }

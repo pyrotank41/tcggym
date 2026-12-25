@@ -17,6 +17,30 @@ function room<T>(type: string, fields: Record<string, unknown>) {
   return call<T>("online_room", { action: { type, ...fields } });
 }
 
+// One retry timer covers all departures, including those recovered at startup.
+// Only native code knows which accounts and seats are waiting.
+let cancelRetry: (() => void) | undefined;
+async function flushLeaves() {
+  cancelRetry?.();
+  try { await room<void>("flush_leave", {}); }
+  catch {
+    if (cancelRetry) return;
+    const retry = () => void flushLeaves();
+    const timer = setTimeout(retry, 4000);
+    window.addEventListener("online", retry);
+    cancelRetry = () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", retry);
+      cancelRetry = undefined;
+    };
+  }
+}
+
+async function leave(type: string, fields: Record<string, unknown>) {
+  await room<void>(type, fields);
+  void flushLeaves();
+}
+
 /** The native backend: Tauri commands that call the Rust engine in-process. */
 export class TauriClient implements EngineClient {
   loadPack(source: PackSource) {
@@ -62,7 +86,8 @@ export class TauriClient implements EngineClient {
   onlinePrograms(beta = false) { return room<string[]>("programs", { beta, online_only: true }); }
   previewRoom(address: string, code: string) { return room<RoomPreview>("preview_room", { address, code }); }
   rewindRoom(id: number, op: RewindAction) { return room<void>("rewind_room", { id, op }); }
-  restoreRoom() { return room<(RoomAdmission & { status: RoomStatus }) | null>("restore", {}); }
+  flushLeaves() { void flushLeaves(); }
+  restoreRoom() { return room<(RoomAdmission & { status: RoomStatus }) | { unavailable: number; error: string } | null>("restore", {}); }
   enterRoom(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat = false, selection?: RoomGame, rewind = false, sessionName?: string, rewindLimit?: number | null, reviewedTimer?: RoomTimer) {
     return room<RoomAdmission>("enter", { address, pack, deck, code: code ?? null, has_program_seat: hasProgramSeat, ...(rewind && { rewind, rewind_limit: rewindLimit }), ...(reviewedTimer && { reviewed_timer: reviewedTimer }), ...(selection && { selection }), ...(sessionName !== undefined && { session_name: sessionName }) });
   }
@@ -72,6 +97,7 @@ export class TauriClient implements EngineClient {
   newSession(id: number, deck: RoomDeck, name?: string) { return room<RoomAdmission>("new_session", { id, deck, name }); }
   sessionRead(id: number, beta: boolean, known?: number) { return room<SessionView>("session_read", { id, beta, known }); }
   sessionAct(id: number, change: SessionAction, beta: boolean, manifest?: RoomManifest) {
+    if (change.kind === "leave") return leave("session_act", { id, change, beta });
     return room<void>("session_act", { id, change, beta, manifest });
   }
   sessionNext(id: number, next: string, beta: boolean, manifest: RoomManifest) {
@@ -79,8 +105,8 @@ export class TauriClient implements EngineClient {
   }
   sessionCatalog(pack: string, beta: boolean) { return room<RoomManifest[]>("session_catalog", { pack, beta }); }
   stayLobby(id: number) { return room<RoomStatus>("stay_lobby", { id }); }
-  leaveLobby(id: number) { return room<void>("leave_lobby", { id }); }
-  abandonRoom(id: number, revision: number) { return room<GameSnapshot>("abandon", { id, revision }); }
+  leaveLobby(id: number) { return leave("leave_lobby", { id }); }
+  abandonRoom(id: number, revision: number) { return leave("abandon", { id, revision }); }
   sendRoomMessage(id: number, messageId: number, text: string, name?: string) {
     return room<void>("message", { id, message_id: messageId, text, name });
   }

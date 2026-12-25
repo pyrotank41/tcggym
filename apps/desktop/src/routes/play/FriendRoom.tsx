@@ -3,7 +3,8 @@ import { useState, type ReactNode } from "react";
 import type { PackInfo, RoomAdmission, RoomStatus, RoomTimer } from "@tcggym/engine-client";
 import { useAccount } from "../../app/context.tsx";
 import { DeckMark } from "../../components/LeaderMark.tsx";
-import { Button, ErrorNote } from "../../components/Ui.tsx";
+import { Button } from "../../components/Ui.tsx";
+import { SeatProblem } from "../../components/Connection.tsx";
 import { copyText } from "../../lib/clipboard.ts";
 import { SessionScore } from "./SessionScore.tsx";
 import { PlayStatus } from "./PlayStatus.tsx";
@@ -72,7 +73,7 @@ export function FriendRoom({ room, status, invitation, formatName, deckName, pac
     <header className="play-flow-head">
       <h2>Play a friend</h2>
       <nav className="gym-sub" aria-label="Steps"><span aria-current="step">{status?.session_id ? "In a session" : "In a room"}</span></nav>
-      <button className="friend-leave" type="button" disabled={busy || (started && !error)} onClick={leave}>{status?.session_id ? "Leave session" : "Leave room"}</button>
+      <button className="friend-leave" type="button" onClick={leave}>{status?.session_id ? "Leave session" : "Leave room"}</button>
     </header>
     <div className="gym-panel friend-summary">
       <div className="friend-header">
@@ -101,8 +102,7 @@ export function FriendRoom({ room, status, invitation, formatName, deckName, pac
         <div><span className="gym-sub">Your deck</span><strong>{deckName}</strong></div>
         <Button disabled={!status || busy || !!error || started || !!mismatch} onClick={edit}>Change deck</Button>
       </div>}
-      <ErrorNote message={error} />
-      {error && <Button onClick={reconnect}>Reconnect to match</Button>}
+      <SeatProblem message={error} retry={reconnect} />
     </div>
     <section className="gym-panel friend-history">
       <h3>{status?.session_id ? "Games in this session" : "Games in this room"}</h3>

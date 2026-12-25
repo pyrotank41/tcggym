@@ -37,7 +37,7 @@ export interface EngineClient extends Partial<HubCommands> {
   previewRoom?(address: string, code: string): Promise<import("./types.ts").RoomPreview>;
   rewindRoom?(id: number, op: import("./types.ts").RewindAction): Promise<void>;
   flushLeaves?(): void;
-  restoreRoom?(): Promise<(RoomAdmission & { status: RoomStatus }) | null>;
+  restoreRoom?(): Promise<(RoomAdmission & { status: RoomStatus }) | { unavailable: number; error: string } | null>;
   enterRoom?(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat?: boolean, selection?: RoomGame, rewind?: boolean, sessionName?: string, rewindLimit?: number | null, reviewedTimer?: RoomTimer): Promise<RoomAdmission>;
   editSession?(id: number, generation: number, setup: import("./types.ts").SessionSetup, beta: boolean, deck: RoomDeck): Promise<RoomAdmission>;
   newSession?(id: number, deck: RoomDeck, name?: string): Promise<RoomAdmission>;

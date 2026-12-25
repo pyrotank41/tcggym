@@ -37,8 +37,7 @@ async function flushLeaves() {
 }
 
 async function leave(type: string, fields: Record<string, unknown>) {
-  const result = await room<{ overflow: boolean } | null>(type, fields);
-  if (result?.overflow) window.dispatchEvent(new Event("room-leave-overflow"));
+  await room<void>(type, fields);
   void flushLeaves();
 }
 
@@ -88,7 +87,7 @@ export class TauriClient implements EngineClient {
   previewRoom(address: string, code: string) { return room<RoomPreview>("preview_room", { address, code }); }
   rewindRoom(id: number, op: RewindAction) { return room<void>("rewind_room", { id, op }); }
   flushLeaves() { void flushLeaves(); }
-  restoreRoom() { return room<(RoomAdmission & { status: RoomStatus }) | null>("restore", {}); }
+  restoreRoom() { return room<(RoomAdmission & { status: RoomStatus }) | { unavailable: number; error: string } | null>("restore", {}); }
   enterRoom(address: string, pack: string, deck: RoomDeck, code?: string, hasProgramSeat = false, selection?: RoomGame, rewind = false, sessionName?: string, rewindLimit?: number | null, reviewedTimer?: RoomTimer) {
     return room<RoomAdmission>("enter", { address, pack, deck, code: code ?? null, has_program_seat: hasProgramSeat, ...(rewind && { rewind, rewind_limit: rewindLimit }), ...(reviewedTimer && { reviewed_timer: reviewedTimer }), ...(selection && { selection }), ...(sessionName !== undefined && { session_name: sessionName }) });
   }

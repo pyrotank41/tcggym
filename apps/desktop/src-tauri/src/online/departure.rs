@@ -1,12 +1,8 @@
-//! The live seat and its account's pending departures change in one credential
-//! write. Requests run outside the registry lock, even during admission.
+//! Keep the live seat and the latest departure in one account credential.
+//! Older departures continue in memory. Network I/O never holds the registry.
 use super::*;
 use serde::Serialize;
 use tcggym_server::{NO_ROOM, SEAT_REPLACED};
-
-// Even repeated admissions while another server is unreachable must fit
-// in a small credential. Report overflow to the player instead of hiding it.
-const MAX_PENDING: usize = 4;
 
 pub(super) fn gone(error: &str) -> bool {
     matches!(error, NO_ROOM | SEAT_REPLACED)
@@ -19,9 +15,10 @@ struct Pending {
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Slot {
     current: Option<String>,
-    pending: Vec<Pending>,
+    pending: Option<Pending>,
 }
 
 impl Slot {
@@ -32,28 +29,16 @@ impl Slot {
         }).await? else {
             return Ok(Self::default());
         };
-        // Also read the original single departure and plain live credential.
-        if let Ok(marker) = serde_json::from_str::<Pending>(&raw) {
-            return Ok(Self { current: None, pending: vec![marker] });
-        }
-        Ok(serde_json::from_str(&raw).unwrap_or_else(|_| Self {
-            current: Some(raw),
-            pending: Vec::new(),
-        }))
+        // 0.3.11 stored the live credential directly.
+        Ok(serde_json::from_str(&raw).unwrap_or(Self { current: Some(raw), pending: None }))
     }
 
-    fn mark(&mut self, value: &str, leaving: Departure) -> bool {
-        self.current = None;
-        let overflow = self.pending.len() >= MAX_PENDING;
-        if overflow {
-            self.pending.drain(..=self.pending.len() - MAX_PENDING);
-        }
-        self.pending.push(Pending { leaving, credential: value.into() });
-        overflow
+    fn mark(&mut self, leaving: Departure) {
+        self.pending = self.current.take().map(|credential| Pending { credential, leaving });
     }
 
     async fn write(&self, entry: &Arc<keyring::Entry>) -> Res<()> {
-        let raw = if self.pending.is_empty() {
+        let raw = if self.pending.is_none() {
             let Some(current) = &self.current else {
                 credential(entry.clone(), keyring::Entry::delete_credential).await?;
                 return Ok(());
@@ -82,98 +67,131 @@ pub(super) async fn forget_if_current(entry: Arc<keyring::Entry>, saved: &str) -
     Ok(())
 }
 
+impl StoredSeat {
+    pub(super) async fn mark(&self, leaving: Departure) -> Res<()> {
+        let mut slot = Slot::read(&self.entry).await?;
+        if slot.current.as_ref() == Some(&self.value) {
+            slot.mark(leaving);
+            slot.write(&self.entry).await?;
+        }
+        Ok(())
+    }
+
+    async fn clear(&self) -> Res<()> {
+        let mut slot = Slot::read(&self.entry).await?;
+        if slot.pending.as_ref().is_some_and(|p| p.credential == self.value) {
+            slot.pending = None;
+        } else if slot.current.as_ref() == Some(&self.value) {
+            slot.current = None;
+        } else {
+            return Ok(());
+        }
+        slot.write(&self.entry).await
+    }
+}
+
 pub(super) struct Job {
-    saved: StoredSeat,
+    saved: Option<StoredSeat>,
     seat: Arc<Seat>,
     leaving: Departure,
-    running: tokio::sync::Mutex<()>,
+    running: tokio::sync::Mutex<Progress>,
+}
+
+#[derive(Default)]
+struct Progress {
+    delivered: bool,
+    store_retry: Option<Instant>,
+}
+
+impl Progress {
+    fn store_failed(&mut self) {
+        self.store_retry = Some(Instant::now() + Duration::from_secs(60));
+    }
 }
 
 impl Job {
-    fn new(saved: StoredSeat, seat: Arc<Seat>, leaving: Departure) -> Arc<Self> {
-        Arc::new(Self { saved, seat, leaving, running: Default::default() })
+    fn new(saved: Option<StoredSeat>, seat: Arc<Seat>, leaving: Departure) -> Self {
+        Self { saved, seat, leaving, running: Default::default() }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn retry_store_now(&self) {
+        self.running.lock().await.store_retry = Some(Instant::now());
+    }
+
+    fn owner(&self) -> Option<&str> {
+        self.saved.as_ref().map(|s| s.owner.as_str())
     }
 
     fn matches(&self, owner: &str, value: &str) -> bool {
-        self.saved.owner == owner && self.saved.value == value
+        self.saved.as_ref().is_some_and(|s| s.owner == owner && s.value == value)
     }
 
-    async fn run(&self, rooms: &Rooms, access: Option<&str>) -> Res<()> {
-        let _guard = self.running.lock().await;
-        if !rooms.0.lock().await.jobs.iter().any(|j| std::ptr::eq(j.as_ref(), self)) {
+    async fn run(self: &Arc<Self>, rooms: &Rooms, access: Option<&str>) -> Res<()> {
+        let mut progress = self.running.lock().await;
+        {
+            let registry = rooms.0.lock().await;
+            if !registry.jobs.iter().any(|j| Arc::ptr_eq(j, self)) { return Ok(()); }
+            if !progress.delivered && progress.store_retry.is_some_and(|at| Instant::now() >= at)
+                && let Some(saved) = &self.saved {
+                progress.store_retry = None;
+                if saved.mark(self.leaving).await.is_err() { progress.store_failed(); }
+            }
+        }
+        if !progress.delivered {
+            let main = endpoint();
+            let beta = beta_server(main).unwrap_or(main);
+            let limit = if self.seat.on_beta() || access.is_some() { 40 } else { 15 };
+            tokio::time::timeout(Duration::from_secs(limit), self.leaving.deliver(&self.seat, access, main, beta))
+                .await.map_err(|_| tcggym_server::TROUBLE)??;
+            progress.delivered = true;
+        }
+        if progress.store_retry.is_some_and(|at| Instant::now() < at) { return Ok(()); }
+        let mut registry = rooms.0.lock().await;
+        if let Some(saved) = &self.saved && saved.clear().await.is_err() {
+            progress.store_failed();
             return Ok(());
         }
-        deliver(&self.seat, self.leaving, access).await?;
-        let mut registry = rooms.0.lock().await;
-        let mut slot = Slot::read(&self.saved.entry).await?;
-        // A locked store may still contain the old live credential. Never
-        // remove a seat admitted while this request was on the network.
-        if slot.current.as_ref() == Some(&self.saved.value) {
-            slot.current = None;
-        }
-        slot.pending.retain(|p| p.credential != self.saved.value);
-        slot.write(&self.saved.entry).await?;
-        registry.jobs.retain(|j| !std::ptr::eq(j.as_ref(), self));
+        registry.jobs.retain(|j| !Arc::ptr_eq(j, self));
         Ok(())
     }
 }
 
-async fn deliver(seat: &Seat, leaving: Departure, access: Option<&str>) -> Res<()> {
-    let main = endpoint();
-    let beta = beta_server(main).unwrap_or(main);
-    // A claim can cross to a sleeping beta server even from a main game.
-    let limit = if seat.on_beta() || access.is_some() { 40 } else { 15 };
-    tokio::time::timeout(Duration::from_secs(limit), leaving.deliver(seat, access, main, beta))
-        .await.map_err(|_| tcggym_server::TROUBLE)?
+pub(super) async fn pending(rooms: &Rooms, owner: &str) -> bool {
+    rooms.0.lock().await.jobs.iter().any(|j|
+        j.owner() == Some(owner) && !j.running.try_lock().is_ok_and(|p| p.delivered))
 }
 
 pub(super) async fn queue(rooms: &Rooms, id: u64, leaving: Departure) -> Res<Value> {
     let mut registry = rooms.0.lock().await;
-    let Some((current, saved)) = &registry.live else { return Ok(Value::Null) };
-    // SessionNext or EditSession may have installed its reply before the
-    // webview saw it. Only the immediate predecessor can leave that seat.
-    let leaving = if *current == id {
-        leaving
-    } else if registry.previous == Some(id) {
-        Departure::Lobby
+    let mut job = if let Some((current, saved)) = &registry.live {
+        // Only the immediate predecessor can leave a newly installed successor.
+        let leaving = if *current == id { leaving }
+            else if registry.previous == Some(id) { Departure::Lobby }
+            else { return Ok(Value::Null) };
+        let current = *current;
+        let seat = registry.active.get(&current).ok_or("Room closed.")?.0.clone();
+        let job = Job::new(saved.clone(), seat, leaving);
+        registry.live = None;
+        registry.previous = None;
+        registry.active.remove(&current);
+        registry.active.remove(&id);
+        job
+    } else if let Some((_, saved, seat)) = registry.unavailable.take_if(|(key, ..)| *key == id) {
+        Job::new(Some(saved), seat, Departure::Lobby)
     } else {
         return Ok(Value::Null);
     };
-    let current = *current;
-    let seat = registry.active.get(&current).ok_or("Room closed.")?.0.clone();
-    let mut overflow = false;
-    if let Some(saved) = saved {
-        let job = Job::new(saved.clone(), seat, leaving);
-        if let Ok(mut slot) = Slot::read(&saved.entry).await {
-            if slot.current.as_ref() != Some(&saved.value) { return Err(STORE.into()); }
-            overflow = slot.mark(&saved.value, leaving);
-            // A locked credential store must not undo an explicit departure.
-            let _ = slot.write(&saved.entry).await;
-        }
-        if registry.jobs.iter().filter(|j| j.saved.owner == job.saved.owner).count() >= MAX_PENDING
-            && let Some(i) = registry.jobs.iter().position(|j| j.saved.owner == job.saved.owner) {
-            registry.jobs.remove(i);
-            overflow = true;
-        }
-        registry.jobs.push(job.clone());
-        let rooms = rooms.clone();
-        tokio::spawn(async move { let _ = job.run(&rooms, None).await; });
-    } else {
-        // Development loopback seats have no relaunch credential.
-        tokio::spawn(async move {
-            while deliver(&seat, leaving, None).await.is_err() {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        });
+    if let Some(saved) = &job.saved && saved.mark(job.leaving).await.is_err() {
+        job.running.get_mut().store_failed();
     }
-    registry.live = None;
-    registry.previous = None;
-    registry.active.remove(&current);
-    registry.active.remove(&id);
-    Ok(if overflow { json!({"overflow":true}) } else { Value::Null })
+    let job = Arc::new(job);
+    registry.jobs.push(job.clone());
+    let rooms = rooms.clone();
+    tokio::spawn(async move { let _ = job.run(&rooms, None).await; });
+    Ok(Value::Null)
 }
 
-// Recover markers at sign-in. An unreadable entry must never prevent admission.
 pub(super) async fn load(
     rooms: &Rooms,
     entry: Arc<keyring::Entry>,
@@ -182,20 +200,18 @@ pub(super) async fn load(
 ) -> Res<Option<String>> {
     let mut registry = rooms.0.lock().await;
     let mut slot = Slot::read(&entry).await?;
-    let count = slot.pending.len();
-    slot.pending.retain(|p| {
-        if registry.jobs.iter().any(|j| j.matches(owner, &p.credential)) { return true; }
-        let Ok(seat) = decode(&p.credential) else { return false };
-        let saved = StoredSeat { entry: entry.clone(), value: p.credential.clone(), owner: owner.into() };
-        registry.jobs.push(Job::new(saved, seat, p.leaving));
-        true
-    });
-    if let Some(value) = slot.current.as_ref()
-        && let Some(job) = registry.jobs.iter().find(|j| j.matches(owner, value)) {
+    if let Some(p) = &slot.pending && !registry.jobs.iter().any(|j| j.matches(owner, &p.credential)) {
+        if let Ok(seat) = decode(&p.credential) {
+            let saved = StoredSeat { entry: entry.clone(), value: p.credential.clone(), owner: owner.into() };
+            registry.jobs.push(Arc::new(Job::new(Some(saved), seat, p.leaving)));
+        } else {
+            slot.pending = None;
+            slot.write(&entry).await?;
+        }
+    }
+    if let Some(value) = &slot.current && let Some(job) = registry.jobs.iter().find(|j| j.matches(owner, value)) {
         // The store was locked when the player left. Never restore this seat.
-        slot.mark(&job.saved.value, job.leaving);
-        slot.write(&entry).await?;
-    } else if slot.pending.len() != count {
+        slot.mark(job.leaving);
         slot.write(&entry).await?;
     }
     Ok(slot.current)
@@ -213,9 +229,10 @@ pub(super) async fn flush(rooms: &Rooms, accounts: &crate::accounts::Accounts) -
     }
     while let Some(result) = tasks.join_next().await {
         let Ok((job, Err(error))) = result else { continue };
-        if error == tcggym_server::NEEDS_ACCOUNT && accounts.room_owner().await.as_ref() == Some(&job.saved.owner)
-            && let Ok(Some((access, Some(owner)))) = accounts.room_session().await
-            && owner == job.saved.owner {
+        if error == tcggym_server::NEEDS_ACCOUNT && let Some(owner) = job.owner()
+            && accounts.room_owner().await.as_deref() == Some(owner)
+            && let Ok(Some((access, Some(signed_in)))) = accounts.room_session().await
+            && signed_in == owner {
             let _ = job.run(rooms, Some(&access)).await;
         }
     }
@@ -224,7 +241,7 @@ pub(super) async fn flush(rooms: &Rooms, accounts: &crate::accounts::Accounts) -
 
 pub(super) async fn before_admission(rooms: &Rooms, owner: &str, access: Option<&str>) {
     let mut tasks = tokio::task::JoinSet::new();
-    for job in rooms.0.lock().await.jobs.iter().filter(|j| j.saved.owner == owner) {
+    for job in rooms.0.lock().await.jobs.iter().filter(|j| j.owner() == Some(owner)) {
         let (rooms, job, access) = (rooms.clone(), job.clone(), access.map(str::to_owned));
         tasks.spawn(async move { job.run(&rooms, access.as_deref()).await });
     }

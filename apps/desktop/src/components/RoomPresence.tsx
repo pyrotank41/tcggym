@@ -61,8 +61,28 @@ export function RoomPill() {
   const lobby = useRoom(s => s.lobby?.pack);
   const table = useGame(s => onlineTable(s) ? s.pack : null);
   const pack = table ?? lobby;
-  if (notice && !phase) return <button type="button" className="room-presence" title="Dismiss" onClick={() => room.setState({ notice: undefined })}>{notice}</button>;
+  if (notice && !phase && typeof notice !== "string") return <RestoreNotice key={notice.unavailable} {...notice} />;
+  if (typeof notice === "string" && !phase) return <button type="button" className="room-presence" title="Dismiss" onClick={() => room.setState({ notice: undefined })}>{notice}</button>;
   return phase && !(atGame && phase === "Ended") ? <RoomControl phase={phase} unofficial={pack?.unofficial} name={pack ? displayName(pack) : ""} /> : null;
+}
+
+function RestoreNotice({ unavailable, owner }: { unavailable: number; owner: string }) {
+  const { room, client, account } = useServices();
+  const [open, setOpen] = useState(false);
+  const leave = () => {
+    if (account.getState().status?.public_id !== owner) return;
+    room.setState({ notice: undefined });
+    void leaveSeat(client.leaveLobby?.(unavailable));
+  };
+  return <>
+    <button type="button" className="room-presence" onClick={() => setOpen(true)}>Couldn’t reopen your room. Leave room…</button>
+    {open && <Sheet title="Leave room?" onClose={() => setOpen(false)} actions={<>
+      <Button onClick={() => setOpen(false)}>Cancel</Button>
+      <Button kind="danger" onClick={leave}>Leave room</Button>
+    </>}>
+      <p>Leaving ends the session and concedes any game in progress.</p>
+    </Sheet>}
+  </>;
 }
 
 function RoomControl({ name, phase, unofficial }: { name: string; phase: string; unofficial: boolean | undefined }) {
@@ -269,6 +289,8 @@ export function RoomHost() {
     return () => { generation++; cancel(); unsubscribe(); };
   }, [client, game, active, every]);
   useEffect(() => {
+    const notice = room.getState().notice;
+    if (typeof notice === "object" && notice.owner !== user) room.setState({ notice: undefined });
     if (!user) {
       attempted.current = undefined;
       if (room.getState().notice) room.setState({ notice: undefined });
@@ -285,6 +307,12 @@ export function RoomHost() {
       try {
         const admission = await client.restoreRoom!();
         if (!admission) return;
+        if ("unavailable" in admission) {
+          if (stopped || account.getState().status?.public_id !== user) return;
+          if (roomFailure(admission.error) === "retry") throw new Error(admission.error);
+          room.setState({ notice: { unavailable: admission.unavailable, owner: user } });
+          return;
+        }
         if (!admission.board || account.getState().status?.public_id !== user) {
           await client.closeGame(admission.game_id);
           return;
@@ -301,19 +329,15 @@ export function RoomHost() {
         if (stopped || account.getState().status?.public_id !== user) return;
         const reason = lostSeat(e);
         if (reason) { room.setState({ notice: reason }); return; }
+        if (roomFailure(e) !== "retry") { room.setState({ notice: "Couldn’t reopen your room." }); return; }
         attempted.current = undefined;
-        if (roomFailure(e) === "retry") retry = setTimeout(restore, retryMs);
+        retry = setTimeout(restore, retryMs);
       } finally { room.setState({ restoring: false }); client.flushLeaves?.(); }
     };
     void restore();
     const unsubscribe = onRoomWake(() => { clearTimeout(retry); void restore(); });
     return () => { stopped = true; clearTimeout(retry); unsubscribe(); };
   }, [client, user, room, game, account]);
-  useEffect(() => {
-    const warn = () => room.setState({ notice: "Couldn’t leave an older room. Its seat will expire." });
-    window.addEventListener("room-leave-overflow", warn);
-    return () => window.removeEventListener("room-leave-overflow", warn);
-  }, [room]);
   const failed = useAccount(s => s.checkFailed);
   useEffect(() => {
     if (!failed || !platform.account) return;

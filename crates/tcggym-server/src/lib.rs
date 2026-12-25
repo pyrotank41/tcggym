@@ -63,6 +63,8 @@ const OFFLINE: &str =
 pub const MISMATCH: &str = "Check that the game version, format, deck and move match the room.";
 /// The referee has no such room (404).
 pub const NO_ROOM: &str = "Room unavailable or expired.";
+pub const OPEN_SESSION: &str = "You already have an open session. Return to it or leave it first.";
+const CONFLICT: &str = "Room full or position changed. Read the position again.";
 pub const SEAT_REPLACED: &str = "Room access denied or seat replaced.";
 pub const QUEUED: &str = "Online play is busy right now. You're in the queue; we'll keep trying.";
 pub const BUSY: &str = "Online play is busy right now. Try again in a minute.";
@@ -1109,23 +1111,17 @@ impl Seat {
         })
     }
 
-    async fn current_status(&self) -> Result<RoomStatus, String> {
-        call(
+    pub async fn status(&self) -> Result<RoomStatus, String> {
+        let status: RoomStatus = call(
             &self.client,
             &self.endpoint,
             Request::Status {
                 key: self.admission.key.clone(),
             },
         )
-        .await
-    }
-
-    pub async fn status(&self) -> Result<RoomStatus, String> {
-        let status = self.current_status().await?;
+        .await?;
         if status.manifest != self.manifest {
-            return Err(if status.session_id.is_some() {
-                "Session settings changed. Reopen the app to reconnect, or leave the session."
-            } else { BAD }.into());
+            return Err(BAD.into());
         }
         Ok(status)
     }
@@ -1519,11 +1515,11 @@ async fn send<T: serde::de::DeserializeOwned>(
                 "This referee doesn’t support rewind yet."
             }
             400 if session_entry => SESSION_UNSUPPORTED,
-            423 => "You already have an open session. Return to it or leave it first.",
+            423 => OPEN_SESSION,
             401 => "Online play isn't available for this account. Check your account in Settings.",
             403 => SEAT_REPLACED,
             404 => NO_ROOM,
-            409 => "Room full or position changed. Read the position again.",
+            409 => CONFLICT,
             415 => UNSUPPORTED_GAME,
             422 => MISMATCH,
             425 => QUEUED,

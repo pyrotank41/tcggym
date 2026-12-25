@@ -657,6 +657,24 @@ async fn published_decks_are_atomic_scoped_and_clearable() {
     task.abort();
 }
 
+#[tokio::test]
+async fn departure_waits_for_sign_in_and_stops_on_a_refused_lobby_leave() {
+    let server = Server::public_packs().unwrap().loopback_test();
+    let (address, _) = listen(&server, 0).await;
+    let game = server.games().find(|g| g.deck_index("test-red").is_some()).unwrap();
+    let seat = Seat::enter_room(
+        &address, game, deck(0), None, None, None,
+        RoomOptions { has_program_seat: true, ..Default::default() },
+    ).await.unwrap();
+    // No account means no session read, even when the endpoint cannot answer.
+    let quiet = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let main = quiet.local_addr().unwrap().to_string();
+    assert_eq!(Departure::Between.deliver(&seat, None, &main, &main).await.unwrap_err(), NEEDS_ACCOUNT);
+    assert!(tokio::time::timeout(Duration::from_millis(50), quiet.accept()).await.is_err());
+    assert_eq!(seat.leave_lobby().await.unwrap_err(), CONFLICT);
+    Departure::Lobby.deliver(&seat, None, &address, &address).await.unwrap();
+}
+
 // Exercise the native client's departure against a real session and both channels.
 #[tokio::test]
 #[ignore = "disposable loopback PostgreSQL only"]
@@ -666,18 +684,13 @@ async fn departure_session_transitions() {
     let (b, beta_task) = listen(&beta, 0).await;
     let game = main.games().find(|g| g.deck_index("test-red").is_some() && g.deck_index("test-green").is_some()).unwrap();
     for phase in ["finished", "next", "started", "edited"] {
-        let mut host = Seat::enter_session(&a, game, deck(0), None, None, access(0)).await.unwrap();
+        let host = Seat::enter_session(&a, game, deck(0), None, None, access(0)).await.unwrap();
         if phase == "edited" {
             let generation = host.status().await.unwrap().generation;
             let mut setup = host.session_read(&a).await.unwrap().setup;
             setup.timer = Timer::Custom { minutes: 17 };
             drop(host.edit_session(&a, generation, setup.clone(), deck(0), access(0)).await.unwrap());
             assert_eq!(host.status().await.unwrap().clock.timer, setup.timer);
-            // The current database locks manifest changes on the same room.
-            // Simulate a stale saved catalog while retaining the real seat proof.
-            host.manifest.catalog.push('x');
-            assert!(host.status().await.unwrap_err().contains("settings changed"));
-            assert_eq!(host.recovered().await.unwrap().1.manifest, setup.manifest);
             Departure::Lobby.deliver(&host, None, &a, &b).await.unwrap();
             assert_eq!(host.status().await.unwrap_err(), NO_ROOM);
             continue;

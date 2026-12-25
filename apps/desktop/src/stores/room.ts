@@ -30,7 +30,7 @@ export interface RoomState {
   connecting: boolean;
   restoring: boolean;
   failed: boolean;
-  notice?: string;
+  notice?: string | { unavailable: number; owner: string };
   clear(id: number): void;
 }
 

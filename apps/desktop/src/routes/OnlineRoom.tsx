@@ -203,7 +203,7 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
   }
 
   const [wake, setWake] = useState(0);
-  const signed = useRef<{ room: RoomAdmission; generation: number; retry: boolean } | null>(null);
+  const signed = useRef<{ room: RoomAdmission; generation: number } | null>(null);
   useEffect(() => {
     if (!room || closed || busy || (error && roomFailure(error) !== "retry")) return;
     const retry = () => { if (error) setReconnecting(true); setError(null); setWake(n => n + 1); };
@@ -221,21 +221,23 @@ export function OnlineRoom({ pack: selectedGame, format, rematch, onDevice = fal
     const { board, seat } = room;
     async function read(id: number, update?: SeatUpdate) {
       try {
-        const retryReady = signed.current?.room === room && signed.current.retry;
-        let setup = (!retryReady && update?.lobby) || await client.roomStatus!(id);
+        const prior = signed.current?.room === room ? signed.current.generation : -1;
+        const needsReady = (s: RoomStatus) => invited && !s.started && s.joined.every(Boolean) && !s.ready[seat] && s.generation > prior;
+        // A push can predate a Ready reply or the referee's 90-second reset.
+        let setup = update?.lobby && !needsReady(update.lobby) ? update.lobby : await client.roomStatus!(id);
         if (stopped || pending.current !== room) return;
-        // Only Start on a named app has already confirmed the opponent and terms.
-        const prior = signed.current?.room === room ? signed.current : null;
-        if (prior && (setup.ready[seat] || setup.generation !== prior.generation)) prior.retry = false;
-        if (invited && (!prior || prior.retry) && !setup.started && setup.joined.every(Boolean) && !setup.ready[seat]) {
+        if (invited && needsReady(setup)) {
           if (setup.program_id !== invited) throw new Error("The invited app couldn't join this room.");
-          signed.current = { room: room!, generation: setup.generation, retry: false };
-          const attempt = signed.current;
+          const attempt = { room: room!, generation: setup.generation };
+          signed.current = attempt;
           try {
             setup = setup.session_id ? await client.readyRoom!(id, setup.generation, invited) : await client.readyRoom!(id, setup.generation);
           } catch (e) {
-            attempt.retry = roomFailure(e) === "retry";
-            throw e;
+            if (signed.current === attempt && roomFailure(e) === "retry") signed.current = null;
+            if (!(e instanceof Error) || e.message !== "Room full or position changed. Read the position again.") throw e;
+            // The generation can change between the status read and Ready.
+            setup = await client.roomStatus!(id);
+            if (!setup.started && setup.generation === attempt.generation) throw e;
           }
           if (stopped || pending.current !== room) return;
         }

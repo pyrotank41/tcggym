@@ -377,26 +377,6 @@ pub enum Departure {
 }
 
 impl Seat {
-    /// Only for rebuilding a saved seat (the caller loads and checks the
-    /// matching catalog) or ending it. Never change the pin on a live board.
-    pub async fn recovered(&self) -> Result<(Seat, RoomStatus), String> {
-        let status = self.current_status().await?;
-        if status.manifest != self.manifest &&
-            (status.session_id.is_none() || status.manifest.pack != self.manifest.pack) {
-            return Err(BAD.into());
-        }
-        Ok((Seat {
-            client: self.client.clone(),
-            endpoint: self.endpoint.clone(),
-            admission: Admission { key: self.admission.key.clone(), seat: self.number() },
-            targeted: self.targeted,
-            manifest: status.manifest.clone(),
-            next: AtomicU64::new(self.next.load(Ordering::Relaxed)),
-            #[cfg(feature = "host")]
-            events: Default::default(),
-        }, status))
-    }
-
     pub fn on_beta(&self) -> bool {
         self.hosted_channel() == Ok(true)
     }
@@ -413,7 +393,7 @@ impl Departure {
         let mut phase = self;
         loop {
             if !matches!(phase, Self::Between) {
-                let (game, status) = match current.recovered().await {
+                let status = match current.status().await {
                     Err(e) if matches!(e.as_str(), NO_ROOM | SEAT_REPLACED) && current.code() == seat.code() => return Ok(()),
                     result => result?,
                 };
@@ -421,26 +401,30 @@ impl Departure {
                     if !matches!(phase, Self::Lobby) {
                         return Err(TROUBLE.into());
                     }
-                    // CancelInvite and LeaveLobby can race the deal. A rejection
-                    // is not proof of a lost seat. Recheck on the next attempt.
-                    return if game.targeted { game.cancel_invite().await } else { game.leave_lobby().await };
+                    if current.targeted { return current.cancel_invite().await; }
+                    // A conflict is final unless the deal raced LeaveLobby.
+                    return match current.leave_lobby().await {
+                        Err(e) if e == CONFLICT && !current.status().await?.started => Ok(()),
+                        result => result,
+                    };
                 }
-                let board = game.read().await?.ok_or(TROUBLE)?;
+                let board = current.read().await?.ok_or(TROUBLE)?;
                 if let Self::Game { revision } = phase && board.revision < revision {
                     return Err(TROUBLE.into());
                 }
                 if !board.finished() {
-                    game.abandon(board.revision).await?;
+                    current.abandon(board.revision).await?;
                     return Ok(());
                 }
                 if status.session_id.is_none() { return Ok(()); }
             }
+            // Even a read counts as presence between games.
+            let access = access.ok_or(NEEDS_ACCOUNT)?;
             let view = match current.session_read(main).await {
                 Err(e) if matches!(e.as_str(), NO_ROOM | SEAT_REPLACED) && current.code() == seat.code() => return Ok(()),
                 result => result?,
             };
             if view.ending.is_some() { return Ok(()); }
-            let access = access.ok_or(NEEDS_ACCOUNT)?;
             let Some(next) = view.next else {
                 return current.session_act(main, SessionAction::Leave, Some(access)).await;
             };

@@ -2147,11 +2147,16 @@ it("connection recovery leaves a room after an unknown error without repeating t
   expect(game.getState().snapshot).toBeNull();
 });
 
-it.each(["lost", "confirmed", "changed"])("connection recovery checks fresh app readiness after a %s request", async result => {
+it.each(["lost", "confirmed", "changed", "slow", "stale"])("connection recovery checks fresh app readiness after a %s request", async result => {
   const client = new RoomClient();
-  client.setup = { ...client.setup, generation: 8, program_id: listing.program, session_id: "SESSION" };
-  const ready = vi.spyOn(client, "readyRoom").mockRejectedValueOnce(Error(disconnected))
-    .mockImplementation(async () => ({ ...client.setup, ready: [true, true] }));
+  client.setup = { ...client.setup, generation: 8, ready: [false, false], program_id: listing.program, session_id: "SESSION" };
+  const ready = vi.spyOn(client, "readyRoom").mockImplementation(async () =>
+    client.setup = { ...client.setup, ready: [true, false] });
+  if (result === "stale") ready.mockImplementationOnce(async () => {
+    client.setup = { ...client.setup, generation: 9 };
+    throw Error("Room full or position changed. Read the position again.");
+  });
+  else if (result !== "slow") ready.mockRejectedValueOnce(Error(disconnected));
   const status = vi.spyOn(client, "roomStatus");
   const app = renderApp({ client });
   await enterTestGame();
@@ -2163,12 +2168,26 @@ it.each(["lost", "confirmed", "changed"])("connection recovery checks fresh app 
   });
   expect(ready).toHaveBeenCalledOnce();
   if (result === "confirmed") client.setup.ready = [true, true];
-  if (result === "changed") client.setup.generation++;
   const reads = status.mock.calls.length;
-  await onlineAgain();
+  if (result === "slow") {
+    vi.useFakeTimers();
+    try {
+      await onlineAgain();
+      await act(() => vi.advanceTimersByTimeAsync(90_000));
+      expect(ready).toHaveBeenCalledOnce();
+      client.setup = { ...client.setup, generation: 9, ready: [false, false] };
+      await act(() => vi.advanceTimersByTimeAsync(1500));
+      expect(ready).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  } else {
+    if (result === "changed") client.setup.generation++;
+    await onlineAgain();
+  }
   expect(status.mock.calls.length).toBeGreaterThan(reads);
-  expect(ready).toHaveBeenCalledTimes(result === "lost" ? 2 : 1);
-  expect(ready).toHaveBeenLastCalledWith(admission.game_id, 8, listing.program);
+  await onlineAgain();
+  expect(ready).toHaveBeenCalledTimes(result === "confirmed" ? 1 : 2);
+  expect(ready).toHaveBeenNthCalledWith(1, admission.game_id, 8, listing.program);
+  expect(ready).toHaveBeenLastCalledWith(admission.game_id, client.setup.generation, listing.program);
 });
 
 it("connection recovery leaves while Play is in flight", async () => {
@@ -2297,18 +2316,30 @@ it("connection recovery discards a late rematch seat after leaving during the cl
   expect(app.router.state.location.pathname).toBe("/hub");
 });
 
-it("connection recovery shows changed settings and keeps Leave available", async () => {
-  const { app, client } = await waitingSeat();
-  const instruction = "Session settings changed. Reopen the app to reconnect, or leave the session.";
-  const read = vi.spyOn(client, "roomStatus").mockRejectedValue(Error(instruction));
+it("connection recovery offers to leave a saved seat when its game version is missing", async () => {
+  const restoreRoom = vi.fn(async () => ({ unavailable: 42, error: "Game version unavailable." }));
+  const leaveLobby = vi.fn(async () => {});
+  const app = renderApp({ client: Object.assign(new RoomClient(), { restoreRoom, leaveLobby }) });
+  await enterTestGame();
+  await act(async () => { app.services.account.setState({ status: eligible }); });
   await onlineAgain();
-  expect(screen.getByText(instruction)).toBeVisible();
-  expect(screen.queryByText("Reconnecting…")).toBeNull();
+  expect(restoreRoom).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByText("Couldn’t reopen your room. Leave room…"));
+  expect(leaveLobby).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole("dialog")).getByText("Leave room"));
+  expect(leaveLobby).toHaveBeenCalledWith(42);
+  expect(app.services.room.getState().notice).toBeUndefined();
+});
+
+it("connection recovery keeps the final score and reason when a friend leaves during an outage", async () => {
+  const { client } = await completedSession();
+  const view = await client.sessionRead();
+  client.sessionRead.mockRejectedValueOnce(Error(disconnected)).mockResolvedValue({ ...view, ending: "left" });
   await onlineAgain();
-  expect(read).toHaveBeenCalledOnce();
-  await act(async () => { fireEvent.click(screen.getByText("Leave session")); });
-  expect(client.leaveLobby).toHaveBeenCalledOnce();
-  expect(app.services.room.getState().lobby).toBeNull();
+  await onlineAgain();
+  expect(screen.getByText("Final score")).toBeVisible();
+  expect(screen.getByText("1 – 0")).toBeVisible();
+  expect(screen.getByText("River left the session")).toBeVisible();
 });
 
 it("connection recovery cancels a new session while the referee is still replying", async () => {

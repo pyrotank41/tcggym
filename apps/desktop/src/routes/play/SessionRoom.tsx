@@ -101,7 +101,6 @@ export function SessionRoom({ lobby, visible }: { lobby: Lobby; visible: boolean
         if (next.offer || next.ending) setEditing(e => e === "setup" || next.ending ? undefined : e);
         previous.current = next;
         setView(next);
-        if (next.ending && room.getState().failed) setLost("This session has ended.");
         setOffline(false);
         setError(old => roomFailure(old) === "retry" ? null : old);
         room.setState(s => s.lobby && { failed: false, lobby: { ...s.lobby, ended: !!next.ending, away: !next.present } } || {});

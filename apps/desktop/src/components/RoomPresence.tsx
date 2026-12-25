@@ -271,7 +271,7 @@ export function RoomHost() {
   useEffect(() => {
     if (!user) {
       attempted.current = undefined;
-      room.setState({ notice: undefined });
+      if (room.getState().notice) room.setState({ notice: undefined });
       return;
     }
     if (!client.restoreRoom) return;
@@ -334,7 +334,7 @@ export function RoomHost() {
     else void client.closeGame(id);
   }, [atRoom, path, lobby?.ended, lobby?.admission.game_id, client, room, game]);
   useEffect(() => {
-    if (active !== null || lobby) room.setState({ notice: undefined });
+    if ((active !== null || lobby) && room.getState().notice) room.setState({ notice: undefined });
   }, [active, !!lobby, room]);
   if (!lobby) return null;
   return <div style={atRoom ? undefined : { display: "none" }} className="game-page">

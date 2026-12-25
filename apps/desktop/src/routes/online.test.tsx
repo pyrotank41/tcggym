@@ -2326,11 +2326,26 @@ it("connection recovery offers to leave a saved seat when its game version is mi
   await act(async () => { app.services.account.setState({ status: eligible }); });
   await onlineAgain();
   expect(restoreRoom).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByText("Couldn’t reopen your room. Leave room…"));
+  fireEvent.click(screen.getByText("Couldn’t reopen your room"));
+  await act(async () => { fireEvent.click(screen.getByText("Try again")); });
+  expect(restoreRoom).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByText("Couldn’t reopen your room"));
   expect(leaveLobby).not.toHaveBeenCalled();
   fireEvent.click(within(screen.getByRole("dialog")).getByText("Leave room"));
   expect(leaveLobby).toHaveBeenCalledWith(42);
   expect(app.services.room.getState().notice).toBeUndefined();
+});
+
+it("connection recovery lets the player retry when a saved seat cannot be read", async () => {
+  const restoreRoom = vi.fn(async () => null).mockRejectedValueOnce(Error("Cannot access the saved room."));
+  const app = renderApp({ client: Object.assign(new RoomClient(), { restoreRoom }) });
+  await enterTestGame();
+  await act(async () => { app.services.account.setState({ status: eligible }); });
+  fireEvent.click(screen.getByText("Couldn’t reopen your room"));
+  expect(within(screen.getByRole("dialog")).queryByText("Leave room")).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByText("Try again")); });
+  expect(restoreRoom).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("Couldn’t reopen your room")).toBeNull();
 });
 
 it("connection recovery keeps the final score and reason when a friend leaves during an outage", async () => {

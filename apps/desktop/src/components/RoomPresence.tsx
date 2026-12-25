@@ -4,7 +4,7 @@ import { leaveSeat, lostSeat, nextRoomRead, onRoomWake, retryMs, roomFailure, ty
 import { copyText } from "../lib/clipboard.ts";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useAccount, useGame, useRoom, useServices } from "../app/context.tsx";
-import { onlineTable } from "../stores/room.ts";
+import { onlineTable, type RoomState } from "../stores/room.ts";
 import { SessionRoom } from "../routes/play/SessionRoom.tsx";
 import { OnlineRoom } from "../routes/OnlineRoom.tsx";
 import { displayName } from "../routes/Home.tsx";
@@ -61,26 +61,29 @@ export function RoomPill() {
   const lobby = useRoom(s => s.lobby?.pack);
   const table = useGame(s => onlineTable(s) ? s.pack : null);
   const pack = table ?? lobby;
-  if (notice && !phase && typeof notice !== "string") return <RestoreNotice key={notice.unavailable} {...notice} />;
+  if (notice && !phase && typeof notice !== "string") return <RestoreNotice {...notice} />;
   if (typeof notice === "string" && !phase) return <button type="button" className="room-presence" title="Dismiss" onClick={() => room.setState({ notice: undefined })}>{notice}</button>;
   return phase && !(atGame && phase === "Ended") ? <RoomControl phase={phase} unofficial={pack?.unofficial} name={pack ? displayName(pack) : ""} /> : null;
 }
 
-function RestoreNotice({ unavailable, owner }: { unavailable: number; owner: string }) {
+function RestoreNotice({ unavailable, owner, retry }: Exclude<RoomState["notice"], string | undefined>) {
   const { room, client, account } = useServices();
   const [open, setOpen] = useState(false);
-  const leave = () => {
+  const act = (run: () => void) => {
+    setOpen(false);
     if (account.getState().status?.public_id !== owner) return;
     room.setState({ notice: undefined });
-    void leaveSeat(client.leaveLobby?.(unavailable));
+    run();
   };
+  const title = "Couldn’t reopen your room";
   return <>
-    <button type="button" className="room-presence" onClick={() => setOpen(true)}>Couldn’t reopen your room. Leave room…</button>
-    {open && createPortal(<Sheet title="Leave room?" onClose={() => setOpen(false)} actions={<>
-      <Button onClick={() => setOpen(false)}>Cancel</Button>
-      <Button kind="danger" onClick={leave}>Leave room</Button>
+    <button type="button" className="room-presence" onClick={() => setOpen(true)}>{title}</button>
+    {open && createPortal(<Sheet title={title} onClose={() => setOpen(false)} actions={<>
+      {unavailable !== undefined && <Button kind="danger" onClick={() => act(() => void leaveSeat(client.leaveLobby?.(unavailable)))}>Leave room</Button>}
+      <Button kind="primary" onClick={() => act(retry)}>Try again</Button>
     </>}>
-      <p>Leaving ends the session and concedes any game in progress.</p>
+      <p>{unavailable === undefined ? "Your seat may still be open." :
+        "Your seat may still be open. Leaving ends the session and concedes any game in progress."}</p>
     </Sheet>, document.body)}
   </>;
 }
@@ -310,7 +313,7 @@ export function RoomHost() {
         if ("unavailable" in admission) {
           if (stopped || account.getState().status?.public_id !== user) return;
           if (roomFailure(admission.error) === "retry") throw new Error(admission.error);
-          room.setState({ notice: { unavailable: admission.unavailable, owner: user } });
+          room.setState({ notice: { unavailable: admission.unavailable, owner: user, retry: again } });
           return;
         }
         if (!admission.board || account.getState().status?.public_id !== user) {
@@ -329,11 +332,13 @@ export function RoomHost() {
         if (stopped || account.getState().status?.public_id !== user) return;
         const reason = lostSeat(e);
         if (reason) { room.setState({ notice: reason }); return; }
-        if (roomFailure(e) !== "retry") { room.setState({ notice: "Couldn’t reopen your room." }); return; }
+        if (roomFailure(e) !== "retry") { room.setState({ notice: { owner: user, retry: again } }); return; }
         attempted.current = undefined;
         retry = setTimeout(restore, retryMs);
       } finally { room.setState({ restoring: false }); client.flushLeaves?.(); }
     };
+    // A locked credential store may prompt, so only the player repeats an unknown failure.
+    const again = () => { attempted.current = undefined; void restore(); };
     void restore();
     const unsubscribe = onRoomWake(() => { clearTimeout(retry); void restore(); });
     return () => { stopped = true; clearTimeout(retry); unsubscribe(); };

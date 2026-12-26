@@ -423,6 +423,8 @@ button.shelf-feature { border: 2px solid var(--accent); }
 .room-dot { width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: #ff7bc8; }
 .room-name { max-width: 17ch; overflow: hidden; text-overflow: ellipsis; }
 .room-phase { margin-left: 3px; color: var(--bar-muted); }
+.room-presence[data-reconnecting] .room-dot { background: light-dark(#c96a00, #ffb84d); }
+.room-presence[data-reconnecting] .room-phase { color: light-dark(#864700, #ffcc73); }
 .room-popover {
   position: absolute; top: calc(100% + 8px); right: 0; z-index: 112; min-width: 188px; padding: 5px;
   border: 1px solid #4b3d6e; border-radius: 12px; background: #231d35; color: #efe8ff;

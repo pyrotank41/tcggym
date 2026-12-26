@@ -116,7 +116,7 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
     if (!changed || !window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches) return;
     const timing = { duration: 1500, easing: "ease-out" };
     const outline = trigger.current?.animate?.([{ borderColor: "#b79cff" }, { borderColor: "rgb(183 156 255 / 28%)" }], timing);
-    const signal = dot.current?.animate?.([{ backgroundColor: "#ffd3ed" }, { backgroundColor: "#ff7bc8" }], timing);
+    const signal = dot.current?.animate?.([{ backgroundColor: "#ffd3ed", offset: 0 }], timing);
     return () => { outline?.cancel(); signal?.cancel(); };
   }, [phase]);
 
@@ -173,7 +173,7 @@ function RoomControl({ name, phase, unofficial }: { name: string; phase: string;
     } else if (!playing && !localStart) room.getState().lobby?.leave?.();
   };
   return <div className="room-control">
-    <button type="button" className="room-presence" ref={trigger}
+    <button type="button" className="room-presence" ref={trigger} data-reconnecting={phase === "Reconnecting" || undefined}
       aria-haspopup={here ? "menu" : undefined} aria-expanded={here ? !!open : undefined}
       aria-controls={open ? id : undefined} title={here ? session || liveSession ? "Session menu" : "Room menu" : `Return to ${label}`}
       onClick={() => {

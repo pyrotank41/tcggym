@@ -1221,6 +1221,7 @@ it("returns to a playing seat across games, blocks replacing it and clears the p
   expect(load).not.toHaveBeenCalled();
   act(() => app.services.game.setState({ error: "Offline" }));
   expect(screen.getByRole("button", { name: /Test game room · Reconnecting/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Test game room · Reconnecting/ })).toHaveAttribute("data-reconnecting");
   client.position = { ...client.position, status: "over", online: { revision: 2 } };
   await act(() => app.services.game.getState().reconnect());
   expect(screen.queryByRole("button", { name: /room ·/ })).toBeNull();
